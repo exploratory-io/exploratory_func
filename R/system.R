@@ -1133,6 +1133,11 @@ snowflakeConnectionString <- function(driver, host, port, catalog, databaseName,
     connectionString <- stringr::str_c(connectionString, ";AUTHENTICATOR=SNOWFLAKE_JWT")
   } else if (authMethod == "sso") {
     connectionString <- stringr::str_c(connectionString, ";AUTHENTICATOR=externalbrowser")
+    # Cache the SSO ID token so that repeated connections (one per query when pooling is off) do not
+    # reopen the browser every time. Respect an explicit user setting in additionalParams.
+    if (!grepl("CLIENT_STORE_TEMPORARY_CREDENTIAL", additionalParams, ignore.case = TRUE)) {
+      connectionString <- stringr::str_c(connectionString, ";CLIENT_STORE_TEMPORARY_CREDENTIAL=true")
+    }
   } else {
     connectionString <- stringr::str_c(connectionString, ";PWD=", password)
   }
@@ -1149,6 +1154,21 @@ snowflakeConnectionString <- function(driver, host, port, catalog, databaseName,
     connectionString <- stringr::str_c(connectionString, ";", additionalParams)
   }
   connectionString
+}
+
+# On Linux (Collaboration Server) the key-pair file path comes from an environment variable.
+# Shared by getDBConnection and clearDBConnection so both compute the same pool key.
+snowflakeSecretKeyFile <- function(authMethod = "", secretKeyFile = "") {
+  if (Sys.info()["sysname"] == "Linux" && identical(authMethod, "key-pair") && !is.null(secretKeyFile) && secretKeyFile != "") {
+    return(Sys.getenv("SNOWFLAKE_SECRET_KEY_FILE"))
+  }
+  secretKeyFile
+}
+
+# Login timeout (seconds) for odbc::dbConnect. SSO needs time for the user to finish the browser login,
+# so use a longer one than odbc's default (10s). Slightly above Snowflake's BROWSER_RESPONSE_TIMEOUT (120s).
+snowflakeLoginTimeout <- function(authMethod = "") {
+  if (identical(authMethod, "sso")) 180 else 10
 }
 
 # Single source of truth for the Snowflake connection pool key so that getDBConnection
@@ -1947,9 +1967,7 @@ getDBConnection <- function(type, host = NULL, port = "", databaseName = "", use
       driver <-  "/usr/lib64/snowflake/odbc/lib/libSnowflake.so";
     }
     # When the Snowflake data source is executed on Linux, it's possible that secretKeyFile parameter is defined, for this case get the file path from environment variable.
-    if(Sys.info()["sysname"] == "Linux" && authMethod == "key-pair" && secretKeyFile != ""){
-      secretKeyFile <- Sys.getenv("SNOWFLAKE_SECRET_KEY_FILE")
-    }
+    secretKeyFile <- snowflakeSecretKeyFile(authMethod, secretKeyFile)
     if (!requireNamespace("DBI")) {
       stop("package DBI must be installed.")
     }
@@ -2005,6 +2023,7 @@ getDBConnection <- function(type, host = NULL, port = "", databaseName = "", use
       # For Snowflake, map catalog argument to "WAREHOUSE".
       connectionString <- snowflakeConnectionString(driver, host, port, catalog, databaseName, username, password,
                                                     authMethod, secretKeyFile, secretKeyFilePassword, role, additionalParams)
+      loginTimeout <- snowflakeLoginTimeout(authMethod)
 
       if (is.win <- Sys.info()['sysname'] == 'Windows' && length(encoding[[1]]) == 2 && stringr::str_to_lower(encoding[[1]][[2]]) != "utf8") {
           # encoding looks like: [1] "Japanese_Japan" "932" so check the second part exists or not.
@@ -2013,14 +2032,16 @@ getDBConnection <- function(type, host = NULL, port = "", databaseName = "", use
                                encoding = encoding[[1]][[2]],
                                timezone = timezone,
                                timezone_out = timezone,
-                               bigint = "numeric"
+                               bigint = "numeric",
+                               timeout = loginTimeout
         )
       } else { # Without encoding
         conn <- DBI::dbConnect(odbc::odbc(),
                                .connection_string = connectionString,
                                timezone = timezone,
                                timezone_out = timezone,
-                               bigint = "numeric"
+                               bigint = "numeric",
+                               timeout = loginTimeout
         )
       }
       if (user_env$pool_connection) {
@@ -2295,7 +2316,7 @@ clearDBConnection <- function(type, host = NULL, port = NULL, databaseName, user
   }
   else if (type %in% c("snowflake")) {
     key <- snowflakePoolKey(host, port, catalog, databaseName, username, timezone, additionalParams, role,
-                            authMethod, secretKeyFile, secretKeyFilePassword)
+                            authMethod, snowflakeSecretKeyFile(authMethod, secretKeyFile), secretKeyFilePassword)
   } else if (type %in% c("oracle")) {
     key <- paste("oracle", host, port, databaseName, username, timezone, sep = ":")
   } else if (type %in% c("oracleoci")) {

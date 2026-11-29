@@ -1590,8 +1590,29 @@ test_that("snowflakeConnectionString selects the authenticator by authMethod", {
   )
   # SSO: external browser, and never a PWD= entry.
   sso <- build(authMethod = "sso", role = "R", additionalParams = "x=y")
-  expect_equal(sso, paste0(base, ";AUTHENTICATOR=externalbrowser;role=R;x=y"))
+  expect_equal(sso, paste0(base, ";AUTHENTICATOR=externalbrowser;CLIENT_STORE_TEMPORARY_CREDENTIAL=true;role=R;x=y"))
   expect_false(grepl("PWD=", sso))
+  # An explicit user setting is respected, not duplicated or overridden.
+  sso_off <- build(authMethod = "sso", additionalParams = "client_store_temporary_credential=false")
+  expect_equal(sso_off, paste0(base, ";AUTHENTICATOR=externalbrowser;client_store_temporary_credential=false"))
+  # Token caching is SSO-only.
+  expect_false(grepl("CLIENT_STORE_TEMPORARY_CREDENTIAL", build(password = "pw")))
+})
+
+test_that("Snowflake SSO gets a longer login timeout than other auth methods", {
+  expect_gt(exploratory:::snowflakeLoginTimeout("sso"), 120)
+  expect_equal(exploratory:::snowflakeLoginTimeout("basic"), 10)
+  expect_equal(exploratory:::snowflakeLoginTimeout("key-pair"), 10)
+  expect_equal(exploratory:::snowflakeLoginTimeout(""), 10)
+})
+
+test_that("snowflakeSecretKeyFile maps to the env var only for key-pair on Linux", {
+  withr::local_envvar(SNOWFLAKE_SECRET_KEY_FILE = "/env/key.p8")
+  on_linux <- Sys.info()["sysname"] == "Linux"
+  expect_equal(exploratory:::snowflakeSecretKeyFile("key-pair", "/k.p8"), if (on_linux) "/env/key.p8" else "/k.p8")
+  expect_equal(exploratory:::snowflakeSecretKeyFile("key-pair", ""), "")
+  expect_equal(exploratory:::snowflakeSecretKeyFile("sso", "/k.p8"), "/k.p8")
+  expect_equal(exploratory:::snowflakeSecretKeyFile("basic", "/k.p8"), "/k.p8")
 })
 
 test_that("Snowflake pool keys distinguish auth methods and cleanup uses the same key", {
@@ -1624,4 +1645,16 @@ test_that("Snowflake pool keys distinguish auth methods and cleanup uses the sam
   )
   expect_false(exists(sso_key, envir = pool, inherits = FALSE))
   expect_true(exists(basic_key, envir = pool, inherits = FALSE))
+})
+
+test_that("Snowflake key-pair cleanup evicts the same key getDBConnection pools under", {
+  withr::local_envvar(SNOWFLAKE_SECRET_KEY_FILE = "/env/key.p8")
+  pool <- exploratory:::connection_pool
+  eff <- exploratory:::snowflakeSecretKeyFile("key-pair", "/ui/key.p8")
+  key <- exploratory:::snowflakePoolKey("h", 443, "WH", "DB", "user", "UTC", "", "", "key-pair", eff, "")
+  pool[[key]] <- "kp connection"
+  on.exit(if (exists(key, envir = pool, inherits = FALSE)) rm(list = key, envir = pool), add = TRUE)
+  exploratory::clearDBConnection("snowflake", "h", 443, "DB", "user", catalog = "WH", timezone = "UTC",
+                                 authMethod = "key-pair", secretKeyFile = "/ui/key.p8")
+  expect_false(exists(key, envir = pool, inherits = FALSE))
 })
