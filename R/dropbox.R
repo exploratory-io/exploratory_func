@@ -143,12 +143,28 @@ listItemsInDropbox <- function(path = "", recursive = FALSE, n_max = 5000) {
 #' @export
 searchItemsInDropbox <- function(searchKeyword = "", n_max = 5000) {
   if (!nzchar(searchKeyword)) stop("searchKeyword must not be empty.", call. = FALSE)
+  if (length(n_max) != 1L || is.na(n_max) || n_max < 0) {
+    stop("n_max must be a non-negative number.", call. = FALSE)
+  }
+  max_results <- if (is.infinite(n_max)) {
+    1000L
+  } else {
+    min(as.integer(n_max), 1000L)
+  }
   result <- dropbox_api_post("https://api.dropboxapi.com/2/files/search_v2", list(
     query = searchKeyword,
-    options = list(max_results = min(as.integer(n_max), 1000L), file_status = "active")
+    options = list(max_results = max_results, file_status = "active")
   ))
   entries <- lapply(result$matches %||% list(), function(match) match$metadata)
-  dropbox_entries_frame(entries)[, c("id", "name", "path_display", "path_lower", "tag"), drop = FALSE]
+  while (isTRUE(result$has_more) && length(entries) < n_max) {
+    result <- dropbox_api_post(
+      "https://api.dropboxapi.com/2/files/search/continue_v2",
+      list(cursor = result$cursor)
+    )
+    entries <- c(entries, lapply(result$matches %||% list(), function(match) match$metadata))
+  }
+  result <- dropbox_entries_frame(entries)[, c("id", "name", "path_display", "path_lower", "tag"), drop = FALSE]
+  utils::head(result, n_max)
 }
 
 dropbox_download <- function(fileId = NULL, filePath = NULL, sharedLinkUrl = NULL,
