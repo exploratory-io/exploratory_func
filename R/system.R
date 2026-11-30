@@ -1117,6 +1117,80 @@ oracleOCINlsLang <- function(currentNlsLang = Sys.getenv("NLS_LANG")) {
   paste0(sub("\\.[^.]*$", "", value), ".AL32UTF8")
 }
 
+#' Build the Snowflake ODBC connection string.
+#' authMethod: "key-pair" -> SNOWFLAKE_JWT, "sso" -> externalbrowser (SAML/SSO via the OS browser, no password),
+#' anything else (""/"basic") -> username and password.
+#' @noRd
+snowflakeConnectionString <- function(driver, host, port, catalog, databaseName, username, password = "",
+                                       authMethod = "", secretKeyFile = "", secretKeyFilePassword = "",
+                                       role = "", additionalParams = "") {
+  # For Snowflake, map catalog argument to "WAREHOUSE".
+  connectionString <- stringr::str_c(
+    "Driver=", driver, ";Server=", host, ";Port=", port, ";WAREHOUSE=", catalog, ";Database=", databaseName,
+    ";UID=", username
+  )
+  if (authMethod == "key-pair") {
+    connectionString <- stringr::str_c(connectionString, ";AUTHENTICATOR=SNOWFLAKE_JWT")
+  } else if (authMethod == "sso") {
+    connectionString <- stringr::str_c(connectionString, ";AUTHENTICATOR=externalbrowser")
+    # Cache the SSO ID token so that repeated connections (one per query when pooling is off) do not
+    # reopen the browser every time. Respect an explicit user setting in additionalParams.
+    if (!grepl("CLIENT_STORE_TEMPORARY_CREDENTIAL", additionalParams, ignore.case = TRUE)) {
+      connectionString <- stringr::str_c(connectionString, ";CLIENT_STORE_TEMPORARY_CREDENTIAL=true")
+    }
+  } else {
+    connectionString <- stringr::str_c(connectionString, ";PWD=", password)
+  }
+  if (secretKeyFile != "") {
+    connectionString <- stringr::str_c(connectionString, ";PRIV_KEY_FILE=", secretKeyFile)
+  }
+  if (secretKeyFilePassword != "") {
+    connectionString <- stringr::str_c(connectionString, ";PRIV_KEY_FILE_PWD=", secretKeyFilePassword)
+  }
+  if (role != "") {
+    connectionString <- stringr::str_c(connectionString, ";role=", role)
+  }
+  if (additionalParams != "") {
+    connectionString <- stringr::str_c(connectionString, ";", additionalParams)
+  }
+  connectionString
+}
+
+# On Linux (Collaboration Server) the key-pair file path comes from an environment variable.
+# Shared by getDBConnection and clearDBConnection so both compute the same pool key.
+snowflakeSecretKeyFile <- function(authMethod = "", secretKeyFile = "") {
+  if (Sys.info()["sysname"] == "Linux" && identical(authMethod, "key-pair") && !is.null(secretKeyFile) && secretKeyFile != "") {
+    return(Sys.getenv("SNOWFLAKE_SECRET_KEY_FILE"))
+  }
+  secretKeyFile
+}
+
+# Login timeout (seconds) for odbc::dbConnect. SSO needs time for the user to finish the browser login,
+# so use a longer one than odbc's default (10s). Slightly above Snowflake's BROWSER_RESPONSE_TIMEOUT (120s).
+snowflakeLoginTimeout <- function(authMethod = "") {
+  if (identical(authMethod, "sso")) 180 else 10
+}
+
+# Single source of truth for the Snowflake connection pool key so that getDBConnection
+# and clearDBConnection distinguish authentication modes and cannot drift apart.
+snowflakePoolKey <- function(host, port, catalog, databaseName, username, timezone, additionalParams = "",
+                             role = "", authMethod = "", secretKeyFile = "", secretKeyFilePassword = "") {
+  normalize <- function(value) {
+    if (is.null(value) || length(value) == 0 || is.na(value[[1]])) "" else as.character(value[[1]])
+  }
+  port <- normalize(port)
+  if (port == "") {
+    port <- "443" # matches the default applied when connecting.
+  }
+  timezone <- normalize(timezone)
+  if (timezone == "") {
+    timezone <- "UTC" # matches the default applied when connecting.
+  }
+  paste("snowflake", normalize(host), port, normalize(catalog), normalize(databaseName), normalize(username),
+        timezone, normalize(additionalParams), normalize(role), normalize(authMethod), normalize(secretKeyFile),
+        normalize(secretKeyFilePassword), sep = ":")
+}
+
 # Single source of truth for the Oracle (OCI) connection pool key so that getDBConnection
 # and clearDBConnection can never drift apart. Every component is normalized here because
 # paste() silently drops NULL, which would produce a key that no clear call can match.
@@ -1893,9 +1967,7 @@ getDBConnection <- function(type, host = NULL, port = "", databaseName = "", use
       driver <-  "/usr/lib64/snowflake/odbc/lib/libSnowflake.so";
     }
     # When the Snowflake data source is executed on Linux, it's possible that secretKeyFile parameter is defined, for this case get the file path from environment variable.
-    if(Sys.info()["sysname"] == "Linux" && authMethod == "key-pair" && secretKeyFile != ""){
-      secretKeyFile <- Sys.getenv("SNOWFLAKE_SECRET_KEY_FILE")
-    }
+    secretKeyFile <- snowflakeSecretKeyFile(authMethod, secretKeyFile)
     if (!requireNamespace("DBI")) {
       stop("package DBI must be installed.")
     }
@@ -1910,7 +1982,8 @@ getDBConnection <- function(type, host = NULL, port = "", databaseName = "", use
       timezone <- "UTC" # if timezone is not provided use UTC as default timezone. This is also the default for odbc::dbConnect.
     }
 
-    key <- paste("snowflake", host, port, catalog, databaseName, username, timezone, additionalParams, role, secretKeyFile, secretKeyFilePassword, sep = ":")
+    key <- snowflakePoolKey(host, port, catalog, databaseName, username, timezone, additionalParams, role,
+                            authMethod, secretKeyFile, secretKeyFilePassword)
     # Only reuse a pooled connection when pooling is on; otherwise queryODBC() may have already closed
     # this connection, leaving a dead external pointer in the pool. (tam#36429)
     conn <- NULL
@@ -1948,27 +2021,9 @@ getDBConnection <- function(type, host = NULL, port = "", databaseName = "", use
       # loc looks like "Japanese_Japan.932", so split it with dot ".".
       encoding <- stringr::str_split(loc, pattern = "\\.")
       # For Snowflake, map catalog argument to "WAREHOUSE".
-      connectionString <- stringr::str_c(
-        "Driver=", driver, ";Server=", host, ";Port=", port, ";WAREHOUSE=", catalog, ";Database=", databaseName,
-        ";UID=", username
-      );
-      if (authMethod == "key-pair") {
-        connectionString <- stringr::str_c(connectionString, ";AUTHENTICATOR=SNOWFLAKE_JWT");
-      } else {
-        connectionString <- stringr::str_c(connectionString, ";PWD=", password);
-      }
-      if (secretKeyFile != "") {
-        connectionString <- stringr::str_c(connectionString, ";PRIV_KEY_FILE=", secretKeyFile);
-      }
-      if (secretKeyFilePassword != "") {
-        connectionString <- stringr::str_c(connectionString, ";PRIV_KEY_FILE_PWD=", secretKeyFilePassword);
-      }
-      if (role != "") {
-        connectionString <- stringr::str_c(connectionString, ";role=", role);
-      }
-      if (additionalParams != "") {
-        connectionString <- stringr::str_c(connectionString, ";", additionalParams);
-      }
+      connectionString <- snowflakeConnectionString(driver, host, port, catalog, databaseName, username, password,
+                                                    authMethod, secretKeyFile, secretKeyFilePassword, role, additionalParams)
+      loginTimeout <- snowflakeLoginTimeout(authMethod)
 
       if (is.win <- Sys.info()['sysname'] == 'Windows' && length(encoding[[1]]) == 2 && stringr::str_to_lower(encoding[[1]][[2]]) != "utf8") {
           # encoding looks like: [1] "Japanese_Japan" "932" so check the second part exists or not.
@@ -1977,14 +2032,16 @@ getDBConnection <- function(type, host = NULL, port = "", databaseName = "", use
                                encoding = encoding[[1]][[2]],
                                timezone = timezone,
                                timezone_out = timezone,
-                               bigint = "numeric"
+                               bigint = "numeric",
+                               timeout = loginTimeout
         )
       } else { # Without encoding
         conn <- DBI::dbConnect(odbc::odbc(),
                                .connection_string = connectionString,
                                timezone = timezone,
                                timezone_out = timezone,
-                               bigint = "numeric"
+                               bigint = "numeric",
+                               timeout = loginTimeout
         )
       }
       if (user_env$pool_connection) {
@@ -2179,7 +2236,7 @@ getDBConnection <- function(type, host = NULL, port = "", databaseName = "", use
 clearDBConnection <- function(type, host = NULL, port = NULL, databaseName, username, catalog = "", schema = "", dsn="", additionalParams = "",
                               collection = "", isSSL = FALSE, authSource = NULL, cluster = NULL, connectionString = NULL, timezone = "",
                               sslClientCertKey = "", sslCA = "", subType = NULL, driver = "", sslMode = '', role = '',
-                              bulkRead = 200000) {
+                              bulkRead = 200000, authMethod = "", secretKeyFile = "", secretKeyFilePassword = "") {
   key <- ""
   if (type %in% c("mongodb")) {
     if(!is.na(connectionString) && connectionString != '') {
@@ -2258,14 +2315,8 @@ clearDBConnection <- function(type, host = NULL, port = NULL, databaseName, user
     key <- paste("mssqlserver", host, port, databaseName, username, timezone, sep = ":")
   }
   else if (type %in% c("snowflake")) {
-    if (is.null(port) || port == "") {
-      # https://docs.snowflake.com/en/user-guide/odbc-parameters.html
-      port <- 443 # snowflake default port.
-    }
-    if (timezone == "") {
-      timezone <- "UTC" # if timezone is not provided use UTC as default timezone. This is also the default for odbc::dbConnect.
-    }
-    key <- paste("snowflake", host, port, catalog, databaseName, username, timezone, role, sep = ":")
+    key <- snowflakePoolKey(host, port, catalog, databaseName, username, timezone, additionalParams, role,
+                            authMethod, snowflakeSecretKeyFile(authMethod, secretKeyFile), secretKeyFilePassword)
   } else if (type %in% c("oracle")) {
     key <- paste("oracle", host, port, databaseName, username, timezone, sep = ":")
   } else if (type %in% c("oracleoci")) {
@@ -2609,6 +2660,16 @@ queryODBC <- function(dsn="", username="", password="", additionalParams="", num
   }
   conn <- getDBConnection(type = type, host = host, port = port, NULL, username = username, password = password, dsn = dsn, additionalParams = additionalParams, databaseName = databaseName, driver = driver, catalog = catalog, timezone = timezone, connectionString = connectionString, subType = subType, role = role,
                           authMethod = authMethod, secretKeyFile = secretKeyFile, secretKeyFilePassword = secretKeyFilePassword)
+  clearConnection <- function() {
+    if (type == "snowflake") {
+      clearDBConnection(type, host, port, databaseName, username, catalog = catalog,
+                        additionalParams = additionalParams, timezone = timezone, role = role,
+                        authMethod = authMethod, secretKeyFile = secretKeyFile,
+                        secretKeyFilePassword = secretKeyFilePassword)
+    } else {
+      clearDBConnection(type, NULL, NULL, NULL, username, dsn = dsn, additionalParams = additionalParams, role = role)
+    }
+  }
   tryCatch({
     query <- convertUserInputToUtf8(query)
     # set envir = parent.frame() to get variables from users environment, not papckage environment
@@ -2628,7 +2689,7 @@ queryODBC <- function(dsn="", username="", password="", additionalParams="", num
     if (!is.data.frame(df)) {
       # when it is error, RODBC::sqlQuery() does not stop() (throw) with error most of the cases.
       # in such cases, df is a character vecter rather than a data.frame.
-      clearDBConnection(type, NULL, NULL, NULL, username, dsn = dsn, additionalParams = additionalParams, role = role)
+      clearConnection()
       stop(paste(df, collapse = "\n"))
     }
     if (!user_env$pool_connection) {
@@ -2646,7 +2707,7 @@ queryODBC <- function(dsn="", username="", password="", additionalParams="", num
   }, error = function(err) {
     # for some cases like conn not being an open connection, sqlQuery still throws error. handle it here.
     # clear connection in pool so that new connection will be used for the next try
-    clearDBConnection(type, NULL, NULL, NULL, username, dsn = dsn, additionalParams = additionalParams, role = role)
+    clearConnection()
     stop(err)
   })
   # mssqlserver uses odbc package and DBI package
@@ -2658,7 +2719,7 @@ queryODBC <- function(dsn="", username="", password="", additionalParams="", num
   }
   if (type == "access") { # clear access connection so that lock file is removed.
     tryCatch({
-      clearDBConnection(type, NULL, NULL, NULL, username, dsn = dsn, additionalParams = additionalParams, role = role)
+      clearConnection()
       odbc::dbDisconnect(conn)
     })
   }
@@ -4137,6 +4198,31 @@ read_delim_files <- function(files, forPreview = FALSE, delim, quote = '"',
 
 }
 
+# Appends api_key and user_name query parameters to the URL of a Data Catalog item (tam#32708).
+# A parameter the URL already has is not repeated; a NULL / NA / blank value is not added.
+# @param url The URL of the Data Catalog item.
+# @param token The API key.
+# @param user_name The display name of the user who downloads. Percent-encoded here.
+# @return The URL with the parameters.
+append_data_catalog_credentials <- function(url, token = NULL, user_name = NULL) {
+  has_param <- function(u, name) {
+    query <- stringr::str_match(u, "\\?([^#]*)")[, 2]
+    !is.na(query) && name %in% sub("=.*$", "", strsplit(query, "&", fixed = TRUE)[[1]])
+  }
+  add_param <- function(u, name, value) {
+    if (is.null(value) || length(value) != 1 || is.na(value) || trimws(value) == "" || has_param(u, name)) {
+      return(u)
+    }
+    separator <- if (stringr::str_detect(u, "\\?")) "&" else "?"
+    paste0(u, separator, name, "=", utils::URLencode(enc2utf8(as.character(value)), reserved = TRUE))
+  }
+  # A #fragment is never sent to the server, so the parameters must go before it.
+  fragment <- stringr::str_extract(url, "#.*$")
+  base <- if (is.na(fragment)) url else substr(url, 1, nchar(url) - nchar(fragment))
+  result <- add_param(add_param(base, "api_key", token), "user_name", user_name)
+  if (is.na(fragment)) result else paste0(result, fragment)
+}
+
 #'Wrapper for readr::read_delim to support remote file
 #'@export
 read_delim_file <- function(file, delim, quote = '"',
@@ -4158,14 +4244,10 @@ read_delim_file <- function(file, delim, quote = '"',
       stringr::str_detect(file, "^ftp://"))) {
     if(with_api_key){
       token <- exploratory::getTokenInfo("exploratory-data-catalog")
-      if(!is.null(token)) {
-        # append access_token to the URL
-        if(stringr::str_detect(file, "\\?") || stringr::str_detect(file, "\\&")) {
-          file <- stringr::str_c(file, "&api_key=", token)
-        } else {
-          file <- stringr::str_c(file, "?api_key=", token)
-        }
-      }
+      # The desktop app also stores the display name of the logged-in user (tam#32708),
+      # so that the server can show who downloaded the data.
+      user_name <- exploratory::getTokenInfo("exploratory-data-catalog-user-name")
+      file <- append_data_catalog_credentials(file, token, user_name)
     }
     tryCatch({
       tmp <- download_data_file(file, "csv")
@@ -4548,14 +4630,38 @@ within_date_range <- function(date_column, operator){
 
 }
 
+#'Resolves the FRED API key to use for a load_fred() query.
+#'If the caller supplied a non-empty password (a real Connection's own API key
+#'entered by the user), it is used as-is. Otherwise -- which is what the
+#'Desktop app sends for the "Default" connection placeholder, since it never
+#'has (or sends) a real per-user key -- fall back to Exploratory's own FRED
+#'API key, which is seeded per R session as user_env$token_info[["fred-api-key"]]
+#'via setTokenInfo("fred-api-key", ...) (see RIO.setFredAPIKey on the desktop
+#'side and interactivesvc.buildFredAPIKeyFragment on the server side), the same
+#'way OAuth-backed data sources (Google Analytics, Google Sheets, etc., see
+#'oauth.R) read their own token via getTokenInfo() from inside the R function.
+#'@param password - the FRED API key entered on a real Connection, or "" / NULL for the "Default" connection.
+#'@export
+resolveFredAPIKey <- function(password) {
+  if (!is.null(password) && password != "") {
+    return(password)
+  }
+  key <- exploratory::getTokenInfo('fred-api-key')
+  if (is.null(key) || key == "") {
+    stop("FRED API key is not available. Please set up a FRED connection with your own API key.")
+  }
+  key
+}
+
 #'API to load economic data from FRED (Federal Reserve Bank Economic Data)
 #'@param series_ids - e.g. c("UNRATE", "CPIAUCSL", "DGS10")
 #'@param date_start - Start Date for the query. This is optional field.
 #'@param date_end - End Date for the query. By default it's today.
+#'@param password - the FRED API key from a real Connection, or "" / NULL to use the "Default" connection's Exploratory-provided key (see resolveFredAPIKey()).
 #'@export
-load_fred <- function(series_ids, date_start = "", date_end = "", password) {
+load_fred <- function(series_ids, date_start = "", date_end = "", password = "") {
   loadNamespace("fredr")
-  fredr::fredr_set_key(password)
+  fredr::fredr_set_key(resolveFredAPIKey(password))
   # Desktop passes empty string if end date is not selected. For this case fallback to today.
   if (date_end == "") {
     date_end <- lubridate::today()
@@ -4820,6 +4926,32 @@ exp_cut <- function(x, breaks=5, labels=NULL, dig.lab=3, zero.to.center=FALSE, i
     return (rep(NA, length(x)))
   }
 
+  # If every value is NA (or NaN), there is nothing to compute breaks from.
+  # Neither path below can handle it:
+  # - The all-zero fast path would claim it, since all(x == 0, na.rm = TRUE)
+  #   drops every value and all() of an empty set is TRUE. That would label
+  #   every NA row as '(0,0]'.
+  # - The normal path cannot be used either: min()/max() with na.rm = TRUE
+  #   return Inf/-Inf for an all-NA vector, so the break points end up as
+  #   seq(Inf, -Inf, ...) == NaN and cut() fails on them.
+  # So return an all-NA result of the same length as x, which is what cut()
+  # produces for an NA value. Keeping NA as NA is what lets the caller side
+  # (e.g. forcats::fct_explicit_na) show an explicit '(NA)' bucket.
+  if (all(is.na(x))) {
+    if (identical(labels, FALSE)) {
+      # labels=FALSE makes cut() return integer bucket indices.
+      return (rep(NA_integer_, length(x)))
+    } else if (is.null(labels)) {
+      # No level can be derived from data that is entirely NA, so return a
+      # factor with no level and every value NA.
+      return (factor(rep(NA_character_, length(x))))
+    } else {
+      # Labels were given explicitly, so keep them as the level set even
+      # though no value falls into any of them.
+      return (factor(rep(NA_character_, length(x)), levels=as.character(labels)))
+    }
+  }
+
   tryCatch({
     #
     # If you run the cut function against the 1 length numeric vector which value is '0',
@@ -4837,12 +4969,21 @@ exp_cut <- function(x, breaks=5, labels=NULL, dig.lab=3, zero.to.center=FALSE, i
     #
     #
     # If na.rm=FALSE, it return NA if it includes NA and if statement complains.
+    # At this point x has at least one non-NA value (the all-NA case returned
+    # above), so this is genuinely 'every non-NA value is zero'.
     if (all(x==0, na.rm=TRUE)) {
       if (is.null(labels)) {
         # mimics the default output like '(0,19835.25]'
-        # TODO: handle length>1 case later
-        v <- as.factor(c('(0,0]'))
-      } else {
+        # The result has to be the same length as x with NA kept as NA.
+        # Callers use this inside dplyr::mutate(), where a length-1 value
+        # gets recycled to every row and would turn NA rows into '(0,0]'.
+        #
+        # Expected output:
+        # > `_tam_cut`(c(0,NA,0,NA), breaks=5)
+        # [1] (0,0] <NA>  (0,0] <NA>
+        # Levels: (0,0]
+        v <- factor(ifelse(is.na(x), NA_character_, '(0,0]'), levels=c('(0,0]'))
+      } else if (identical(labels, FALSE)) {
         # In case of labels=FALSE case.
         # It handles NA as NA, and zero as center value of the given breaks.
         #
@@ -4851,9 +4992,17 @@ exp_cut <- function(x, breaks=5, labels=NULL, dig.lab=3, zero.to.center=FALSE, i
         # [1]  3 NA  3 NA
         # > `_tam_cut`(c(0,0), breaks=5, label=F)
         # [1] 3 3
-        # > `_tam_cut`(c(NA,NA), breaks=5, label=F)
-        # [1] NA NA
-        v <- ifelse(is.na(x), NA, as.integer(ceiling(breaks/2)))
+        v <- ifelse(is.na(x), NA_integer_, as.integer(ceiling(breaks/2)))
+      } else {
+        # Labels were given explicitly. Use the center label, which is the
+        # label of the bucket the labels=FALSE path above returns the index
+        # of, and keep the given labels as the level set. NA stays NA here
+        # too, and the result is as long as x.
+        labels.chr <- as.character(labels)
+        center <- max(1L, min(length(labels.chr), as.integer(ceiling(breaks/2))))
+        # Single bracket on purpose. For a degenerate zero-length labels
+        # argument it yields NA_character_ instead of an out-of-bounds error.
+        v <- factor(ifelse(is.na(x), NA_character_, labels.chr[center]), levels=labels.chr)
       }
       return(v)
     } else {

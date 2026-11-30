@@ -182,7 +182,9 @@
     'No'
   }
   tibble::tibble(
-    Metric = c('Number of Variables', 'Variable Names', 'Row Count', 'Rows Removed',
+    # tam#38536 follow-up: "Row Count" -> "Number of Rows", consistently with every other
+    # analytics type's analysis_conditions table (see tam docs/plans/design/38536_design.md).
+    Metric = c('Number of Variables', 'Variable Names', 'Number of Rows', 'Rows Removed',
                'Number of Clusters', 'Distance', 'Linkage', 'Sampling'),
     Value = c(
       as.character(length(x$selected_cols)), paste(x$selected_cols, collapse = ', '),
@@ -298,7 +300,10 @@
       cluster_median = as.numeric(apply(raw, 2L, stats::median)),
       cluster_mean = as.numeric(colMeans(raw)),
       overall_median = as.numeric(apply(original, 2L, stats::median)),
-      overall_mean = as.numeric(colMeans(original))
+      overall_mean = as.numeric(colMeans(original)),
+      # tam#39474: the radar tooltip quotes how many rows the cluster holds. The same
+      # value on every variable of the cluster, taken before any top-N narrowing.
+      cluster_size = as.integer(length(index))
     )
   })
   rows <- rows %>% dplyr::group_by(cluster) %>%
@@ -395,12 +400,9 @@
     )
   })
   result <- dplyr::bind_rows(result, vectors)
-  eig <- pcoa$eig[pcoa$eig > 0]
-  rate <- if (length(eig) == 0L) c(0, 0) else {
-    values <- cumsum(eig) / sum(eig)
-    c(values[seq_len(min(2L, length(values)))], rep(0, 2L))
-  }
-  attr(result, 'representation_rate') <- rate[seq_len(2L)]
+  rates <- .pcoa_representation_rates(pcoa$eig)
+  attr(result, 'representation_rate') <- rates$per_axis
+  attr(result, 'cumulative_representation_rate') <- rates$cumulative
   attr(result, 'map_sample_size') <- length(map_indices)
   attr(result, 'map_sampled') <- length(map_indices) < n
   result
@@ -551,6 +553,12 @@ exp_hclust <- function(df, ..., centers = 3, distance = 'euclidean', linkage = '
   # wrong row -- which is why the harness pins the alignment against the source
   # data rather than merely checking that labels appear.
   source_labels <- if (is.null(label_col_name)) NULL else as.character(df[[label_col_name]])
+  # tam#39997: the label column itself, sampled exactly like `df` (so it lines up
+  # with source_data row for row), kept in its own type for tidy(type = 'data').
+  # A label that is also a clustered variable is removed from the output's
+  # source columns below, so it appears only once in the Data table.
+  label_data <- if (is.null(label_col_name)) NULL else
+    tibble::as_tibble(df[label_col_name], .name_repair = 'minimal')
   source_data <- df[selected_cols]
   source_mat <- as.matrix(source_data)
   valid <- complete.cases(source_data) & rowSums(!is.finite(source_mat)) == 0L
@@ -617,6 +625,7 @@ exp_hclust <- function(df, ..., centers = 3, distance = 'euclidean', linkage = '
   model <- list(
     hclust = hc, distance_object = distance_object, mat = mat,
     original_fit_mat = as.matrix(fit_data), source_data = source_data,
+    label_data = label_data,
     original_data = original_data, selected_cols = selected_cols,
     source_row_ids = source_row_ids, row_ids = row_ids, valid_indices = which(valid),
     clustering = default_info$display_membership, memberships = cut_data$memberships,
@@ -696,9 +705,22 @@ tidy.hclust_exploratory <- function(x, type = 'summary', with_excluded_rows = FA
     data = {
       cluster <- rep(NA_integer_, nrow(x$source_data))
       cluster[x$valid_indices] <- x$clustering
-      dplyr::bind_cols(x$source_data, tibble::tibble(
+      ids <- tibble::tibble(
         row_id = x$source_row_ids, cluster = cluster, is_excluded = is.na(cluster)
-      ))
+      )
+      out <- tibble::as_tibble(x$source_data, .name_repair = 'minimal')
+      # tam#39997: the column chosen for Label goes first, so the output table
+      # says which row each cluster assignment belongs to. A label column that
+      # happens to be called row_id / cluster / is_excluded (or shares a name with
+      # a variable) takes a .new suffix instead of colliding with the column that
+      # is already there.
+      if (!is.null(x$label_data)) {
+        label <- x$label_data
+        out <- out[, names(out) != names(label), drop = FALSE]
+        names(label) <- avoid_conflict(c(names(out), names(ids)), names(label))
+        out <- dplyr::bind_cols(label, out)
+      }
+      dplyr::bind_cols(out, ids)
     },
     .hclust_empty(type)
   )

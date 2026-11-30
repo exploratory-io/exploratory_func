@@ -93,6 +93,25 @@ test_that('gathered data is observation-variable long data and augment works by 
   expect_true('.cluster' %in% colnames(augmented))
 })
 
+test_that('map exposes per-axis representation_rate and the cumulative pair separately (tam#39564)', {
+  for (distance in c('euclidean', 'manhattan')) {
+    result <- mtcars %>% exploratory:::exp_hclust(
+      mpg, disp, hp, wt, centers = 3, distance = distance, linkage = 'average', elbow_method_mode = 'none', seed = 1
+    )
+    map <- broom::tidy(result$model[[1]], type = 'map')
+    rate <- attr(map, 'representation_rate')
+    cumulative <- attr(map, 'cumulative_representation_rate')
+
+    expect_length(rate, 2)
+    expect_length(cumulative, 2)
+    expect_true(all(is.finite(rate)))
+    expect_true(all(rate >= 0 & rate <= 1))
+    expect_lte(sum(rate), 1 + 1e-9)
+    expect_equal(cumulative, c(rate[1], rate[1] + rate[2]))
+    expect_gte(cumulative[2], cumulative[1])
+  }
+})
+
 test_that('invalid numeric inputs fail with interpretable messages', {
   expect_error(
     exploratory:::exp_hclust(iris, Species, centers = 2),
@@ -353,4 +372,92 @@ test_that('distribution carries the same importance_order as the Characteristic 
   distinct_order <- distribution %>% dplyr::distinct(variable, importance_order)
   expect_equal(distinct_order$importance_order[match(names(expected_order), distinct_order$variable)],
                unname(expected_order))
+})
+
+test_that('radar/profile carries each cluster\'s row count as cluster_size (tam#39474)', {
+  # 6 + 4 rows with a clean split, so the two cluster sizes are known without trusting the tidier.
+  data <- tibble::tibble(
+    a = c(1, 1.1, 0.9, 1, 1.2, 0.8, 10, 10.1, 9.9, 10),
+    b = c(5, 5.1, 4.9, 5, 5.2, 4.8, 0, 0.1, -0.1, 0)
+  )
+  model <- exploratory:::exp_hclust(data, a, b, centers = 2, elbow_method_mode = 'none', seed = 1)$model[[1]]
+  rows <- broom::tidy(model, type = 'radar')
+  expect_true('cluster_size' %in% names(rows))
+  expect_true(is.integer(rows$cluster_size))
+  sizes <- rows %>% dplyr::distinct(cluster, cluster_size) %>% dplyr::arrange(cluster)
+  expected <- as.integer(table(model$clustering))
+  expect_equal(sizes$cluster_size, expected)
+  expect_equal(sum(sizes$cluster_size), nrow(data))
+  # Same value on every variable of a cluster, and it does not depend on the top-N narrowing.
+  narrowed <- exploratory:::exp_hclust(data, a, b, centers = 2, profile_show_all = FALSE, profile_top_n = 1,
+                                       elbow_method_mode = 'none', seed = 1)$model[[1]]
+  narrowed_sizes <- broom::tidy(narrowed, type = 'radar') %>% dplyr::distinct(cluster, cluster_size) %>% dplyr::arrange(cluster)
+  expect_equal(narrowed_sizes$cluster_size, expected[narrowed_sizes$cluster])
+})
+
+# tam#39997: the column chosen for Label must be in the Data table output.
+test_that('tidy(type = "data") carries the Label column, aligned row for row', {
+  label_name <- '航空 会社 !"#$%&\'()*+, -./:;<=>?@[]^_\'{|}~ 表'
+  df <- tibble::tibble(
+    v1 = c(1, 2, 3, 10, 11, 12, NA),
+    v2 = c(1, 2, 2, 9, 10, 12, 5)
+  )
+  df[[label_name]] <- c('a', 'b', 'c', 'd', 'e', 'f', 'g')
+  df$num_label <- c(100.5, 200.5, 300.5, 400.5, 500.5, 600.5, 700.5)
+  quoted <- as.name(label_name)
+  model <- eval(bquote(exploratory:::exp_hclust(
+    df, v1, v2, centers = 2, max_interactive_k = 3, elbow_method_mode = 'none',
+    label_col = .(quoted)
+  )))$model[[1]]
+  out <- broom::tidy(model, type = 'data')
+
+  expect_equal(names(out), c(label_name, 'v1', 'v2', 'row_id', 'cluster', 'is_excluded'))
+  expect_equal(nrow(out), nrow(df))
+  expect_equal(out[[label_name]], df[[label_name]])
+  expect_true(out$is_excluded[[7]])          # NA row stays, flagged as excluded
+  expect_true(is.na(out$cluster[[7]]))
+
+  # Without a label the table is exactly what it was before.
+  plain <- exploratory:::exp_hclust(
+    df, v1, v2, centers = 2, max_interactive_k = 3, elbow_method_mode = 'none'
+  )$model[[1]]
+  expect_equal(names(broom::tidy(plain, type = 'data')), c('v1', 'v2', 'row_id', 'cluster', 'is_excluded'))
+})
+
+test_that('Label column stays aligned with its row after sampling', {
+  df <- tibble::tibble(v1 = as.numeric(1:40), v2 = as.numeric(c(1:20, 41:60)), lab = paste0('r', 1:40))
+  model <- exploratory:::exp_hclust(
+    df, v1, v2, centers = 2, max_interactive_k = 3, elbow_method_mode = 'none',
+    max_nrow = 15, label_col = lab
+  )$model[[1]]
+  out <- broom::tidy(model, type = 'data')
+  expect_equal(nrow(out), 15L)
+  # row_id is the 1-based position in the source data; the label must be that row's own.
+  expect_equal(out$lab, df$lab[as.integer(out$row_id)])
+})
+
+test_that('Label column that collides with a result column, or is also a variable, is not duplicated', {
+  df <- tibble::tibble(v1 = as.numeric(1:10), v2 = as.numeric(c(1:5, 21:25)), cluster = letters[1:10])
+  collided <- exploratory:::exp_hclust(
+    df, v1, v2, centers = 2, max_interactive_k = 3, elbow_method_mode = 'none', label_col = cluster
+  )$model[[1]]
+  out <- broom::tidy(collided, type = 'data')
+  expect_equal(names(out), c('cluster.new', 'v1', 'v2', 'row_id', 'cluster', 'is_excluded'))
+  expect_equal(out$cluster.new, letters[1:10])
+
+  same <- exploratory:::exp_hclust(
+    df, v1, v2, centers = 2, max_interactive_k = 3, elbow_method_mode = 'none', label_col = v1
+  )$model[[1]]
+  expect_equal(names(broom::tidy(same, type = 'data')), c('v1', 'v2', 'row_id', 'cluster', 'is_excluded'))
+
+  # A selected numeric Label can itself have a result column's name.
+  numeric_cluster <- tibble::tibble(cluster = as.numeric(1:10), v2 = as.numeric(c(1:5, 21:25)))
+  selected_collision <- exploratory:::exp_hclust(
+    numeric_cluster, cluster, v2, centers = 2, max_interactive_k = 3,
+    elbow_method_mode = 'none', label_col = cluster
+  )$model[[1]]
+  selected_out <- broom::tidy(selected_collision, type = 'data')
+  expect_equal(names(selected_out), c('cluster.new', 'v2', 'row_id', 'cluster', 'is_excluded'))
+  expect_equal(selected_out$cluster.new, numeric_cluster$cluster)
+  expect_true(all(selected_out$cluster %in% 1:2))
 })

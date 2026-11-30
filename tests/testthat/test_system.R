@@ -934,6 +934,28 @@ test_that("test setTokenInfo and getTokenInfo", {
   expect_null(exploratory::getTokenInfo("nonexistent_key"))
 })
 
+test_that("test resolveFredAPIKey falls back to the Default connection's token when no password is supplied", {
+  # A real Connection's own API key (entered by the user) is used as-is, even if
+  # a "Default" token happens to be seeded in the same session.
+  exploratory::setTokenInfo("fred-api-key", "default-key-from-server")
+  expect_equal(exploratory::resolveFredAPIKey("users-own-key"), "users-own-key")
+
+  # "" (what the Desktop app sends for the "Default" connection placeholder,
+  # since it never has a real per-user key) falls back to the seeded token.
+  expect_equal(exploratory::resolveFredAPIKey(""), "default-key-from-server")
+
+  # NULL (e.g. a hand-written R script that omits the password argument) also
+  # falls back to the seeded token.
+  expect_equal(exploratory::resolveFredAPIKey(NULL), "default-key-from-server")
+
+  # If nothing was ever seeded (no "Default" key configured on the server),
+  # a clear error is raised instead of silently calling fredr::fredr_set_key()
+  # with an invalid/empty key.
+  exploratory::setTokenInfo("fred-api-key", NULL)
+  expect_error(exploratory::resolveFredAPIKey(""), "FRED API key is not available")
+  expect_error(exploratory::resolveFredAPIKey(NULL), "FRED API key is not available")
+})
+
 test_that("test geocode_us_state", {
   df <- data.frame(state = c("CA", "NY"), stringsAsFactors = FALSE)
   result <- exploratory::geocode_us_state(df, "state")
@@ -1024,10 +1046,10 @@ test_that("test exp_cut edge cases", {
   result_empty <- exploratory:::exp_cut(numeric(0))
   expect_equal(length(result_empty), 0)
 
-  # All same values (all zeros) - returns a single-element factor "(0,0]"
-  # because the all-zeros special case returns one factor level without replication
+  # All same values (all zeros) - returns a factor as long as x, all "(0,0]"
   result_zeros <- exploratory:::exp_cut(c(0, 0, 0), breaks = 5)
-  expect_equal(length(result_zeros), 1)
+  expect_equal(length(result_zeros), 3)
+  expect_true(all(as.character(result_zeros) == "(0,0]"))
 
   # All same non-zero values
   result_same <- exploratory:::exp_cut(c(5, 5, 5), breaks = 5)
@@ -1510,4 +1532,129 @@ test_that("oracleOCIPoolKey separates connections that differ only by additional
   base <- exploratory:::oracleOCIPoolKey("h", 1521, "SVC", "u", "UTC", 200000, "", "")
   withPrefetch <- exploratory:::oracleOCIPoolKey("h", 1521, "SVC", "u", "UTC", 200000, "", "prefetch=TRUE")
   expect_false(identical(base, withPrefetch))
+})
+
+# tam#32708: the Data Catalog download URL carries the API key and the user name.
+test_that("append_data_catalog_credentials appends api_key and user_name", {
+  base <- "https://exploratory.io/public/api/author/item/data"
+  expect_equal(exploratory:::append_data_catalog_credentials(base, "KEY", "Hide Kojima"),
+               paste0(base, "?api_key=KEY&user_name=Hide%20Kojima"))
+  # an existing query string is continued with &, the api key stays first-come
+  expect_equal(exploratory:::append_data_catalog_credentials(paste0(base, "?format=csv"), "KEY", "Ann"),
+               paste0(base, "?format=csv&api_key=KEY&user_name=Ann"))
+  # no name (NULL, NA, empty, blank): same URL as before the change
+  for (name in list(NULL, NA_character_, "", "   ")) {
+    expect_equal(exploratory:::append_data_catalog_credentials(base, "KEY", name), paste0(base, "?api_key=KEY"))
+  }
+  # no token: the name alone is still sent
+  expect_equal(exploratory:::append_data_catalog_credentials(base, NULL, "Ann"), paste0(base, "?user_name=Ann"))
+  # parameters the URL already has are not repeated
+  expect_equal(exploratory:::append_data_catalog_credentials(paste0(base, "?api_key=OLD&user_name=Bob"), "KEY", "Ann"),
+               paste0(base, "?api_key=OLD&user_name=Bob"))
+  # a parameter whose name only ends in user_name / api_key is not the real one
+  parsed <- httr::parse_url(exploratory:::append_data_catalog_credentials(paste0(base, "?my_user_name=x&not_api_key=y"), "KEY", "Ann"))
+  expect_equal(parsed$query$user_name, "Ann")
+  expect_equal(parsed$query$api_key, "KEY")
+})
+
+test_that("append_data_catalog_credentials round-trips a complex user name", {
+  name <- "航空 会社 !\"#$%&'()*+, -./:;<=>?@[]^_{|}~ 表"
+  url <- exploratory:::append_data_catalog_credentials("https://exploratory.io/public/api/a/b/data", "KEY", name)
+  query <- sub("^[^?]*\\?", "", url)
+  pairs <- strsplit(query, "&", fixed = TRUE)[[1]]
+  # reserved characters of the name must not create extra parameters
+  expect_equal(length(pairs), 2)
+  expect_equal(utils::URLdecode(sub("^user_name=", "", pairs[2])), name)
+})
+
+test_that("append_data_catalog_credentials puts the parameters before a #fragment", {
+  base <- "https://exploratory.io/public/api/a/b/data"
+  expect_equal(exploratory:::append_data_catalog_credentials(paste0(base, "?format=csv#section"), "KEY", "Ann"),
+               paste0(base, "?format=csv&api_key=KEY&user_name=Ann#section"))
+  expect_equal(exploratory:::append_data_catalog_credentials(paste0(base, "#top"), "KEY", "Ann"),
+               paste0(base, "?api_key=KEY&user_name=Ann#top"))
+  same <- paste0(base, "?api_key=OLD&user_name=Bob#x")
+  expect_equal(exploratory:::append_data_catalog_credentials(same, "KEY", "Ann"), same)
+})
+
+test_that("snowflakeConnectionString selects the authenticator by authMethod", {
+  build <- function(...) exploratory:::snowflakeConnectionString("drv", "h.snowflakecomputing.com", 443, "WH", "DB", "user", ...)
+  base <- "Driver=drv;Server=h.snowflakecomputing.com;Port=443;WAREHOUSE=WH;Database=DB;UID=user"
+  # Username and password (default, and legacy connections with no authMethod).
+  expect_equal(build(password = "pw"), paste0(base, ";PWD=pw"))
+  expect_equal(build(password = "pw", authMethod = "basic"), paste0(base, ";PWD=pw"))
+  # Key-pair.
+  expect_equal(
+    build(authMethod = "key-pair", secretKeyFile = "/k.p8", secretKeyFilePassword = "kp"),
+    paste0(base, ";AUTHENTICATOR=SNOWFLAKE_JWT;PRIV_KEY_FILE=/k.p8;PRIV_KEY_FILE_PWD=kp")
+  )
+  # SSO: external browser, and never a PWD= entry.
+  sso <- build(authMethod = "sso", role = "R", additionalParams = "x=y")
+  expect_equal(sso, paste0(base, ";AUTHENTICATOR=externalbrowser;CLIENT_STORE_TEMPORARY_CREDENTIAL=true;role=R;x=y"))
+  expect_false(grepl("PWD=", sso))
+  # An explicit user setting is respected, not duplicated or overridden.
+  sso_off <- build(authMethod = "sso", additionalParams = "client_store_temporary_credential=false")
+  expect_equal(sso_off, paste0(base, ";AUTHENTICATOR=externalbrowser;client_store_temporary_credential=false"))
+  # Token caching is SSO-only.
+  expect_false(grepl("CLIENT_STORE_TEMPORARY_CREDENTIAL", build(password = "pw")))
+})
+
+test_that("Snowflake SSO gets a longer login timeout than other auth methods", {
+  expect_gt(exploratory:::snowflakeLoginTimeout("sso"), 120)
+  expect_equal(exploratory:::snowflakeLoginTimeout("basic"), 10)
+  expect_equal(exploratory:::snowflakeLoginTimeout("key-pair"), 10)
+  expect_equal(exploratory:::snowflakeLoginTimeout(""), 10)
+})
+
+test_that("snowflakeSecretKeyFile maps to the env var only for key-pair on Linux", {
+  withr::local_envvar(SNOWFLAKE_SECRET_KEY_FILE = "/env/key.p8")
+  on_linux <- Sys.info()["sysname"] == "Linux"
+  expect_equal(exploratory:::snowflakeSecretKeyFile("key-pair", "/k.p8"), if (on_linux) "/env/key.p8" else "/k.p8")
+  expect_equal(exploratory:::snowflakeSecretKeyFile("key-pair", ""), "")
+  expect_equal(exploratory:::snowflakeSecretKeyFile("sso", "/k.p8"), "/k.p8")
+  expect_equal(exploratory:::snowflakeSecretKeyFile("basic", "/k.p8"), "/k.p8")
+})
+
+test_that("Snowflake pool keys distinguish auth methods and cleanup uses the same key", {
+  pool <- exploratory:::connection_pool
+  key_args <- list(
+    host = "h.snowflakecomputing.com",
+    port = 443,
+    catalog = "WH",
+    databaseName = "DB",
+    username = "user",
+    timezone = "UTC",
+    role = "R",
+    additionalParams = "CLIENT_SESSION_KEEP_ALIVE=true"
+  )
+  basic_key <- do.call(exploratory:::snowflakePoolKey, c(key_args, authMethod = "basic"))
+  sso_key <- do.call(exploratory:::snowflakePoolKey, c(key_args, authMethod = "sso"))
+  pool[[basic_key]] <- "basic connection"
+  pool[[sso_key]] <- "sso connection"
+  on.exit({
+    keys <- intersect(c(basic_key, sso_key), ls(envir = pool))
+    if (length(keys) > 0) rm(list = keys, envir = pool)
+  }, add = TRUE)
+
+  expect_false(identical(basic_key, sso_key))
+  exploratory::clearDBConnection(
+    "snowflake", key_args$host, key_args$port, key_args$databaseName, key_args$username,
+    catalog = key_args$catalog, additionalParams = key_args$additionalParams,
+    timezone = key_args$timezone, role = key_args$role,
+    authMethod = "sso"
+  )
+  expect_false(exists(sso_key, envir = pool, inherits = FALSE))
+  expect_true(exists(basic_key, envir = pool, inherits = FALSE))
+})
+
+test_that("Snowflake key-pair cleanup evicts the same key getDBConnection pools under", {
+  withr::local_envvar(SNOWFLAKE_SECRET_KEY_FILE = "/env/key.p8")
+  pool <- exploratory:::connection_pool
+  eff <- exploratory:::snowflakeSecretKeyFile("key-pair", "/ui/key.p8")
+  key <- exploratory:::snowflakePoolKey("h", 443, "WH", "DB", "user", "UTC", "", "", "key-pair", eff, "")
+  pool[[key]] <- "kp connection"
+  on.exit(if (exists(key, envir = pool, inherits = FALSE)) rm(list = key, envir = pool), add = TRUE)
+  exploratory::clearDBConnection("snowflake", "h", 443, "DB", "user", catalog = "WH", timezone = "UTC",
+                                 authMethod = "key-pair", secretKeyFile = "/ui/key.p8")
+  expect_false(exists(key, envir = pool, inherits = FALSE))
 })
