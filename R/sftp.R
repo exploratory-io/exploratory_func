@@ -21,6 +21,9 @@ SFTP_AUTH_PASSWORD <- 2L
 SFTP_AUTH_KEYBOARD <- 8L
 SFTP_CONNECT_TIMEOUT_SECONDS <- 30
 SFTP_DEFAULT_PORT <- 22
+# Abort a transfer that stays below SFTP_LOW_SPEED_LIMIT bytes/sec for SFTP_LOW_SPEED_TIME_SECONDS.
+SFTP_LOW_SPEED_LIMIT <- 1L
+SFTP_LOW_SPEED_TIME_SECONDS <- 60L
 
 #' Split the saved host keys into "<key type> <base64 key>" entries.
 #' @param hostKeys Host keys separated by newline, "," or ";".
@@ -150,6 +153,7 @@ sftp_create_handle <- function(host, port = SFTP_DEFAULT_PORT, user = "", passwo
   # otherwise a wrong passphrase or a changed host key is not detected.
   handle <- curl::new_handle(username = user, ssh_knownhosts = knownHostsFile,
                              connecttimeout = SFTP_CONNECT_TIMEOUT_SECONDS,
+                             low_speed_limit = SFTP_LOW_SPEED_LIMIT, low_speed_time = SFTP_LOW_SPEED_TIME_SECONDS,
                              fresh_connect = TRUE, forbid_reuse = TRUE)
   if (!is.null(keyFile) && !is.na(keyFile) && nzchar(keyFile)) {
     if (!file.exists(keyFile)) {
@@ -174,6 +178,9 @@ sftp_create_handle <- function(host, port = SFTP_DEFAULT_PORT, user = "", passwo
 #' @return Data frame with keyType, key, fingerprint columns.
 #' @export
 getSFTPHostKeys <- function(host, port = SFTP_DEFAULT_PORT, timeout = 10) {
+  if (is.null(host) || is.na(host) || !nzchar(host) || stringr::str_detect(host, "^-")) {
+    stop(paste0('EXP-DATASRC-41 :: ', jsonlite::toJSON(host), ' :: Could not connect to the SFTP server.'))
+  }
   keyscan <- Sys.which("ssh-keyscan")
   if (!nzchar(keyscan) && .Platform$OS.type == "windows") {
     windowsKeyscan <- file.path(Sys.getenv("SystemRoot", "C:/Windows"), "System32", "OpenSSH", "ssh-keyscan.exe")
@@ -184,7 +191,7 @@ getSFTPHostKeys <- function(host, port = SFTP_DEFAULT_PORT, timeout = 10) {
   if (!nzchar(keyscan)) {
     stop('EXP-DATASRC-37 :: [] :: ssh-keyscan is not available. Please enter the host key manually.')
   }
-  lines <- suppressWarnings(system2(keyscan, c("-T", as.integer(timeout), "-p", as.integer(port), "-t", "ed25519,ecdsa,rsa", shQuote(host)),
+  lines <- suppressWarnings(system2(keyscan, c("-T", as.integer(timeout), "-p", as.integer(port), "-t", "ed25519,ecdsa,rsa", "--", shQuote(host)),
                                     stdout = TRUE, stderr = FALSE))
   keys <- sftp_parse_keyscan_output(lines)
   if (nrow(keys) == 0) {
@@ -209,7 +216,9 @@ listItemsInSFTP <- function(host, port = SFTP_DEFAULT_PORT, user = "", password 
   }, error = function(e) {
     sftp_stop_with_error(e, host, folder)
   })
-  sftp_parse_listing(stringr::str_split(rawToChar(res$content), "\r?\n")[[1]])
+  text <- rawToChar(res$content)
+  Encoding(text) <- "UTF-8" # SFTP file names are UTF-8; do not depend on the native locale.
+  sftp_parse_listing(stringr::str_split(text, "\r?\n")[[1]])
 }
 
 #' Download a file from an SFTP server to a temporary file.
@@ -261,7 +270,7 @@ sftp_search_files <- function(searchKeyword, host, port, user, password, keyFile
     stop(paste0('EXP-DATASRC-40 :: ', jsonlite::toJSON(c(host, folder)), ' :: There is no file in the SFTP folder that matches with the specified condition.'))
   }
   # Sort by name so that the merged row order does not depend on the server listing order.
-  vapply(sort(items$name), function(name) sftp_join_path(folder, name), character(1), USE.NAMES = FALSE)
+  vapply(sort(items$name, method = "radix"), function(name) sftp_join_path(folder, name), character(1), USE.NAMES = FALSE)
 }
 
 #' Read multiple files with the reader and merge them. The file name is added as the id column.

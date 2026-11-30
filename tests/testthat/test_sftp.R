@@ -110,3 +110,7 @@ test_that("live: a wrong host key and a missing file are reported", {
                                         filePath = exploratory:::sftp_join_path(s$dir, "no_such_file.csv")),
                "EXP-DATASRC-40")
 })
+
+test_that("getSFTPHostKeys rejects a host that looks like an option", {
+  expect_error(exploratory:::getSFTPHostKeys("-f/etc/passwd"), "EXP-DATASRC-41")
+})
