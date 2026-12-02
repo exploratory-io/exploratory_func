@@ -752,7 +752,12 @@ build_lm.fast <- function(df,
   if (model_type == "glm" && family == "binomial" && (is.null(link) || link == "logit")) {
     if (!is.logical(df[[target_col]]) && !is.numeric(df[[target_col]])) {
       # numeric still works, but our official guidance will be to use logical.
-      stop("Target variable for logistic regression must be a logical.")
+      # Name the actual target column and its actual class (e.g. "character", "factor",
+      # "Date") so the UI can tell the user what to fix instead of a generic sentence
+      # with no column name (tam#41336). Matches the "Column to predict (<target_col>)
+      # with <Model Name> must be <requirement>" wording already used by the sibling
+      # checks below (Binomial Regression unique-value count, Linear Regression numeric).
+      stop(paste0("Column to predict (", target_col, ") with Logistic Regression must be a logical, but it is ", class(df[[target_col]])[1], "."))
     }
   }
 
