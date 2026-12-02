@@ -117,18 +117,19 @@ sftp_parse_listing <- function(lines) {
 }
 
 #' Stop with an EXP-DATASRC error for a failed SFTP operation.
+#' The patterns cover both libcurl SSH backends (libssh2: macOS/Windows special-care build, libssh: some Linux distributions).
 #' @param e Error raised by curl.
 #' @param host SFTP server host name or IP address.
 #' @param path File or folder path being accessed.
 sftp_stop_with_error <- function(e, host, path = "") {
   message <- conditionMessage(e)
-  if (stringr::str_detect(message, "(?i)Login denied|Authentication failure|Unable to extract public key|Unable to open private key")) {
+  if (stringr::str_detect(message, "(?i)Login denied|Authentication failure|authentication failed|Unable to extract public key|Unable to open private key|Unable to import private key|Passphrase")) {
     stop(paste0('EXP-DATASRC-38 :: ', jsonlite::toJSON(host), ' :: SFTP authentication failed.'))
-  } else if (stringr::str_detect(message, "(?i)SSH remote key was not OK|host key")) {
+  } else if (stringr::str_detect(message, "(?i)SSH remote key was not OK|host key|known_hosts|known host")) {
     stop(paste0('EXP-DATASRC-39 :: ', jsonlite::toJSON(host), ' :: The host key of the SFTP server does not match the saved host key.'))
   } else if (stringr::str_detect(message, "(?i)Remote file not found|No such file")) {
     stop(paste0('EXP-DATASRC-40 :: ', jsonlite::toJSON(c(host, path)), ' :: The file or folder does not exist on the SFTP server.'))
-  } else if (stringr::str_detect(message, "(?i)Could not resolve host|Failed to connect|Connection refused|Timeout was reached|timed out")) {
+  } else if (stringr::str_detect(message, "(?i)Could not resolve host|Failed to connect|Connection refused|Timeout was reached|timed out|Operation too slow|Failure establishing ssh session")) {
     stop(paste0('EXP-DATASRC-41 :: ', jsonlite::toJSON(host), ' :: Could not connect to the SFTP server.'))
   }
   stop(e)
@@ -148,6 +149,9 @@ sftp_create_handle <- function(host, port = SFTP_DEFAULT_PORT, user = "", passwo
   dir.create(tempdir(), showWarnings = FALSE) # Rserve on Linux may not create tempdir().
   knownHostsFile <- tempfile(fileext = ".known_hosts")
   writeLines(knownHostsLines, knownHostsFile)
+  # Do not leave the known_hosts file behind when the handle cannot be created.
+  created <- FALSE
+  on.exit(if (!created) unlink(knownHostsFile), add = TRUE)
 
   # fresh_connect/forbid_reuse: never reuse a connection authenticated with other credentials,
   # otherwise a wrong passphrase or a changed host key is not detected.
@@ -157,9 +161,9 @@ sftp_create_handle <- function(host, port = SFTP_DEFAULT_PORT, user = "", passwo
                              fresh_connect = TRUE, forbid_reuse = TRUE)
   if (!is.null(keyFile) && !is.na(keyFile) && nzchar(keyFile)) {
     if (!file.exists(keyFile)) {
-      unlink(knownHostsFile)
       stop(paste0('EXP-DATASRC-38 :: ', jsonlite::toJSON(host), ' :: SFTP authentication failed.'))
     }
+    sftp_restrict_temp_key_permission(keyFile)
     # An empty public key file path lets libssh2 derive the public key from the private key.
     curl::handle_setopt(handle, ssh_private_keyfile = path.expand(keyFile), ssh_public_keyfile = "",
                         keypasswd = ifelse(is.null(passphrase) || is.na(passphrase), "", passphrase),
@@ -168,7 +172,23 @@ sftp_create_handle <- function(host, port = SFTP_DEFAULT_PORT, user = "", passwo
     curl::handle_setopt(handle, password = ifelse(is.null(password) || is.na(password), "", password),
                         ssh_auth_types = SFTP_AUTH_PASSWORD + SFTP_AUTH_KEYBOARD)
   }
+  created <- TRUE
   list(handle = handle, knownHostsFile = knownHostsFile)
+}
+
+#' Make a private key file readable only by the owner when it is a temporary file.
+#' The scheduler and the server write the key embedded in the published item to a temporary
+#' file whose permission follows the umask. A key file the user owns elsewhere is never touched.
+#' @param keyFile Path to the private key file.
+sftp_restrict_temp_key_permission <- function(keyFile) {
+  tryCatch({
+    keyPath <- normalizePath(path.expand(keyFile), winslash = "/", mustWork = TRUE)
+    tempRoot <- normalizePath(tempdir(), winslash = "/", mustWork = TRUE)
+    if (startsWith(keyPath, paste0(sub("/+$", "", tempRoot), "/"))) {
+      Sys.chmod(keyPath, mode = "0600", use_umask = FALSE)
+    }
+  }, error = function(e) NULL, warning = function(w) NULL)
+  invisible(NULL)
 }
 
 #' Get the host public keys of an SFTP server with ssh-keyscan.
@@ -221,14 +241,35 @@ listItemsInSFTP <- function(host, port = SFTP_DEFAULT_PORT, user = "", password 
   sftp_parse_listing(stringr::str_split(text, "\r?\n")[[1]])
 }
 
+#' Fingerprint of the credentials and the host keys, used in the cache key of a downloaded file.
+#' A cached file must not be returned to a connection whose credentials or host keys differ,
+#' otherwise a revoked key or a changed host key would still "succeed". Only digests are used.
+#' The key file content (not its path, which changes on every run on the server) is hashed.
+#' @return md5 digest string.
+sftp_credential_fingerprint <- function(password = "", keyFile = "", passphrase = "", hostKeys = "") {
+  asText <- function(x) if (is.null(x) || length(x) == 0 || is.na(x[1])) "" else as.character(x[1])
+  keyDigest <- ""
+  if (nzchar(asText(keyFile)) && file.exists(path.expand(keyFile))) {
+    keyDigest <- digest::digest(file = path.expand(keyFile), algo = "md5")
+  }
+  digest::digest(stringr::str_c(asText(password), asText(passphrase), keyDigest,
+                                stringr::str_c(sftp_split_host_keys(hostKeys), collapse = ","), sep = "\n"),
+                 "md5", serialize = FALSE)
+}
+
+#' Cache key of a downloaded SFTP file.
+sftp_cache_hash <- function(host, port, user, filePath, password = "", keyFile = "", passphrase = "", hostKeys = "") {
+  digest::digest(stringr::str_c(host, port, user, filePath, sftp_credential_fingerprint(password, keyFile, passphrase, hostKeys), sep = ":"),
+                 "md5", serialize = FALSE)
+}
+
 #' Download a file from an SFTP server to a temporary file.
 #' @param filePath File path. A relative path is resolved from the home directory.
 #' @return Path of the downloaded temporary file.
 #' @export
 downloadDataFileFromSFTP <- function(host, port = SFTP_DEFAULT_PORT, user = "", password = "", keyFile = "", passphrase = "", hostKeys = "", filePath = "") {
   shouldCacheFile <- getOption("tam.should.cache.datafile")
-  # Credentials are not part of the cache key.
-  hash <- digest::digest(stringr::str_c(host, port, user, filePath, sep = ":"), "md5", serialize = FALSE)
+  hash <- sftp_cache_hash(host, port, user, filePath, password, keyFile, passphrase, hostKeys)
   cachedPath <- tryCatch(getDownloadedFilePath(hash), error = function(e) NULL)
   if (isTRUE(shouldCacheFile) && !is.null(cachedPath) && file.exists(cachedPath)) {
     return(cachedPath)
@@ -249,9 +290,10 @@ downloadDataFileFromSFTP <- function(host, port = SFTP_DEFAULT_PORT, user = "", 
 }
 
 #' Clear the cached downloaded file of an SFTP file.
+#' Pass the same credentials and hostKeys as the download, since they are part of the cache key.
 #' @export
-clearSFTPCacheFile <- function(host, port = SFTP_DEFAULT_PORT, user = "", filePath = "") {
-  hash <- digest::digest(stringr::str_c(host, port, user, filePath, sep = ":"), "md5", serialize = FALSE)
+clearSFTPCacheFile <- function(host, port = SFTP_DEFAULT_PORT, user = "", filePath = "", password = "", keyFile = "", passphrase = "", hostKeys = "") {
+  hash <- sftp_cache_hash(host, port, user, filePath, password, keyFile, passphrase, hostKeys)
   cachedPath <- tryCatch(getDownloadedFilePath(hash), error = function(e) NULL)
   if (!is.null(cachedPath)) {
     unlink(cachedPath)

@@ -67,6 +67,37 @@ test_that("sftp_stop_with_error maps curl errors to EXP-DATASRC codes", {
   expect_error(exploratory:::sftp_stop_with_error(simpleError("something else"), "h"), "something else")
 })
 
+test_that("sftp_stop_with_error maps libssh backend messages too", {
+  expect_error(exploratory:::sftp_stop_with_error(simpleError("SSH public key authentication failed: Access denied"), "h"), "EXP-DATASRC-38")
+  expect_error(exploratory:::sftp_stop_with_error(simpleError("Host key verification failed: not in known_hosts"), "h"), "EXP-DATASRC-39")
+  expect_error(exploratory:::sftp_stop_with_error(simpleError("Operation too slow. Less than 1 bytes/sec transferred the last 60 seconds"), "h"), "EXP-DATASRC-41")
+})
+
+test_that("the download cache key depends on credentials and host keys but not on the key file path", {
+  k1 <- tempfile(); k2 <- tempfile(); k3 <- tempfile()
+  writeLines("key-A", k1); writeLines("key-A", k2); writeLines("key-B", k3)
+  h <- function(...) exploratory:::sftp_cache_hash("example.com", 22, "u", "/a.csv", ...)
+  expect_equal(h(keyFile = k1, hostKeys = "ssh-ed25519 AAAA"), h(keyFile = k2, hostKeys = "ssh-ed25519 AAAA"))
+  expect_false(h(keyFile = k1, hostKeys = "ssh-ed25519 AAAA") == h(keyFile = k3, hostKeys = "ssh-ed25519 AAAA"))
+  expect_false(h(keyFile = k1, hostKeys = "ssh-ed25519 AAAA") == h(keyFile = k1, hostKeys = "ssh-ed25519 BBBB"))
+  expect_false(h(password = "p1") == h(password = "p2"))
+  expect_false(h(keyFile = k1, passphrase = "x") == h(keyFile = k1, passphrase = "y"))
+  expect_equal(h(), h(password = NULL, keyFile = NA, passphrase = "", hostKeys = NULL))
+  unlink(c(k1, k2, k3))
+})
+
+test_that("a temporary private key file is restricted to the owner, other files are untouched", {
+  skip_on_os("windows")
+  tmpKey <- tempfile(); writeLines("k", tmpKey); Sys.chmod(tmpKey, "644", use_umask = FALSE)
+  exploratory:::sftp_restrict_temp_key_permission(tmpKey)
+  expect_equal(format(file.info(tmpKey)$mode), "600")
+  outside <- file.path(path.expand("~"), paste0(".sftp_test_key_", Sys.getpid()))
+  writeLines("k", outside); Sys.chmod(outside, "644", use_umask = FALSE)
+  exploratory:::sftp_restrict_temp_key_permission(outside)
+  expect_equal(format(file.info(outside)$mode), "644")
+  unlink(c(tmpKey, outside))
+})
+
 test_that("sftp_create_handle refuses a connection without host keys", {
   skip_if_not("sftp" %in% curl::curl_version()$protocols)
   expect_error(exploratory:::sftp_create_handle("example.com", 22, "u", "p", "", "", ""), "EXP-DATASRC-37")
