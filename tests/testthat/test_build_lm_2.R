@@ -155,10 +155,27 @@ test_that("build_lm.fast (logistic regression(logical)) evaluate training and te
 })
 
 test_that("build_lm.fast (logistic regression(character)) evaluate training and test", {
+  # tam#41336: the error must name the actual Target Variable column and its actual
+  # (wrong) class, not just a generic sentence with no column name, so a user hitting
+  # this can tell which column to fix without opening a support ticket.
   expect_error({
     model_df <- flight %>% mutate(`is delayed`=if_else(as.logical(`is delayed`), "A", "B")) %>%
       build_lm.fast(`is delayed`, `DIS TANCE`, `DEP TIME`, model_type = "glm", test_rate = 0.3)
-  }, "Target variable for logistic regression must be a logical.")
+  }, "Column to predict \\(is delayed\\) with Logistic Regression must be a logical, but it is character\\.")
+})
+
+test_that("build_lm.fast (logistic regression) errors with the target column name and class for a non-logical/non-numeric column with a pathological name (tam#41336)", {
+  # Canonical R-escaping stress-test name (space, multibyte, and punctuation).
+  stress_name <- "航空 会社 !\"#$%&'()*+, -./:;<=>?@[]^_'{|}~ 表"
+  stress_df <- flight %>%
+    mutate(`is delayed` = if_else(as.logical(`is delayed`), "A", "B")) %>%
+    rename(!!stress_name := `is delayed`)
+  # Use fixed = TRUE (passed through to grepl) so the stress name's own regex
+  # metacharacters ("(", ")", "*", "+", "[", "]", "^", "$", "." ...) are matched
+  # literally instead of being interpreted as a pattern.
+  expect_error({
+    stress_df %>% build_lm.fast(!!rlang::sym(stress_name), `DIS TANCE`, `DEP TIME`, model_type = "glm", test_rate = 0.3)
+  }, paste0("Column to predict (", stress_name, ") with Logistic Regression must be a logical, but it is character."), fixed = TRUE)
 })
 
 test_that("build_lm.fast (logistic regression) evaluate training and test with SMOTE", {
