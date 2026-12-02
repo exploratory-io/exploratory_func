@@ -164,8 +164,9 @@ sftp_create_handle <- function(host, port = SFTP_DEFAULT_PORT, user = "", passwo
       stop(paste0('EXP-DATASRC-38 :: ', jsonlite::toJSON(host), ' :: SFTP authentication failed.'))
     }
     sftp_restrict_temp_key_permission(keyFile)
-    # An empty public key file path lets libssh2 derive the public key from the private key.
-    curl::handle_setopt(handle, ssh_private_keyfile = path.expand(keyFile), ssh_public_keyfile = "",
+    # Do not set ssh_public_keyfile: both libcurl SSH backends derive the public key from the private key.
+    # An empty string works with libssh2 but fails with libssh (Ubuntu's libcurl): "Could not load public key file".
+    curl::handle_setopt(handle, ssh_private_keyfile = path.expand(keyFile),
                         keypasswd = ifelse(is.null(passphrase) || is.na(passphrase), "", passphrase),
                         ssh_auth_types = SFTP_AUTH_PUBLICKEY)
   } else {
