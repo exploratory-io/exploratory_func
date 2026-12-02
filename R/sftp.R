@@ -24,6 +24,11 @@ SFTP_DEFAULT_PORT <- 22
 # Abort a transfer that stays below SFTP_LOW_SPEED_LIMIT bytes/sec for SFTP_LOW_SPEED_TIME_SECONDS.
 SFTP_LOW_SPEED_LIMIT <- 1L
 SFTP_LOW_SPEED_TIME_SECONDS <- 60L
+# libcurl reads an SFTP file in requests of at most this many bytes. With the default (16 KB) each request waits for
+# its reply, so a file is as slow as latency x (size / 16 KB): ~1 MB/s over a 50 ms link, 14x slower than OpenSSH sftp
+# (183 MB in 162 s). A larger buffer lets libssh2 / libssh pipeline the reads; 512 KB already reaches the link speed.
+# 4 MB leaves room for slower or farther servers and costs only that much memory per transfer (libcurl allows up to 10 MB).
+SFTP_BUFFER_SIZE_BYTES <- 4L * 1024L * 1024L
 
 #' Split the saved host keys into "<key type> <base64 key>" entries.
 #' @param hostKeys Host keys separated by newline, "," or ";".
@@ -158,7 +163,7 @@ sftp_create_handle <- function(host, port = SFTP_DEFAULT_PORT, user = "", passwo
   handle <- curl::new_handle(username = user, ssh_knownhosts = knownHostsFile,
                              connecttimeout = SFTP_CONNECT_TIMEOUT_SECONDS,
                              low_speed_limit = SFTP_LOW_SPEED_LIMIT, low_speed_time = SFTP_LOW_SPEED_TIME_SECONDS,
-                             fresh_connect = TRUE, forbid_reuse = TRUE)
+                             fresh_connect = TRUE, forbid_reuse = TRUE, buffersize = SFTP_BUFFER_SIZE_BYTES)
   if (!is.null(keyFile) && !is.na(keyFile) && nzchar(keyFile)) {
     if (!file.exists(keyFile)) {
       stop(paste0('EXP-DATASRC-38 :: ', jsonlite::toJSON(host), ' :: SFTP authentication failed.'))

@@ -98,6 +98,15 @@ test_that("a temporary private key file is restricted to the owner, other files 
   unlink(c(tmpKey, outside))
 })
 
+test_that("the SFTP read buffer is large enough to pipeline reads and is set on every handle (performance)", {
+  # libcurl's default 16 KB buffer made SFTP downloads ~14x slower than OpenSSH on a 50 ms link (1.1 MB/s vs 15 MB/s).
+  # 512 KB already reaches the link speed; libcurl caps the option at 10 MB.
+  expect_gte(exploratory:::SFTP_BUFFER_SIZE_BYTES, 512L * 1024L)
+  expect_lte(exploratory:::SFTP_BUFFER_SIZE_BYTES, 10L * 1024L * 1024L)
+  body <- paste(deparse(exploratory:::sftp_create_handle), collapse = " ")
+  expect_match(body, "buffersize = SFTP_BUFFER_SIZE_BYTES", fixed = TRUE)
+})
+
 test_that("sftp_create_handle refuses a connection without host keys", {
   skip_if_not("sftp" %in% curl::curl_version()$protocols)
   expect_error(exploratory:::sftp_create_handle("example.com", 22, "u", "p", "", "", ""), "EXP-DATASRC-37")
