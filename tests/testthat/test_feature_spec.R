@@ -270,6 +270,12 @@ test_that("column names with special characters work as source and target", {
   out_m <- apply_feature_spec(state_m, df)
   expect_true(paste0(weird, " te_gold") %in% names(out_m))
   expect_true(nrow(describe_feature_spec(state_m)) == 1)
+  # The exact stress-test name as the target column.
+  df[[weird]] <- df$spend
+  state_t <- fit_feature_spec(list(list(name = "region_te", kind = "target_encoding", source = "region")), df, weird)
+  out_t <- apply_feature_spec(state_t, df, training = TRUE)
+  expect_false(any(is.na(out_t$region_te)))
+  expect_match(describe_feature_spec(state_t)$description, weird, fixed = TRUE)
 })
 
 test_that("invalid specs fail with clear messages", {
@@ -287,6 +293,8 @@ test_that("invalid specs fail with clear messages", {
   expect_error(fit(list(name = "a", kind = "target_encoding", source = "plan", params = list(inner_folds = 1))), "inner_folds")
   expect_error(fit(list(name = "a", kind = "target_encoding", source = "plan", params = list(foo = 1))), "unknown param")
   expect_error(fit(list(name = "a", kind = "target_encoding", source = "plan"), target = "nope"), "target")
+  df$empty_target <- NA_character_
+  expect_error(fit(list(name = "a", kind = "target_encoding", source = "plan"), target = "empty_target"), "no values")
   expect_error(fit_feature_spec(list(
     list(name = "a", kind = "frequency_encoding", source = "plan"),
     list(name = "a", kind = "frequency_encoding", source = "region")

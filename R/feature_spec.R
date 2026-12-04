@@ -5,7 +5,7 @@
 # (the state). apply_feature_spec() rebuilds the features on any data frame from
 # that state. describe_feature_spec() returns the rows of the Features tab.
 #
-# State shape (a plain list, safe for saveRDS/jsonlite):
+# State shape (a plain list with no environments or functions, safe for saveRDS):
 #   version, target_col, target_type ("regression" / "binary" / "multiclass" /
 #   NA when no target encoding), classes, seed, train_rows, features.
 # Each element of features is
@@ -62,6 +62,7 @@ fit_feature_spec <- function(specs, df_train, target_col, seed = 1) {
     } else if (target_type == "binary") {
       classes <- "TRUE"
     }
+    if (target_type == "multiclass" && length(classes) == 0) stop("target column ", target_col, " has no values; target_encoding needs them.")
     y <- feature_spec_target_matrix(target, target_type, classes)
     if (sum(!is.na(y[, 1])) < 2) stop("target_encoding needs at least 2 training rows with a target value.")
   } else if (missing(target_col)) {
