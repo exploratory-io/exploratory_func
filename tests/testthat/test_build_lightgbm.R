@@ -398,3 +398,44 @@ test_that("sanitize_lightgbm_colnames replaces special chars", {
   # NULL input
   expect_null(exploratory:::sanitize_lightgbm_colnames(NULL))
 })
+
+# Issue #41425: the test set must be used only for reporting, never to decide when to stop.
+lightgbm_41425_data <- function() {
+  set.seed(41425)
+  n <- 200
+  df <- data.frame(x1 = rnorm(n), x2 = rnorm(n))
+  df$y <- df$x1 + rnorm(n, sd = 2)
+  df
+}
+
+test_that("lightgbm test data does not influence the model when validation data is off (#41425)", {
+  testthat::skip_if_not_installed("lightgbm")
+  df <- lightgbm_41425_data()
+  df_shuffled <- df
+  set.seed(1)
+  df_shuffled$y[151:200] <- sample(df_shuffled$y[151:200])
+
+  fit <- function(d) {
+    suppressWarnings(d %>% exp_lightgbm(y, x1, x2, nrounds = 100, early_stopping_rounds = 3, learning_rate = 0.3,
+                                        test_rate = 0.3, test_split_type = "ordered", seed = 1, max_pd_vars = 1))$model[[1]]
+  }
+  m1 <- fit(df)
+  m2 <- fit(df_shuffled)
+  expect_equal(m1$prediction_training, m2$prediction_training)
+  expect_equal(m1$booster$current_iter(), 100L)
+})
+
+test_that("lightgbm warns when early stopping is set but validation data is off (#41425)", {
+  testthat::skip_if_not_installed("lightgbm")
+  df <- lightgbm_41425_data()
+  expect_warning(
+    df %>% exp_lightgbm(y, x1, x2, nrounds = 10, early_stopping_rounds = 3, max_pd_vars = 1),
+    "Early stopping is not applied because validation data is not used"
+  )
+  warns <- character(0)
+  withCallingHandlers(
+    df %>% exp_lightgbm(y, x1, x2, nrounds = 10, early_stopping_rounds = 3, watchlist_rate = 0.2, max_pd_vars = 1),
+    warning = function(w) { warns <<- c(warns, conditionMessage(w)); invokeRestart("muffleWarning") }
+  )
+  expect_false(any(grepl("Early stopping is not applied", warns)))
+})
