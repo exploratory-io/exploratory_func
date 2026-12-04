@@ -872,8 +872,9 @@ sample_df_index <- function(df, rate, seed = NULL, ordered = FALSE, stratify_by 
     sample(seq(nrow(df)), nrow(df) * rate)
   }
   else {
-    # Return indexes above threshold determined by rate.
-    ceiling(nrow(df)*(1-rate)):nrow(df)
+    # Return the last floor(nrow(df) * rate) rows, the same count as the random sample.
+    n_test <- floor(nrow(df) * rate)
+    seq_len(n_test) + (nrow(df) - n_test)
   }
 }
 
