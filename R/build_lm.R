@@ -434,7 +434,9 @@ map_terms_to_orig <- function(terms, mapping) {
 #' Common preprocessing of regression data to be done BEFORE sampling.
 #' Only common operations to be done, for example, in Summary View too.
 #' @export
-preprocess_regression_data_before_sample <- function(df, target_col, predictor_cols, filter_predictor_numeric_na=TRUE) {
+# keep_na_cols: predictor columns whose NA rows are kept (Inf rows are still dropped). The model functions pass
+# the missing_flag sources of a feature spec here, because the spec fills those NAs after the split (tam#41427).
+preprocess_regression_data_before_sample <- function(df, target_col, predictor_cols, filter_predictor_numeric_na=TRUE, keep_na_cols=NULL) {
   # ranger and rpart works with NA or Inf in the target, but we decided it would build rather meaningless or biased model.
   # For example, rpart binary classification just replaces NAs with FALSE, which would change the meaning of data inadvertently.
   # lm will filter out NAs anyway internally, and errors out if the remaining rows are with single value in any predictor column.
@@ -471,7 +473,10 @@ preprocess_regression_data_before_sample <- function(df, target_col, predictor_c
       # For rpart, filter NAs for numeric columns to avoid instability. It seems that the resulting tree from rpart sometimes becomes
       # simplistic (e.g. only one split in the tree), especially in Exploratory for some reason, if we let rpart handle the handling of NAs,
       # even though it is supposed to just filter out rows with NAs, which is same as what we are doing here.
-      if (filter_predictor_numeric_na) {
+      if (col %in% keep_na_cols) {
+        df <- df %>% dplyr::filter(!is.infinite(!!rlang::sym(col)))
+      }
+      else if (filter_predictor_numeric_na) {
         df <- df %>% dplyr::filter(!is.na(!!rlang::sym(col)) & !is.infinite(!!rlang::sym(col)))
       }
       else {

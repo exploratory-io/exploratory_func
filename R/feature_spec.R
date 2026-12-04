@@ -360,3 +360,171 @@ with_feature_spec_seed <- function(seed, expr) {
   set.seed(seed)
   expr
 }
+
+# ---- Wiring into the model functions (tam#41427, PR 2b) ----
+#
+# exp_xgboost, exp_lightgbm, exp_catboost and calc_feature_imp take a `features`
+# spec. The order inside each model is:
+#   1. target_fun / predictor_funs. capture_feature_sources() then keeps the raw
+#      source columns and target, under their own names and before any cleanup
+#      lumps or renames them.
+#   2. cleanup_df / cleanup_df_per_group (NA target rows, numeric NA rows,
+#      sampling, Other-lumping). attach_feature_rows() carries each row's position
+#      through it, and the missing_flag sources are exempt from the NA-row drop.
+#   3. The split (resolve_test_index).
+#   4. add_feature_columns() fits the spec on the training rows only, applies it to
+#      the training rows (out-of-fold) and the test rows, and adds the outputs as
+#      extra predictors. Then SMOTE and training run as before.
+# Prediction (augment) runs apply_model_feature_spec() right after mutate_predictors,
+# the same place as step 1, so new data gets the same columns.
+
+FEATURE_ROW_COL <- ".feature_spec_row"
+
+#' Check a model's `features` argument and keep the raw source columns.
+#' @param df The data after target_fun and predictor_funs, before the model cleanup.
+#' @param features NULL, or a list of feature definitions (see fit_feature_spec).
+#' @param target_col The target column name.
+#' @param allow_target_encoding FALSE for CatBoost, which encodes categories itself.
+#' @return NULL when features is NULL. Otherwise list(features, data (the source
+#'   columns of every row), target (every row's target), target_col, keep_na_cols
+#'   (missing_flag sources), all_cols (every column name of df)).
+#' @noRd
+capture_feature_sources <- function(df, features, target_col, allow_target_encoding = TRUE) {
+  if (is.null(features)) {
+    return(NULL)
+  }
+  if (!is.list(features) || is.data.frame(features)) stop("features must be NULL or a list of feature definitions.")
+  df <- dplyr::ungroup(df)
+  specs <- lapply(features, normalize_feature_def, df = df)
+  kinds <- vapply(specs, function(s) s$kind, character(1))
+  sources <- vapply(specs, function(s) s$source, character(1))
+  if (!allow_target_encoding && any(kinds == "target_encoding")) {
+    stop("CatBoost encodes categories itself, so features cannot include target_encoding.")
+  }
+  if (target_col %in% sources) stop("source column ", target_col, " of a feature is the target column.")
+  names_used <- vapply(specs, function(s) s$name, character(1))
+  clash <- intersect(names_used, colnames(df))
+  if (length(clash) > 0) stop("feature column name already exists in the data: ", paste(clash, collapse = ", "))
+  list(features = features, data = df[unique(sources)], target = df[[target_col]], target_col = target_col,
+       keep_na_cols = unique(sources[kinds == "missing_flag"]), all_cols = colnames(df))
+}
+
+#' Add each row's position to clean_df, so the rows that survive the model cleanup
+#' can be matched back to the raw source columns. clean_df must have the rows of
+#' the data capture_feature_sources() saw, in the same order.
+#' @return list(clean_df, row_col); row_col is NULL when sources is NULL.
+#' @noRd
+attach_feature_rows <- function(clean_df, sources) {
+  if (is.null(sources)) {
+    return(list(clean_df = clean_df, row_col = NULL))
+  }
+  row_col <- avoid_conflict(colnames(clean_df), FEATURE_ROW_COL)
+  clean_df[[row_col]] <- seq_len(nrow(clean_df))
+  list(clean_df = clean_df, row_col = row_col)
+}
+
+#' Cleaned names of the missing_flag sources that are predictors, for the
+#' keep_na_cols argument of cleanup_df_per_group. NULL when there are none.
+#' @noRd
+feature_keep_na_cols <- function(sources, name_map) {
+  if (is.null(sources)) {
+    return(NULL)
+  }
+  unname(name_map[intersect(sources$keep_na_cols, names(name_map))])
+}
+
+#' Fit the spec on the training rows and add its columns as predictors.
+#' @param sources From capture_feature_sources(), or NULL (then nothing changes).
+#' @param source_data The cleaned rows of one group, with the row column, before the split slices it.
+#' @param test_index The test rows of source_data (NULL or empty when there is no test set).
+#' @param row_col The row column from attach_feature_rows().
+#' @param c_cols,name_map The cleaned predictors and the original-to-cleaned name map.
+#' @param seed Seed for the inner folds of target encoding.
+#' @return list(source_data (row column dropped, feature columns added, missing_flag
+#'   sources filled), c_cols, name_map, state (NULL without features)).
+#' @noRd
+add_feature_columns <- function(sources, source_data, test_index, row_col, c_cols, name_map, seed) {
+  if (is.null(sources)) {
+    return(list(source_data = source_data, c_cols = c_cols, name_map = name_map, state = NULL))
+  }
+  rows <- source_data[[row_col]]
+  source_data[[row_col]] <- NULL
+  is_test <- seq_along(rows) %in% test_index
+  train_rows <- rows[!is_test]
+
+  # Only training rows reach the fit: the test rows' values and targets cannot change the state.
+  df_fit <- sources$data[train_rows, , drop = FALSE]
+  df_fit[[sources$target_col]] <- sources$target[train_rows]
+  state <- fit_feature_spec(sources$features, df_fit, sources$target_col, seed = seed)
+  out_cols <- feature_spec_output_columns(state)
+  clash <- intersect(out_cols, sources$all_cols)
+  if (length(clash) > 0) stop("feature column name already exists in the data: ", paste(clash, collapse = ", "))
+
+  train_part <- apply_feature_spec(state, sources$data[train_rows, , drop = FALSE], training = TRUE)
+  test_part <- apply_feature_spec(state, sources$data[rows[is_test], , drop = FALSE], training = FALSE)
+  combine <- function(col) {
+    v <- numeric(length(rows))
+    v[!is_test] <- as.numeric(train_part[[col]])
+    v[is_test] <- as.numeric(test_part[[col]])
+    v
+  }
+  for (f in state$features) {
+    # The filled missing_flag source replaces the cleaned predictor, when it is one.
+    clean_src <- unname(name_map[f$source])
+    if (f$kind == "missing_flag" && !is.na(clean_src) && clean_src %in% colnames(source_data)) {
+      source_data[[clean_src]] <- combine(f$source)
+    }
+  }
+  for (i in seq_along(out_cols)) {
+    clean_col <- avoid_conflict(colnames(source_data), paste0("f", i, "_"))
+    source_data[[clean_col]] <- combine(out_cols[i])
+    name_map <- c(name_map, stats::setNames(clean_col, out_cols[i]))
+    c_cols <- c(c_cols, clean_col)
+  }
+  list(source_data = source_data, c_cols = c_cols, name_map = name_map, state = state)
+}
+
+#' The feature columns a state adds, in order.
+#' @noRd
+feature_spec_output_columns <- function(state) {
+  unlist(lapply(state$features, function(f) f$output_columns))
+}
+
+#' Apply a model's stored feature spec to new data, as augment() does before it
+#' selects the predictors. Feature columns are numeric, as in training. Returns df
+#' unchanged when the model has no feature spec.
+#' @noRd
+apply_model_feature_spec <- function(model, df) {
+  state <- model$feature_spec_state
+  if (is.null(state)) {
+    return(df)
+  }
+  out <- apply_feature_spec(state, df, training = FALSE)
+  for (col in feature_spec_output_columns(state)) out[[col]] <- as.numeric(out[[col]])
+  out
+}
+
+#' Features tab rows of a model built with `features`
+#'
+#' @param model A model object from exp_xgboost, exp_lightgbm, exp_catboost or
+#'   calc_feature_imp, or their model data frame (one set of rows per group).
+#' @return describe_feature_spec() rows plus output_columns, a list column with
+#'   the predictor names each feature adds (the names variable importance and
+#'   partial dependence show). No rows when the model has no feature spec.
+#' @export
+get_feature_spec_description <- function(model) {
+  if (is.data.frame(model)) {
+    model <- dplyr::ungroup(model)
+    group_cols <- setdiff(colnames(model), c("model", ".test_index", "source.data"))
+    rows <- lapply(seq_len(nrow(model)), function(i) {
+      d <- get_feature_spec_description(model$model[[i]])
+      for (g in rev(group_cols)) d <- tibble::add_column(d, !!g := rep(model[[g]][i], nrow(d)), .before = 1)
+      d
+    })
+    return(dplyr::bind_rows(rows))
+  }
+  state <- if (inherits(model, "error")) NULL else model$feature_spec_state
+  d <- tibble::as_tibble(describe_feature_spec(if (is.null(state)) list(train_rows = 0L, features = list()) else state))
+  d$output_columns <- if (is.null(state)) list() else lapply(state$features, function(f) f$output_columns)
+  d
+}
