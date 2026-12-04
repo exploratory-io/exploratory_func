@@ -29,6 +29,11 @@ test_that("missing_flag adds a flag column and fills NA with the training median
   expect_equal(out$x_na, c(TRUE, FALSE, TRUE))
   expect_equal(out$x, c(3, 7, 3))
   expect_equal(names(out), c("x", "y", "x_na"))
+  # An integer source becomes double whether or not the median is whole.
+  int_train <- tibble::tibble(x = c(1L, NA, 3L, 4L))
+  int_state <- fit_feature_spec(list(list(name = "x_na", kind = "missing_flag", source = "x")), int_train, NULL)
+  expect_type(apply_feature_spec(int_state, int_train)$x, "double")
+  expect_type(apply_feature_spec(int_state, tibble::tibble(x = 5L))$x, "double")
 })
 
 test_that("frequency_encoding uses training shares, NA is its own value, unseen gets 0", {
@@ -158,7 +163,11 @@ test_that("training = TRUE refuses rows that are not the training rows", {
   df <- fs_data()
   state <- fit_feature_spec(fs_specs(), df, "spend")
   expect_error(apply_feature_spec(state, df[1:50, ], training = TRUE), "training rows")
-  shuffled <- df[c(2, 1, 3:100), ]
+  # Swap row 1 with the first row whose plan differs, so the source column changes order.
+  j <- which(vapply(df$plan, function(p) !identical(p, df$plan[1]), logical(1)))[1]
+  order <- seq_len(nrow(df))
+  order[c(1, j)] <- c(j, 1)
+  shuffled <- df[order, ]
   expect_error(apply_feature_spec(state, shuffled, training = TRUE), "training rows")
 })
 
