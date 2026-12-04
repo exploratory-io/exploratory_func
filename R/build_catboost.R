@@ -1037,8 +1037,9 @@ exp_catboost <- function(df,
   validate_score_only(score_only)
   validate_nrounds_fixed(nrounds_fixed)
   if (!is.null(nrounds_fixed)) {
-    # Train exactly nrounds_fixed iterations on every training row: no watchlist hold-out, and the
-    # overfitting detector and use_best_model are turned off below.
+    # Train exactly nrounds_fixed iterations on every training row: no watchlist hold-out. With
+    # watchlist_rate 0, the test set is passed to fml_catboost as log-only (#41425), so the overfitting
+    # detector and use_best_model are off there.
     iterations <- as.integer(nrounds_fixed)
     watchlist_rate <- 0
   }
@@ -1222,13 +1223,6 @@ exp_catboost <- function(df,
         eval_metric_multiclass = eval_metric_multiclass,
         seed = seed
       )
-      if (!is.null(nrounds_fixed)) {
-        # Without these, a test set passed as valid_data would stop training early (od_type / od_wait)
-        # and shrink the model to its best iteration on that set (use_best_model).
-        params$od_type <- NULL
-        params$od_wait <- NULL
-        params$use_best_model <- FALSE
-      }
 
       if (is_target_logical) {
         model <- catboost_binary(
