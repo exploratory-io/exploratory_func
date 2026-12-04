@@ -963,6 +963,8 @@ partial_dependence.catboost <- function(fit, vars = colnames(data),
 }
 
 #' Build CatBoost model for Analytics View.
+#' @param split Split spec for resolve_test_index() (method, test_rate, seed, group_col, split_col,
+#'   test_row_ids). NULL (default) keeps the test_rate / test_split_type / seed behavior.
 #' @export
 exp_catboost <- function(df,
                          target,
@@ -1008,7 +1010,8 @@ exp_catboost <- function(df,
                          seed = 1,
                          test_rate = 0.0,
                          test_split_type = "random",
-                         watchlist_rate = 0) {
+                         watchlist_rate = 0,
+                         split = NULL) { # Split spec for resolve_test_index(). NULL uses test_rate / test_split_type.
   validate_test_split_type(test_split_type)
   loadNamespace("catboost")
 
@@ -1017,9 +1020,12 @@ exp_catboost <- function(df,
   } else if (test_rate == 1) {
     stop("test_rate must be less than 1")
   }
+  split <- validate_split(split, test_rate, data = df)
+  test_mode <- split_test_mode(split, test_rate)
 
   target_col <- tidyselect::vars_select(names(df), !!rlang::enquo(target))
   orig_selected_cols <- tidyselect::vars_select(names(df), !!!rlang::quos(...))
+  orig_selected_cols <- orig_selected_cols[!(orig_selected_cols %in% split_excluded_predictors(split))]
 
   target_funs <- NULL
   if (!is.null(target_fun)) {
@@ -1036,6 +1042,7 @@ exp_catboost <- function(df,
   }
 
   grouped_cols <- grouped_by(df)
+  selected_cols <- selected_cols[!(selected_cols %in% split_excluded_predictors(split))]
   selected_cols <- stringr::str_sort(selected_cols)
 
   is_target_numeric <- is.numeric(df[[target_col]])
@@ -1053,6 +1060,8 @@ exp_catboost <- function(df,
   name_map <- clean_ret$name_map
   clean_target_col <- clean_ret$clean_target_col
   clean_cols <- clean_ret$clean_cols
+  split_key <- attach_split_key(clean_df, df, split)
+  clean_df <- split_key$clean_df
   classification_type <- get_classification_type(clean_df[[clean_target_col]])
 
   each_func <- function(df) {
@@ -1098,13 +1107,14 @@ exp_catboost <- function(df,
       }
 
       source_data <- df
-      test_index <- sample_df_index(source_data, rate = test_rate,
-                                    ordered = (test_split_type == "ordered"),
-                                    stratify_by = if (test_split_type == "stratified") source_data[[clean_target_col]] else NULL)
+      test_index <- resolve_test_index(source_data, split, test_rate = test_rate, test_split_type = test_split_type,
+                                       seed = seed, target_col = clean_target_col,
+                                       key_col = split_key$key_col, require_all_row_ids = FALSE)
+      source_data <- drop_split_key(source_data, split_key$key_col)
       df <- safe_slice(source_data, test_index, remove = TRUE)
 
       df_test_temp <- NULL
-      if (test_rate > 0) {
+      if (test_mode) {
         df_test_temp <- safe_slice(source_data, test_index, remove = FALSE)
       }
       df_train_original <- df
@@ -1115,7 +1125,7 @@ exp_catboost <- function(df,
         df <- df %>% exp_balance(clean_target_col, target_size = max_nrow, target_minority_perc = smote_target_minority_perc, max_synth_perc = smote_max_synth_perc, k = smote_k)
         smote_applied <- "synthesized" %in% colnames(df)
         if (smote_keep_synthetic && smote_applied) {
-          if (test_rate > 0) {
+          if (test_mode) {
             df_test_temp$synthesized <- FALSE
             source_data <- bind_rows(df, df_test_temp)
             test_index <- (nrow(df) + 1):nrow(source_data)
@@ -1132,7 +1142,7 @@ exp_catboost <- function(df,
       na_row_numbers_test <- NULL
       unknown_category_rows_index <- NULL
       valid_data <- NULL
-      if (test_rate > 0) {
+      if (test_mode) {
         df_test <- safe_slice(source_data, test_index, remove = FALSE)
         df_test_clean <- cleanup_df_for_test(df_test, df, c_cols)
         na_row_numbers_test <- attr(df_test_clean, "na_row_numbers")
@@ -1217,7 +1227,7 @@ exp_catboost <- function(df,
         predict_catboost(model, df)
       }
 
-      if (test_rate > 0) {
+      if (test_mode) {
         if (is.null(df_test_clean) || nrow(df_test_clean) == 0) {
           df_test_clean <- if (!is.null(df_test) && is.data.frame(df_test)) df_test[0, , drop = FALSE] else data.frame()
         }
