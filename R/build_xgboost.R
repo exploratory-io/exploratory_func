@@ -331,7 +331,7 @@ augment.xgboost_multi <- function(x, data = NULL, newdata = NULL, data_type = "t
       data
     }
 
-    cleaned_data <- original_data %>% dplyr::select(predictor_variables_orig)
+    cleaned_data <- apply_model_feature_spec(x, original_data) %>% dplyr::select(predictor_variables_orig)
     # Rename columns to the normalized ones used while learning.
     colnames(cleaned_data) <- predictor_variables
 
@@ -436,7 +436,7 @@ augment.xgboost_binary <- function(x, data = NULL, newdata = NULL, data_type = "
 
     original_data <- newdata
   
-    cleaned_data <- original_data %>% dplyr::select(predictor_variables_orig)
+    cleaned_data <- apply_model_feature_spec(x, original_data) %>% dplyr::select(predictor_variables_orig)
     # Rename columns to the normalized ones used while learning.
     colnames(cleaned_data) <- predictor_variables
 
@@ -538,7 +538,7 @@ augment.xgboost_reg <- function(x, data = NULL, newdata = NULL, data_type = "tra
       data
     }
 
-    cleaned_data <- original_data %>% dplyr::select(predictor_variables_orig)
+    cleaned_data <- apply_model_feature_spec(x, original_data) %>% dplyr::select(predictor_variables_orig)
     # Rename columns to the normalized ones used while learning.
     colnames(cleaned_data) <- predictor_variables
 
@@ -1143,6 +1143,9 @@ cleanup_df_for_test <- function(df_test, df_train, c_cols) {
 #'   Predictions and the test score are the same as with FALSE. The model stores the flag as model$score_only.
 #' @param nrounds_fixed NULL, or a whole number of at least 1. When set, train exactly this many rounds with
 #'   early stopping and the watchlist hold-out turned off.
+#' @param features NULL, or a feature spec (a list of feature definitions, see fit_feature_spec). The spec is
+#'   fit on the training rows only, its columns are added as predictors, and the state is stored as
+#'   model$feature_spec_state so that augment / add_prediction rebuild the same columns on new data.
 #' @export
 exp_xgboost <- function(df,
                         target,
@@ -1196,7 +1199,8 @@ exp_xgboost <- function(df,
                         test_split_type = "random", # "random", "ordered", or "stratified"
                         split = NULL, # Split spec for resolve_test_index(). NULL uses test_rate / test_split_type.
                         score_only = FALSE, # TRUE skips variable importance and partial dependence (Auto Fit CV folds). The test score is unchanged.
-                        nrounds_fixed = NULL # When set, train exactly this many rounds: early stopping and the watchlist are off (Auto Fit retrain).
+                        nrounds_fixed = NULL, # When set, train exactly this many rounds: early stopping and the watchlist are off (Auto Fit retrain).
+                        features = NULL # Feature spec, fit on the training rows only (Auto Fit). NULL adds no features.
                         ){
   validate_test_split_type(test_split_type)
   validate_score_only(score_only)
@@ -1239,6 +1243,7 @@ exp_xgboost <- function(df,
   else {
     selected_cols <- orig_selected_cols
   }
+  feature_sources <- capture_feature_sources(df, features, target_col)
 
   grouped_cols <- grouped_by(df)
 
@@ -1265,6 +1270,9 @@ exp_xgboost <- function(df,
   clean_cols <- clean_ret$clean_cols
   split_key <- attach_split_key(clean_df, split_key_vals)
   clean_df <- split_key$clean_df
+  feature_rows <- attach_feature_rows(clean_df, feature_sources)
+  clean_df <- feature_rows$clean_df
+  feature_na_cols <- feature_keep_na_cols(feature_sources, name_map)
 
   # if target is numeric, it is regression but
   # if not, it is classification
@@ -1311,7 +1319,7 @@ exp_xgboost <- function(df,
 
       # XGBoost can work with NAs in numeric predictors. TODO: verify it.
       # Also, no need to convert logical to factor unlike ranger.
-      clean_df_ret <- cleanup_df_per_group(df, clean_target_col, sample_size, clean_cols, name_map, predictor_n, filter_numeric_na=FALSE, convert_logical=FALSE)
+      clean_df_ret <- cleanup_df_per_group(df, clean_target_col, sample_size, clean_cols, name_map, predictor_n, filter_numeric_na=FALSE, convert_logical=FALSE, keep_na_cols=feature_na_cols)
       if (is.null(clean_df_ret)) {
         return(NULL) # skip this group
       }
@@ -1339,6 +1347,11 @@ exp_xgboost <- function(df,
                                        seed = seed, target_col = clean_target_col,
                                        key_col = split_key$key_col, require_all_row_ids = FALSE)
       source_data <- drop_split_key(source_data, split_key$key_col)
+      # Fit the feature spec on the training rows only, before SMOTE and training.
+      feature_ret <- add_feature_columns(feature_sources, source_data, test_index, feature_rows$row_col, c_cols, name_map, seed)
+      source_data <- feature_ret$source_data
+      c_cols <- feature_ret$c_cols
+      name_map <- feature_ret$name_map
       df <- safe_slice(source_data, test_index, remove = TRUE)
       if (test_mode) {
         df_test <- safe_slice(source_data, test_index, remove = FALSE)
@@ -1566,6 +1579,7 @@ exp_xgboost <- function(df,
 
       # these attributes are used in tidy of randomForest
       model$score_only <- score_only # Tells the tidiers that importance and partial dependence were skipped.
+      model$feature_spec_state <- feature_ret$state # NULL without features. Re-applied by augment on new data.
       model$classification_type <- classification_type
       model$orig_levels <- orig_levels
       model$terms_mapping <- names(name_map)

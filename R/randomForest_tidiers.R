@@ -2221,9 +2221,10 @@ relocate_target_col_last <- function(data, model) {
   data %>% dplyr::relocate(!!rlang::sym(target_col), .after = dplyr::last_col())
 }
 
-cleanup_df_per_group <- function(df, clean_target_col, max_nrow, clean_cols, name_map, predictor_n, revert_logical_levels=TRUE, filter_numeric_na=FALSE, convert_logical=TRUE) {
+cleanup_df_per_group <- function(df, clean_target_col, max_nrow, clean_cols, name_map, predictor_n, revert_logical_levels=TRUE, filter_numeric_na=FALSE, convert_logical=TRUE, keep_na_cols=NULL) {
   df <- preprocess_regression_data_before_sample(df, clean_target_col, clean_cols,
-                                                 filter_predictor_numeric_na=filter_numeric_na)
+                                                 filter_predictor_numeric_na=filter_numeric_na,
+                                                 keep_na_cols=keep_na_cols)
   clean_cols <- attr(df, 'predictors') # predictors are updated (removed) in preprocess_pre_sample. Catch up with it.
   # sample the data because randomForest takes long time
   # if data size is too large
