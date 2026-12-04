@@ -852,7 +852,7 @@ augment.ranger.classification <- function(x, data = NULL, newdata = NULL, data_t
 
     # create clean name data frame because the model learned by those names
     # This select() also renames columns since predictor_variables_orig is a named vector.
-    cleaned_data <- newdata %>% dplyr::select(predictor_variables_orig)
+    cleaned_data <- apply_model_feature_spec(x, newdata) %>% dplyr::select(predictor_variables_orig)
 
     # Align factor levels including Others and (Missing) to the model. TODO: factor level order can be different from the model training data. Is this ok?
     cleaned_data <- align_predictor_factor_levels(cleaned_data, x$df, predictor_variables)
@@ -986,7 +986,7 @@ augment.ranger.regression <- function(x, data = NULL, newdata = NULL, data_type 
     }
 
     # This select() also renames columns since predictor_variables_orig is a named vector.
-    cleaned_data <- newdata %>% dplyr::select(predictor_variables_orig)
+    cleaned_data <- apply_model_feature_spec(x, newdata) %>% dplyr::select(predictor_variables_orig)
 
     # Align factor levels including Others and (Missing) to the model. TODO: factor level order can be different from the model training data. Is this ok?
     cleaned_data <- align_predictor_factor_levels(cleaned_data, x$df, predictor_variables)
@@ -2311,6 +2311,9 @@ importance_ranger <- function(model) {
 #'   test_row_ids). NULL (default) keeps the test_rate / test_split_type / seed behavior.
 #' @param score_only If TRUE, skip variable importance, partial dependence, Boruta (for Auto Fit CV folds).
 #'   Predictions and the test score are the same as with FALSE. The model stores the flag as model$score_only.
+#' @param features NULL, or a feature spec (a list of feature definitions, see fit_feature_spec). The spec is
+#'   fit on the training rows only, its columns are added as predictors, and the state is stored as
+#'   model$feature_spec_state so that augment / add_prediction rebuild the same columns on new data.
 #' @export
 calc_feature_imp <- function(df,
                              target,
@@ -2345,7 +2348,8 @@ calc_feature_imp <- function(df,
                              test_rate = 0.0,
                              test_split_type = "random", # "random", "ordered", or "stratified"
                              split = NULL, # Split spec for resolve_test_index(). NULL uses test_rate / test_split_type.
-                             score_only = FALSE # TRUE skips variable importance, Boruta and partial dependence (Auto Fit CV folds). The test score is unchanged.
+                             score_only = FALSE, # TRUE skips variable importance, Boruta and partial dependence (Auto Fit CV folds). The test score is unchanged.
+                             features = NULL # Feature spec, fit on the training rows only (Auto Fit). NULL adds no features.
                              ){
   validate_test_split_type(test_split_type)
   validate_score_only(score_only)
@@ -2393,6 +2397,7 @@ calc_feature_imp <- function(df,
   else {
     selected_cols <- orig_selected_cols
   }
+  feature_sources <- capture_feature_sources(df, features, target_col)
 
   grouped_cols <- grouped_by(df)
 
@@ -2418,6 +2423,9 @@ calc_feature_imp <- function(df,
   clean_cols <- clean_ret$clean_cols
   split_key <- attach_split_key(clean_df, split_key_vals)
   clean_df <- split_key$clean_df
+  feature_rows <- attach_feature_rows(clean_df, feature_sources)
+  clean_df <- feature_rows$clean_df
+  feature_na_cols <- feature_keep_na_cols(feature_sources, name_map)
 
   # if target is numeric, it is regression but
   # if not, it is classification
@@ -2467,7 +2475,7 @@ calc_feature_imp <- function(df,
         stop("All rows were removed due to Inf values in predictors. Please check your data.")
       }
 
-      clean_df_ret <- cleanup_df_per_group(df, clean_target_col, sample_size, clean_cols, name_map, predictor_n, filter_numeric_na=filter_numeric_na)
+      clean_df_ret <- cleanup_df_per_group(df, clean_target_col, sample_size, clean_cols, name_map, predictor_n, filter_numeric_na=filter_numeric_na, keep_na_cols=feature_na_cols)
       if (is.null(clean_df_ret)) {
         return(NULL) # skip this group
       }
@@ -2495,6 +2503,11 @@ calc_feature_imp <- function(df,
                                        seed = seed, target_col = clean_target_col,
                                        key_col = split_key$key_col, require_all_row_ids = FALSE)
       source_data <- drop_split_key(source_data, split_key$key_col)
+      # Fit the feature spec on the training rows only, before SMOTE and training.
+      feature_ret <- add_feature_columns(feature_sources, source_data, test_index, feature_rows$row_col, c_cols, name_map, seed)
+      source_data <- feature_ret$source_data
+      c_cols <- feature_ret$c_cols
+      name_map <- feature_ret$name_map
       df <- safe_slice(source_data, test_index, remove = TRUE)
       if (test_mode) {
         df_test <- safe_slice(source_data, test_index, remove = FALSE)
@@ -2726,6 +2739,7 @@ calc_feature_imp <- function(df,
 
       # these attributes are used in tidy of randomForest
       model$score_only <- score_only # Tells the tidiers that importance and partial dependence were skipped.
+      model$feature_spec_state <- feature_ret$state # NULL without features. Re-applied by augment on new data.
       model$classification_type <- classification_type
       model$orig_levels <- orig_levels
       model$terms_mapping <- names(name_map)

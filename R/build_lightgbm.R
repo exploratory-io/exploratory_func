@@ -1152,7 +1152,7 @@ augment.lightgbm_multi <- function(x, data = NULL, newdata = NULL, data_type = "
     }
 
     original_data <- newdata
-    cleaned_data <- original_data %>% dplyr::select(predictor_variables_orig)
+    cleaned_data <- apply_model_feature_spec(x, original_data) %>% dplyr::select(predictor_variables_orig)
     colnames(cleaned_data) <- predictor_variables
 
     if (!is.null(x$df)) {
@@ -1221,7 +1221,7 @@ augment.lightgbm_binary <- function(x, data = NULL, newdata = NULL, data_type = 
     }
 
     original_data <- newdata
-    cleaned_data <- original_data %>% dplyr::select(predictor_variables_orig)
+    cleaned_data <- apply_model_feature_spec(x, original_data) %>% dplyr::select(predictor_variables_orig)
     colnames(cleaned_data) <- predictor_variables
 
     if (!is.null(x$df)) {
@@ -1292,7 +1292,7 @@ augment.lightgbm_reg <- function(x, data = NULL, newdata = NULL, data_type = "tr
     }
 
     original_data <- newdata
-    cleaned_data <- original_data %>% dplyr::select(predictor_variables_orig)
+    cleaned_data <- apply_model_feature_spec(x, original_data) %>% dplyr::select(predictor_variables_orig)
     colnames(cleaned_data) <- predictor_variables
 
     if (!is.null(x$df)) {
@@ -1586,6 +1586,9 @@ partial_dependence.lightgbm <- function(fit, vars = colnames(data),
 #'   Predictions and the test score are the same as with FALSE. The model stores the flag as model$score_only.
 #' @param nrounds_fixed NULL, or a whole number of at least 1. When set, train exactly this many rounds with
 #'   early stopping and the watchlist hold-out turned off.
+#' @param features NULL, or a feature spec (a list of feature definitions, see fit_feature_spec). The spec is
+#'   fit on the training rows only, its columns are added as predictors, and the state is stored as
+#'   model$feature_spec_state so that augment / add_prediction rebuild the same columns on new data.
 #' @export
 exp_lightgbm <- function(df,
                          target,
@@ -1632,7 +1635,8 @@ exp_lightgbm <- function(df,
                          test_split_type = "random",
                          split = NULL, # Split spec for resolve_test_index(). NULL uses test_rate / test_split_type.
                          score_only = FALSE, # TRUE skips variable importance and partial dependence (Auto Fit CV folds). The test score is unchanged.
-                         nrounds_fixed = NULL # When set, train exactly this many rounds: early stopping and the watchlist are off (Auto Fit retrain).
+                         nrounds_fixed = NULL, # When set, train exactly this many rounds: early stopping and the watchlist are off (Auto Fit retrain).
+                         features = NULL # Feature spec, fit on the training rows only (Auto Fit). NULL adds no features.
                          ) {
   validate_test_split_type(test_split_type)
   validate_score_only(score_only)
@@ -1674,6 +1678,7 @@ exp_lightgbm <- function(df,
   } else {
     selected_cols <- orig_selected_cols
   }
+  feature_sources <- capture_feature_sources(df, features, target_col)
 
   grouped_cols <- grouped_by(df)
   selected_cols <- stringr::str_sort(selected_cols)
@@ -1696,6 +1701,9 @@ exp_lightgbm <- function(df,
   clean_cols <- clean_ret$clean_cols
   split_key <- attach_split_key(clean_df, split_key_vals)
   clean_df <- split_key$clean_df
+  feature_rows <- attach_feature_rows(clean_df, feature_sources)
+  clean_df <- feature_rows$clean_df
+  feature_na_cols <- feature_keep_na_cols(feature_sources, name_map)
 
   classification_type <- get_classification_type(clean_df[[clean_target_col]])
 
@@ -1734,7 +1742,7 @@ exp_lightgbm <- function(df,
       # LightGBM can handle NAs in numeric predictors; keep NA filtering off (match xgboost).
       clean_df_ret <- cleanup_df_per_group(
         df, clean_target_col, sample_size, clean_cols, name_map, predictor_n,
-        filter_numeric_na = FALSE, convert_logical = FALSE
+        filter_numeric_na = FALSE, convert_logical = FALSE, keep_na_cols = feature_na_cols
       )
       if (is.null(clean_df_ret)) {
         return(NULL)
@@ -1763,6 +1771,11 @@ exp_lightgbm <- function(df,
                                        seed = seed, target_col = clean_target_col,
                                        key_col = split_key$key_col, require_all_row_ids = FALSE)
       source_data <- drop_split_key(source_data, split_key$key_col)
+      # Fit the feature spec on the training rows only, before SMOTE and training.
+      feature_ret <- add_feature_columns(feature_sources, source_data, test_index, feature_rows$row_col, c_cols, name_map, seed)
+      source_data <- feature_ret$source_data
+      c_cols <- feature_ret$c_cols
+      name_map <- feature_ret$name_map
       df <- safe_slice(source_data, test_index, remove = TRUE)
       
       # Extract test data in test mode (needed for smote_keep_synthetic logic)
@@ -2030,6 +2043,7 @@ exp_lightgbm <- function(df,
       }
 
       model$score_only <- score_only # Tells the tidiers that importance and partial dependence were skipped.
+      model$feature_spec_state <- feature_ret$state # NULL without features. Re-applied by augment on new data.
       model$classification_type <- classification_type
       model$orig_levels <- orig_levels
       model$terms_mapping <- names(name_map)

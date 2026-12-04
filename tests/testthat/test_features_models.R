@@ -74,7 +74,8 @@ run_feature_contract_tests <- function(label, fit, target_encoding = TRUE) {
     m <- fit(d, y, uid, x1, x2, seed = 7, split = row_split, features = c(enc, list(mf_x3)))
     holdout <- d[test_uids, ]
     expected <- prediction(m, data = "test")
-    expect_equal(add_prediction(holdout, m)$predicted_value, expected$predicted_value[order(expected$uid)], tolerance = 1e-8)
+    expect_equal(unname(add_prediction(holdout, m)$predicted_value), unname(expected$predicted_value[order(expected$uid)]),
+                 tolerance = 1e-8)
   })
 
   test_that(paste(label, "add_prediction handles unseen categories and new NAs with the learned fallbacks (PRD AC5)"), {
@@ -187,6 +188,16 @@ run_feature_contract_tests <- function(label, fit, target_encoding = TRUE) {
 }
 
 run_feature_contract_tests("exp_xgboost", function(df, ...) exp_xgboost(df, ..., nrounds = 3))
+run_feature_contract_tests("exp_lightgbm", function(df, ...) exp_lightgbm(df, ..., nrounds = 3))
+run_feature_contract_tests("exp_catboost", function(df, ...) exp_catboost(df, ..., iterations = 3), target_encoding = FALSE)
+run_feature_contract_tests("calc_feature_imp", function(df, ...) calc_feature_imp(df, ..., ntree = 5))
+
+test_that("exp_catboost rejects target_encoding, since CatBoost encodes categories itself (PRD 9.2)", {
+  d <- feature_test_data()
+  expect_error(exp_catboost(d, y, uid, x1, iterations = 3,
+                            features = list(list(name = "city_te", kind = "target_encoding", source = "city"))),
+               "CatBoost encodes categories itself")
+})
 
 test_that("features is checked before any model is built", {
   d <- feature_test_data()
