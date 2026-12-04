@@ -2352,6 +2352,7 @@ calc_feature_imp <- function(df,
   }
   split <- validate_split(split, test_rate, data = df)
   test_mode <- split_test_mode(split, test_rate)
+  split_key_vals <- split_key_values(df, split)
 
   # For now, if FIRM is specified with Boruta, which is not supported, we run Boruta with permutation importance instead.
   if (with_boruta && importance_measure == "firm") {
@@ -2363,7 +2364,9 @@ calc_feature_imp <- function(df,
   target_col <- tidyselect::vars_select(names(df), !! rlang::enquo(target))
   # this evaluates select arguments like starts_with
   orig_selected_cols <- tidyselect::vars_select(names(df), !!! rlang::quos(...))
-  orig_selected_cols <- orig_selected_cols[!(orig_selected_cols %in% split_excluded_predictors(split))]
+  excluded_ret <- exclude_split_predictors(orig_selected_cols, predictor_funs, split)
+  orig_selected_cols <- excluded_ret$cols
+  predictor_funs <- excluded_ret$predictor_funs
 
   # Validate mtry up front. ranger reports this through stderr and aborts
   # in a way that surfaces as "User interrupt or internal error." in the UI.
@@ -2389,7 +2392,6 @@ calc_feature_imp <- function(df,
   grouped_cols <- grouped_by(df)
 
   # Sort predictors so that the result of permutation importance is stable against change of column order.
-  selected_cols <- selected_cols[!(selected_cols %in% split_excluded_predictors(split))]
   selected_cols <- stringr::str_sort(selected_cols)
 
   # Remember if the target column was originally numeric or logical before converting type.
@@ -2409,7 +2411,7 @@ calc_feature_imp <- function(df,
   name_map <- clean_ret$name_map
   clean_target_col <- clean_ret$clean_target_col
   clean_cols <- clean_ret$clean_cols
-  split_key <- attach_split_key(clean_df, df, split)
+  split_key <- attach_split_key(clean_df, split_key_vals)
   clean_df <- split_key$clean_df
 
   # if target is numeric, it is regression but

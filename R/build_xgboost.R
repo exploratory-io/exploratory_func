@@ -1200,13 +1200,16 @@ exp_xgboost <- function(df,
   }
   split <- validate_split(split, test_rate, data = df)
   test_mode <- split_test_mode(split, test_rate)
+  split_key_vals <- split_key_values(df, split)
 
   # this seems to be the new way of NSE column selection evaluation
   # ref: https://github.com/tidyverse/tidyr/blob/3b0f946d507f53afb86ea625149bbee3a00c83f6/R/spread.R
   target_col <- tidyselect::vars_select(names(df), !! rlang::enquo(target))
   # this evaluates select arguments like starts_with
   orig_selected_cols <- tidyselect::vars_select(names(df), !!! rlang::quos(...))
-  orig_selected_cols <- orig_selected_cols[!(orig_selected_cols %in% split_excluded_predictors(split))]
+  excluded_ret <- exclude_split_predictors(orig_selected_cols, predictor_funs, split)
+  orig_selected_cols <- excluded_ret$cols
+  predictor_funs <- excluded_ret$predictor_funs
 
   target_funs <- NULL
   if (!is.null(target_fun)) {
@@ -1225,7 +1228,6 @@ exp_xgboost <- function(df,
 
   grouped_cols <- grouped_by(df)
 
-  selected_cols <- selected_cols[!(selected_cols %in% split_excluded_predictors(split))]
   # Sort predictors so that the result of permutation importance is stable against change of column order.
   selected_cols <- stringr::str_sort(selected_cols)
 
@@ -1247,7 +1249,7 @@ exp_xgboost <- function(df,
   name_map <- clean_ret$name_map
   clean_target_col <- clean_ret$clean_target_col
   clean_cols <- clean_ret$clean_cols
-  split_key <- attach_split_key(clean_df, df, split)
+  split_key <- attach_split_key(clean_df, split_key_vals)
   clean_df <- split_key$clean_df
 
   # if target is numeric, it is regression but

@@ -987,12 +987,13 @@ with_split_seed <- function(seed, expr) {
 
 #' Hold out whole groups: shuffle the distinct group values with the current RNG, then take the
 #' first k groups, with k (1 to number of groups - 1) chosen so that their row count is closest to
-#' nrow * rate (ties go to the smaller k). NA is a group of its own. The groups are sorted before
-#' shuffling, so the result does not depend on the row order.
+#' nrow * rate (ties go to the smaller k). NA is a group of its own. The groups are sorted (radix,
+#' i.e. locale-independent) before shuffling, so the result depends on neither the row order nor the
+#' locale.
 #' @noRd
 group_test_index <- function(key, rate) {
   key <- as.character(key)
-  groups <- sort(unique(key), na.last = TRUE)
+  groups <- sort(unique(key), na.last = TRUE, method = "radix")
   if (length(groups) < 2) {
     stop("The \"group\" split needs at least 2 distinct values in the group column.")
   }
@@ -1100,26 +1101,47 @@ split_test_mode <- function(split, test_rate) {
   if (is.null(split)) test_rate > 0 else TRUE
 }
 
-#' Columns that must never be model predictors: .row_id always, and the column-split marker column.
+#' Drop the columns that must never be model predictors from the selected columns: .row_id always,
+#' and the column-split marker column. predictor_funs is paired with the selected columns by
+#' position (see mutate_predictors), so the same entries are dropped from it.
+#' @param cols Selected predictor columns.
+#' @param predictor_funs NULL, or the list of predictor functions, one per column of cols.
+#' @param split Validated split spec, or NULL.
+#' @return list(cols, predictor_funs).
 #' @noRd
-split_excluded_predictors <- function(split) {
-  c(ROW_ID_COL, if (!is.null(split) && split$method == "column") split$split_col)
+exclude_split_predictors <- function(cols, predictor_funs, split) {
+  excluded <- c(ROW_ID_COL, if (!is.null(split) && split$method == "column") split$split_col)
+  keep <- !(cols %in% excluded)
+  if (all(keep)) {
+    return(list(cols = cols, predictor_funs = predictor_funs)) # Leave the inputs untouched, attributes included.
+  }
+  if (!is.null(predictor_funs) && length(predictor_funs) == length(cols)) {
+    predictor_funs <- predictor_funs[keep]
+  }
+  list(cols = cols[keep], predictor_funs = predictor_funs)
 }
 
-#' Copy the column the split reads (group, split or .row_id column) of df into clean_df under a
-#' private name, so it survives the model cleanup (which keeps only the target and predictors and
-#' renames them) and is never mixed up with a predictor of the same column.
-#' clean_df must have the same rows, in the same order, as df.
-#' @return list(clean_df, key_col); key_col is NULL when the split reads no column.
+#' Values of the column the split reads (group, split or .row_id column), taken from the input data
+#' before target_fun / predictor_funs change it. NULL when the split reads no column.
 #' @noRd
-attach_split_key <- function(clean_df, df, split) {
+split_key_values <- function(df, split) {
   src <- if (is.null(split)) NULL else switch(split$method,
     group = split$group_col, column = split$split_col, row_ids = ROW_ID_COL, NULL)
-  if (is.null(src)) {
+  if (is.null(src)) NULL else df[[src]]
+}
+
+#' Add the split key values to clean_df under a private column name, so they survive the model
+#' cleanup (which keeps only the target and predictors, then renames, lumps and samples them) and are
+#' never mixed up with a predictor made from the same column.
+#' clean_df must have the same rows, in the same order, as the data the values came from.
+#' @return list(clean_df, key_col); key_col is NULL when key_values is NULL.
+#' @noRd
+attach_split_key <- function(clean_df, key_values) {
+  if (is.null(key_values)) {
     return(list(clean_df = clean_df, key_col = NULL))
   }
   key_col <- avoid_conflict(colnames(clean_df), SPLIT_KEY_COL)
-  clean_df[[key_col]] <- df[[src]]
+  clean_df[[key_col]] <- key_values
   list(clean_df = clean_df, key_col = key_col)
 }
 

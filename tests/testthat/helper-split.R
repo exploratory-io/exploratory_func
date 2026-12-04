@@ -109,6 +109,31 @@ run_split_contract_tests <- function(label, fit) {
     expect_false(".row_id" %in% colnames(m$source.data[[1]]))
   })
 
+  test_that(paste(label, ".row_id is dropped from predictor_funs too, and the row_ids split still applies"), {
+    funs <- list(uid = "none", x1 = "none", x2 = "none", .row_id = "none")
+    m <- fit(d, y, uid, x1, x2, .row_id, predictor_funs = funs, seed = 7, split = row_split)
+    expect_equal(split_test_fingerprint(m), paste(test_uids, collapse = " "))
+    expect_false(".row_id" %in% colnames(m$source.data[[1]]))
+    expect_false(".row_id" %in% m$model[[1]]$orig_predictor_cols)
+    expect_false(".row_id" %in% names(m$model[[1]]$predictor_funs))
+  })
+
+  test_that(paste(label, "group split uses the raw values of a group column that is also a lumped predictor"), {
+    # 12 groups, predictor_n = 2: the predictor keeps 2 levels and lumps the rest into "Other",
+    # but the split must still hold out whole raw groups.
+    d2 <- d
+    d2$gchr <- paste0("g", rep(1:12, each = 5))
+    split <- list(method = "group", group_col = "gchr", test_rate = 0.3, seed = 3)
+    m <- fit(d2, y, uid, x1, gchr, predictor_n = 2, seed = 7, split = split)
+    sd <- m$source.data[[1]]
+    ti <- m$.test_index[[1]]
+    expect_true("Other" %in% as.character(sd$gchr))
+    test_groups <- unique(d2$gchr[sd$uid[ti]])
+    train_groups <- unique(d2$gchr[sd$uid[-ti]])
+    expect_true(length(test_groups) > 1)
+    expect_length(intersect(test_groups, train_groups), 0)
+  })
+
   test_that(paste(label, "group split keeps each group on one side (stress-test column name)"), {
     split <- list(method = "group", group_col = SPLIT_STRESS_COL, test_rate = 0.3, seed = 3)
     m <- fit(d, y, uid, x1, x2, seed = 7, split = split)
