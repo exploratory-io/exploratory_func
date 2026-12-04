@@ -18,6 +18,8 @@ feature_test_data <- function() {
 
 # add_prediction() fingerprints of each model with features = NULL, captured on
 # fix/issue-41427-features at ef55d32eed, before the features argument existed.
+# Captured on macOS arm64; tree engines are not bit-stable across platforms, so
+# the literal comparison runs only there.
 FEATURE_NULL_BASELINE <- list(
   exp_xgboost = c(reg = -211.986623794, bin = 570.858504072),
   exp_lightgbm = c(reg = -138.818952843, bin = 548.423581334),
@@ -26,6 +28,7 @@ FEATURE_NULL_BASELINE <- list(
 )
 
 prediction_fingerprint <- function(x) sum(as.numeric(x) * seq_along(x), na.rm = TRUE)
+on_baseline_platform <- function() Sys.info()[["sysname"]] == "Darwin" && R.version$arch == "aarch64"
 
 #' Define the features contract tests for one model function.
 #' @param label Model name, also the key of FEATURE_NULL_BASELINE.
@@ -45,9 +48,16 @@ run_feature_contract_tests <- function(label, fit, target_encoding = TRUE) {
   test_that(paste(label, "features = NULL predicts exactly as before the argument existed"), {
     base <- FEATURE_NULL_BASELINE[[label]]
     m <- fit(d, y, uid, x1, x2, test_rate = 0.3, seed = 7, features = NULL)
-    expect_equal(prediction_fingerprint(add_prediction(d, m)$predicted_value), base[["reg"]], tolerance = 1e-6)
+    expect_null(state_of(m))
+    expect_equal(nrow(m$source.data[[1]]), nrow(d) - 3)
+    expect_equal(split_test_fingerprint(m), SPLIT_BASELINE$random)
+    if (on_baseline_platform()) {
+      expect_equal(prediction_fingerprint(add_prediction(d, m)$predicted_value), base[["reg"]], tolerance = 1e-6)
+    }
     m <- fit(d, flag, uid, x1, x2, test_rate = 0.3, seed = 7)
-    expect_equal(prediction_fingerprint(add_prediction(d, m)$predicted_probability), base[["bin"]], tolerance = 1e-6)
+    if (on_baseline_platform()) {
+      expect_equal(prediction_fingerprint(add_prediction(d, m)$predicted_probability), base[["bin"]], tolerance = 1e-6)
+    }
     expect_null(state_of(m))
     expect_equal(nrow(get_feature_spec_description(m)), 0)
   })
@@ -71,11 +81,22 @@ run_feature_contract_tests <- function(label, fit, target_encoding = TRUE) {
   })
 
   test_that(paste(label, "add_prediction re-applies the state: holdout predictions match the training-time test predictions (PRD AC5)"), {
-    m <- fit(d, y, uid, x1, x2, seed = 7, split = row_split, features = c(enc, list(mf_x3)))
-    holdout <- d[test_uids, ]
+    # uid 3 has NA in x1, so the missing_flag fill of a holdout predictor is part of the comparison.
+    na_uids <- sort(c(test_uids, 3))
+    na_split <- list(method = "row_ids", test_row_ids = d$.row_id[na_uids])
+    m <- fit(d, y, uid, x1, x2, seed = 7, split = na_split, features = c(enc, list(mf_x1, mf_x3)))
+    expect_equal(split_test_fingerprint(m), paste(na_uids, collapse = " "))
     expected <- prediction(m, data = "test")
-    expect_equal(unname(add_prediction(holdout, m)$predicted_value), unname(expected$predicted_value[order(expected$uid)]),
+    expect_equal(unname(add_prediction(d[na_uids, ], m)$predicted_value), unname(expected$predicted_value[order(expected$uid)]),
                  tolerance = 1e-8)
+
+    # Multiclass: one target-encoding column per class, and the *_multi augment path.
+    m <- fit(d, cls, uid, x1, x2, seed = 7, split = na_split, features = c(enc, list(mf_x1)))
+    if (target_encoding) expect_equal(state_of(m)$features[[2]]$output_columns, paste0("city_te_", c("p", "q", "r")))
+    p <- add_prediction(d[na_uids, ], m)
+    expect_false(any(is.na(p$predicted_label)))
+    expected <- prediction(m, data = "test")
+    expect_equal(as.character(p$predicted_label), as.character(expected$predicted_label[order(expected$uid)]))
   })
 
   test_that(paste(label, "add_prediction handles unseen categories and new NAs with the learned fallbacks (PRD AC5)"), {
