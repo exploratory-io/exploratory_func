@@ -878,6 +878,258 @@ sample_df_index <- function(df, rate, seed = NULL, ordered = FALSE, stratify_by 
   }
 }
 
+#' Allowed values of split$method for resolve_test_index().
+SPLIT_METHODS <- c("random", "stratified", "ordered", "group", "column", "row_ids")
+
+#' Fields a split spec may have.
+SPLIT_FIELDS <- c("method", "test_rate", "seed", "group_col", "split_col", "test_row_ids")
+
+#' Split methods whose test set size comes from test_rate.
+SPLIT_RATE_METHODS <- c("random", "stratified", "ordered", "group")
+
+#' Name of the row ID column that split$test_row_ids is matched against.
+ROW_ID_COL <- ".row_id"
+
+#' Base name of the temporary column a model uses to carry the split key through its cleanup.
+SPLIT_KEY_COL <- ".split_key"
+
+#' Check a split spec and fill in its test rate.
+#' @param split NULL, or a list with method and the fields that method needs (see resolve_test_index).
+#' @param test_rate Fallback test rate when split$test_rate is NULL.
+#' @param data Optional data frame. When given, the columns the split needs must be in it, and for
+#'   row_ids, .row_id must be unique and contain every test_row_ids value.
+#' @param key_col Optional name of the column in data that carries the split key (the group, split or
+#'   .row_id values) instead of the column the split names.
+#' @param require_all_row_ids If TRUE and data is given, every test_row_ids value must be in data.
+#' @return The split, with test_rate set for the rate methods, or NULL.
+#' @noRd
+validate_split <- function(split, test_rate = NULL, data = NULL, key_col = NULL, require_all_row_ids = TRUE) {
+  if (is.null(split)) return(NULL)
+  if (!is.list(split)) {
+    stop("split must be a list with a method field, or NULL.")
+  }
+  unknown <- setdiff(names(split), SPLIT_FIELDS)
+  if (length(unknown) > 0) {
+    stop(paste0("Unknown split field(s): ", paste(unknown, collapse = ", "),
+                ". Allowed fields are ", paste(SPLIT_FIELDS, collapse = ", "), "."))
+  }
+  method <- split$method
+  if (!is.character(method) || length(method) != 1 || is.na(method) || !(method %in% SPLIT_METHODS)) {
+    stop(paste0("split$method must be one of ", paste0('"', SPLIT_METHODS, '"', collapse = ", "), "."))
+  }
+  if (!is.null(split$seed) && (!is.numeric(split$seed) || length(split$seed) != 1 || is.na(split$seed))) {
+    stop("split$seed must be a single number.")
+  }
+  if (method %in% SPLIT_RATE_METHODS) {
+    rate <- if (is.null(split$test_rate)) test_rate else split$test_rate
+    if (!is.numeric(rate) || length(rate) != 1 || is.na(rate) || rate <= 0 || rate >= 1) {
+      stop(paste0("split$test_rate must be a number greater than 0 and less than 1 for the \"", method, "\" split."))
+    }
+    split$test_rate <- rate
+  }
+  check_col_field <- function(field) {
+    col <- split[[field]]
+    if (!is.character(col) || length(col) != 1 || is.na(col) || col == "") {
+      stop(paste0("split$", field, " must name a column for the \"", method, "\" split."))
+    }
+    if (!is.null(data) && is.null(key_col) && !(col %in% colnames(data))) {
+      stop(paste0("The split column `", col, "` is not in the data."))
+    }
+  }
+  if (method == "group") check_col_field("group_col")
+  if (method == "column") check_col_field("split_col")
+  if (method == "row_ids") {
+    ids <- split$test_row_ids
+    if (is.null(ids) || length(ids) == 0) {
+      stop("split$test_row_ids must list the .row_id values of the test rows for the \"row_ids\" split.")
+    }
+    if (any(is.na(ids))) {
+      stop("split$test_row_ids must not contain NA.")
+    }
+    if (!is.null(data)) {
+      id_col <- if (is.null(key_col)) ROW_ID_COL else key_col
+      if (!(id_col %in% colnames(data))) {
+        stop(paste0("The \"row_ids\" split needs a ", ROW_ID_COL, " column in the data."))
+      }
+      if (anyDuplicated(data[[id_col]]) > 0) {
+        stop(paste0("The ", ROW_ID_COL, " column must have unique values."))
+      }
+      missing_ids <- setdiff(ids, data[[id_col]])
+      if (require_all_row_ids && length(missing_ids) > 0) {
+        stop(paste0("split$test_row_ids not found in the ", ROW_ID_COL, " column: ",
+                    paste(utils::head(missing_ids, 5), collapse = ", "),
+                    if (length(missing_ids) > 5) ", ..." else "", "."))
+      }
+    }
+  }
+  split
+}
+
+#' Evaluate expr right after set.seed(seed), then put the caller's RNG state back,
+#' so that a seeded split does not change the random numbers drawn after it.
+#' @param seed Seed, or NULL to evaluate expr on the current RNG stream.
+#' @param expr Expression to evaluate.
+#' @noRd
+with_split_seed <- function(seed, expr) {
+  if (is.null(seed)) return(expr)
+  had_seed <- exists(".Random.seed", envir = globalenv(), inherits = FALSE)
+  if (had_seed) old_seed <- get(".Random.seed", envir = globalenv(), inherits = FALSE)
+  on.exit({
+    if (had_seed) {
+      assign(".Random.seed", old_seed, envir = globalenv())
+    } else if (exists(".Random.seed", envir = globalenv(), inherits = FALSE)) {
+      rm(".Random.seed", envir = globalenv())
+    }
+  })
+  set.seed(seed)
+  expr
+}
+
+#' Hold out whole groups: shuffle the distinct group values with the current RNG, then take the
+#' first k groups, with k (1 to number of groups - 1) chosen so that their row count is closest to
+#' nrow * rate (ties go to the smaller k). NA is a group of its own. The groups are sorted before
+#' shuffling, so the result does not depend on the row order.
+#' @noRd
+group_test_index <- function(key, rate) {
+  key <- as.character(key)
+  groups <- sort(unique(key), na.last = TRUE)
+  if (length(groups) < 2) {
+    stop("The \"group\" split needs at least 2 distinct values in the group column.")
+  }
+  sizes <- tabulate(match(key, groups), nbins = length(groups))
+  perm <- sample(length(groups))
+  cum_rows <- cumsum(sizes[perm])[-length(groups)]
+  k <- which.min(abs(cum_rows - length(key) * rate))
+  which(key %in% groups[perm[seq_len(k)]])
+}
+
+#' Test rows marked by a column: a logical column marks test rows with TRUE; a character or factor
+#' column with "test" (other allowed value: "train"; case and surrounding spaces are ignored).
+#' NA is a training row.
+#' @noRd
+column_test_index <- function(key, col_name) {
+  if (is.logical(key)) {
+    is_test <- !is.na(key) & key
+  } else if (is.character(key) || is.factor(key)) {
+    values <- tolower(trimws(as.character(key)))
+    bad <- unique(as.character(key)[!is.na(values) & !(values %in% c("test", "train"))])
+    if (length(bad) > 0) {
+      stop(paste0("The split column `", col_name, "` must contain only \"test\" or \"train\". Found: ",
+                  paste(utils::head(bad, 5), collapse = ", "), "."))
+    }
+    is_test <- !is.na(values) & values == "test"
+  } else {
+    stop(paste0("The split column `", col_name, "` must be logical (TRUE marks a test row) or contain \"test\" / \"train\"."))
+  }
+  if (!any(is_test)) {
+    stop(paste0("The split column `", col_name, "` marks no test rows."))
+  }
+  if (all(is_test)) {
+    stop(paste0("The split column `", col_name, "` marks every row as test, so there are no training rows."))
+  }
+  which(is_test)
+}
+
+#' Resolve which rows of the data are test rows.
+#'
+#' This is the one place the model functions (exp_xgboost, exp_lightgbm, exp_catboost,
+#' calc_feature_imp) decide their test rows.
+#'
+#' @param source_data Data frame to split.
+#' @param split NULL to keep the test_rate / test_split_type behavior (the call is exactly
+#'   sample_df_index(source_data, rate = test_rate, ordered = ..., stratify_by = ...), drawing from
+#'   the current RNG stream; seed is not used). Otherwise a list with:
+#'   \itemize{
+#'     \item method: "random", "stratified", "ordered", "group", "column" or "row_ids".
+#'     \item test_rate: share of test rows for random, stratified, ordered and group (greater than 0,
+#'       less than 1). Defaults to the test_rate argument.
+#'     \item seed: seed of the random draw. Defaults to the seed argument. The draw is made right
+#'       after set.seed(seed) and the caller's RNG state is restored afterwards.
+#'     \item group_col: for "group", the column whose values are held out together. Groups are
+#'       shuffled and the first k groups whose row count is closest to nrow * test_rate are the test
+#'       rows, with at least one group on each side.
+#'     \item split_col: for "column", a logical column (TRUE = test row) or a character / factor
+#'       column with "test" / "train" (case-insensitive). NA is a training row.
+#'     \item test_row_ids: for "row_ids", the values of the .row_id column of the test rows. Rows are
+#'       matched by .row_id value, never by position.
+#'   }
+#' @param test_rate Test rate used when split is NULL, and the fallback for split$test_rate.
+#' @param test_split_type "random", "ordered" or "stratified"; used when split is NULL.
+#' @param seed Fallback for split$seed. Not used when split is NULL.
+#' @param target_col Target column, used to stratify.
+#' @param key_col Optional column of source_data that carries the group, split column or .row_id
+#'   values, for callers that renamed or copied that column during their cleanup.
+#' @param require_all_row_ids If TRUE, every test_row_ids value must be in source_data. Callers that
+#'   checked the ids against their input and then dropped rows (NA cleanup, sampling) pass FALSE, so
+#'   the ids of dropped rows are skipped.
+#' @return Integer vector of the test row indices (NULL when split is NULL and test_rate is 0).
+#' @export
+resolve_test_index <- function(source_data, split = NULL, test_rate = 0, test_split_type = "random",
+                               seed = NULL, target_col = NULL, key_col = NULL, require_all_row_ids = TRUE) {
+  if (is.null(split)) {
+    return(sample_df_index(source_data, rate = test_rate,
+                           ordered = (test_split_type == "ordered"),
+                           stratify_by = if (test_split_type == "stratified") source_data[[target_col]] else NULL))
+  }
+  split <- validate_split(split, test_rate, data = source_data, key_col = key_col,
+                          require_all_row_ids = require_all_row_ids)
+  method <- split$method
+  split_seed <- if (is.null(split$seed)) seed else split$seed
+  key_of <- function(col) source_data[[if (is.null(key_col)) col else key_col]]
+  switch(method,
+    random = with_split_seed(split_seed, sample_df_index(source_data, rate = split$test_rate)),
+    stratified = with_split_seed(split_seed, sample_df_index(source_data, rate = split$test_rate,
+                                                             stratify_by = source_data[[target_col]])),
+    ordered = sample_df_index(source_data, rate = split$test_rate, ordered = TRUE),
+    group = with_split_seed(split_seed, group_test_index(key_of(split$group_col), split$test_rate)),
+    column = column_test_index(key_of(split$split_col), split$split_col),
+    row_ids = {
+      ids <- key_of(ROW_ID_COL)
+      idx <- which(ids %in% split$test_row_ids)
+      if (length(idx) == length(ids)) {
+        stop("split$test_row_ids covers every row, so there are no training rows.")
+      }
+      idx
+    }
+  )
+}
+
+#' Whether a model runs in test mode: test_rate > 0 without a split, always with a split.
+#' @noRd
+split_test_mode <- function(split, test_rate) {
+  if (is.null(split)) test_rate > 0 else TRUE
+}
+
+#' Columns that must never be model predictors: .row_id always, and the column-split marker column.
+#' @noRd
+split_excluded_predictors <- function(split) {
+  c(ROW_ID_COL, if (!is.null(split) && split$method == "column") split$split_col)
+}
+
+#' Copy the column the split reads (group, split or .row_id column) of df into clean_df under a
+#' private name, so it survives the model cleanup (which keeps only the target and predictors and
+#' renames them) and is never mixed up with a predictor of the same column.
+#' clean_df must have the same rows, in the same order, as df.
+#' @return list(clean_df, key_col); key_col is NULL when the split reads no column.
+#' @noRd
+attach_split_key <- function(clean_df, df, split) {
+  src <- if (is.null(split)) NULL else switch(split$method,
+    group = split$group_col, column = split$split_col, row_ids = ROW_ID_COL, NULL)
+  if (is.null(src)) {
+    return(list(clean_df = clean_df, key_col = NULL))
+  }
+  key_col <- avoid_conflict(colnames(clean_df), SPLIT_KEY_COL)
+  clean_df[[key_col]] <- df[[src]]
+  list(clean_df = clean_df, key_col = key_col)
+}
+
+#' Drop the split key column added by attach_split_key.
+#' @noRd
+drop_split_key <- function(df, key_col) {
+  if (!is.null(key_col)) df[[key_col]] <- NULL
+  df
+}
+
 #' slice of 2 dimensional data that can handle empty vector
 #' @export
 safe_slice <- function(data, index, remove = FALSE) {
