@@ -89,6 +89,15 @@ run_split_contract_tests <- function(label, fit) {
     expect_equal(split_test_fingerprint(m), paste(test_uids, collapse = " "))
   })
 
+  test_that(paste(label, "row_ids split works per group of a grouped (Repeat By) data frame"), {
+    m <- fit(dplyr::group_by(d, x2), y, uid, x1, seed = 7, split = row_split)
+    for (i in seq_len(nrow(m))) {
+      sd <- m$source.data[[i]]
+      expected <- sort(intersect(d$uid[d$x2 == m$x2[i]], test_uids))
+      expect_equal(sort(sd$uid[m$.test_index[[i]]]), expected, info = as.character(m$x2[i]))
+    }
+  })
+
   test_that(paste(label, "row_ids split errors on an id that is not in the data"), {
     expect_error(fit(d, y, uid, x1, x2, seed = 7, split = list(method = "row_ids", test_row_ids = c(test_ids, 99999))),
                  "not found")
