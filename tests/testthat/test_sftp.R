@@ -86,17 +86,39 @@ test_that("the download cache key depends on credentials and host keys but not o
   unlink(c(k1, k2, k3))
 })
 
-test_that("a temporary private key file is restricted to the owner, other files are untouched", {
-  skip_on_os("windows")
-  tmpKey <- tempfile(); writeLines("k", tmpKey); Sys.chmod(tmpKey, "644", use_umask = FALSE)
-  exploratory:::sftp_restrict_temp_key_permission(tmpKey)
-  expect_equal(format(file.info(tmpKey)$mode), "600")
+# Platform independent: Windows has no POSIX mode bits, so the decision (which files get chmod 0600) is checked by recording the Sys.chmod calls.
+test_that("only a temporary private key file is restricted to the owner, other files are untouched", {
+  chmodCalls <- list()
+  testthat::local_mocked_bindings(
+    Sys.chmod = function(paths, mode = "0777", use_umask = TRUE) { chmodCalls[[length(chmodCalls) + 1]] <<- list(paths = paths, mode = mode); invisible(TRUE) },
+    .package = "base"
+  )
+  tmpKey <- tempfile(); writeLines("k", tmpKey)
   outside <- file.path(path.expand("~"), paste0(".sftp_test_key_", Sys.getpid()))
-  writeLines("k", outside); Sys.chmod(outside, "644", use_umask = FALSE)
+  writeLines("k", outside)
+  on.exit(unlink(c(tmpKey, outside)), add = TRUE)
+  exploratory:::sftp_restrict_temp_key_permission(tmpKey)
+  expect_length(chmodCalls, 1)
+  expect_equal(normalizePath(chmodCalls[[1]]$paths, winslash = "/"), normalizePath(tmpKey, winslash = "/"))
+  expect_equal(chmodCalls[[1]]$mode, "0600")
   exploratory:::sftp_restrict_temp_key_permission(outside)
-  expect_equal(format(file.info(outside)$mode), "644")
-  unlink(c(tmpKey, outside))
+  expect_length(chmodCalls, 1) # a file outside tempdir() is never touched.
+  expect_silent(exploratory:::sftp_restrict_temp_key_permission(file.path(tempdir(), "no_such_key_file")))
 })
+
+# The real file mode only exists on POSIX. Gate the registration (not skip_on_os) so the Windows run reports no skipped test.
+if (.Platform$OS.type != "windows") {
+  test_that("a temporary private key file really ends up with mode 600, other files keep theirs", {
+    tmpKey <- tempfile(); writeLines("k", tmpKey); Sys.chmod(tmpKey, "644", use_umask = FALSE)
+    exploratory:::sftp_restrict_temp_key_permission(tmpKey)
+    expect_equal(format(file.info(tmpKey)$mode), "600")
+    outside <- file.path(path.expand("~"), paste0(".sftp_test_key_", Sys.getpid()))
+    writeLines("k", outside); Sys.chmod(outside, "644", use_umask = FALSE)
+    exploratory:::sftp_restrict_temp_key_permission(outside)
+    expect_equal(format(file.info(outside)$mode), "644")
+    unlink(c(tmpKey, outside))
+  })
+}
 
 test_that("the SFTP read buffer is large enough to pipeline reads and is set on every handle (performance)", {
   # libcurl's default 16 KB buffer made SFTP downloads ~14x slower than OpenSSH on a 50 ms link (1.1 MB/s vs 15 MB/s).
