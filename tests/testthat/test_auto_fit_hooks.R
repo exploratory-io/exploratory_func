@@ -72,7 +72,8 @@ test_that("E2: every progress row and leaderboard row carries params_summary, fe
   expect_equal(baseline$kind, "baseline")
   expect_equal(baseline$feature_set_size, 0L) # 0 = original columns.
   expect_equal(baseline$params_summary, paste("rounds", baseline$rounds)) # Defaults: no settings to list.
-  search <- rows[[2]]
+  expect_equal(rows[[2]]$feature_set_size, 1L)
+  search <- rows[[3]] # A drawn-settings trial (the first search trial may use the defaults).
   expect_equal(search$feature_set_size, 1L)
   expect_match(search$params_summary, "^max_depth [0-9]+, eta [0-9.]+, subsample [0-9.]+, rounds [0-9]+$")
   # The recipe's holdout fit trains with the same round count the row shows.
@@ -134,6 +135,7 @@ test_that("E6: a partial result from streamed rows ranks them as the engine does
   expect_equal(partial$leaderboard$rank, full$leaderboard$rank)
   expect_equal(partial$leaderboard$cv_score, full$leaderboard$cv_score)
   expect_equal(setdiff(names(full$leaderboard), names(partial$leaderboard)), character(0))
+  expect_equal(lapply(partial$leaderboard, class), lapply(full$leaderboard, class)[names(partial$leaderboard)])
   expect_true(all(is.na(partial$leaderboard$holdout_score)))
   expect_equal(partial$elapsed_seconds, max(full$leaderboard$finished_seconds))
 })
@@ -164,4 +166,16 @@ test_that("E6: no streamed rows give an empty leaderboard and no winner", {
   expect_equal(nrow(partial$leaderboard), 0)
   expect_null(partial$winner_recipe)
   expect_true(partial$cancelled)
+})
+
+test_that("E6: a data frame of rows, as fromJSON returns for a JSON array, gives the same result", {
+  rows <- list()
+  exp_auto_fit(hooks_data(), target, x, z, models = "xgboost", cv_folds = 3, trials_per_model = 2,
+               automatic_features = character(0), feature_selection = "none", time_limit = 60, seed = 2,
+               progress_callback = function(row) rows[[length(rows) + 1L]] <<- row)
+  json <- jsonlite::toJSON(lapply(rows, function(row) runner_round_trip(row)), auto_unbox = TRUE,
+                           na = "null", null = "null", digits = NA)
+  as_df <- jsonlite::fromJSON(as.character(json), simplifyVector = TRUE)
+  expect_s3_class(as_df, "data.frame")
+  expect_equal(auto_fit_partial_result(as_df)$leaderboard, auto_fit_partial_result(rows)$leaderboard)
 })
