@@ -1176,7 +1176,7 @@ validate_nrounds_fixed <- function(nrounds_fixed) {
     return(invisible(NULL))
   }
   if (!is.numeric(nrounds_fixed) || length(nrounds_fixed) != 1 || !is.finite(nrounds_fixed) ||
-      nrounds_fixed < 1 || nrounds_fixed != round(nrounds_fixed)) {
+      nrounds_fixed < 1 || nrounds_fixed != base::floor(nrounds_fixed)) {
     stop("nrounds_fixed must be NULL or one whole number of at least 1.")
   }
 }
