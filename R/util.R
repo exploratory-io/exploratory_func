@@ -1101,17 +1101,21 @@ split_test_mode <- function(split, test_rate) {
   if (is.null(split)) test_rate > 0 else TRUE
 }
 
-#' Drop the columns that must never be model predictors from the selected columns: .row_id always,
-#' and the column-split marker column. predictor_funs is paired with the selected columns by
-#' position (see mutate_predictors), so the same entries are dropped from it.
+#' Drop .row_id from the selected predictor columns, and stop when the column-split marker column is
+#' a predictor: it is constant in the training rows and marks the test rows exactly. predictor_funs is
+#' paired with the selected columns by position (see mutate_predictors), so the same entries are
+#' dropped from it.
 #' @param cols Selected predictor columns.
 #' @param predictor_funs NULL, or the list of predictor functions, one per column of cols.
 #' @param split Validated split spec, or NULL.
 #' @return list(cols, predictor_funs).
 #' @noRd
 exclude_split_predictors <- function(cols, predictor_funs, split) {
-  excluded <- c(ROW_ID_COL, if (!is.null(split) && split$method == "column") split$split_col)
-  keep <- !(cols %in% excluded)
+  if (!is.null(split) && split$method == "column" && split$split_col %in% cols) {
+    stop(paste0("The split column `", split$split_col, "` marks the test rows, so it cannot also be a predictor. ",
+                "Remove it from the predictors."))
+  }
+  keep <- cols != ROW_ID_COL
   if (all(keep)) {
     return(list(cols = cols, predictor_funs = predictor_funs)) # Leave the inputs untouched, attributes included.
   }
@@ -3144,6 +3148,31 @@ get_unknown_category_rows_index_vector <- function(df, training_df) {
   # Combine unknown_indexes into one logical vector that indicates location of rows with unknown values.
   ret <- purrr::reduce(unknown_indexes,function(x,y){x|y})
   ret
+}
+
+#' Stop with a clear message when cleanup_df_for_test left no test rows, because every test row has
+#' a missing predictor value or a category value the training rows lack. Without this the model
+#' library fails on the empty test set with its own error.
+#' @param df_test_clean Output of cleanup_df_for_test.
+#' @param df_test Test rows before cleanup_df_for_test.
+#' @param df_train Training rows.
+#' @param c_cols Cleaned predictor column names.
+#' @param name_map Named vector (original name -> cleaned name) used to report the original names.
+#' @noRd
+stop_if_no_test_rows <- function(df_test_clean, df_test, df_train, c_cols, name_map) {
+  if (nrow(df_test_clean) > 0) return(invisible(NULL))
+  unseen <- Filter(function(col) {
+    x <- df_train[[col]]
+    (is.character(x) || is.factor(x) || is.logical(x)) && any(df_test[[col]] %nin% unique(x))
+  }, unname(c_cols))
+  orig <- names(name_map)[match(unseen, name_map)]
+  orig[is.na(orig)] <- unseen[is.na(orig)]
+  if (length(orig) == 0) {
+    stop("No test rows are left to evaluate: every test row has a missing predictor value.")
+  }
+  stop(paste0("No test rows are left to evaluate: every test row has a missing predictor value or a category ",
+              "value that is not in the training rows (", paste0("`", orig, "`", collapse = ", "), "). ",
+              "Use a split that puts each category in the training rows, or remove the column from the predictors."))
 }
 
 # Converts logical vector such as the output from get_unknown_category_rows_index_vector into

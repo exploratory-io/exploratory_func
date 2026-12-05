@@ -2616,6 +2616,7 @@ calc_feature_imp <- function(df,
 
       if (test_mode) {
         df_test_clean <- cleanup_df_for_test(df_test, df, c_cols)
+        stop_if_no_test_rows(df_test_clean, df_test, df, c_cols, name_map)
         na_row_numbers_test <- attr(df_test_clean, "na_row_numbers")
         unknown_category_rows_index <- attr(df_test_clean, "unknown_category_rows_index")
 

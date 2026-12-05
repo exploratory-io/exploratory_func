@@ -1857,6 +1857,7 @@ exp_lightgbm <- function(df,
       if (test_mode) {
         df_test <- safe_slice(source_data, test_index, remove = FALSE)
         df_test_clean <- cleanup_df_for_test(df_test, df, c_cols)
+        stop_if_no_test_rows(df_test_clean, df_test, df, c_cols, name_map)
         na_row_numbers_test <- attr(df_test_clean, "na_row_numbers")
         unknown_category_rows_index <- attr(df_test_clean, "unknown_category_rows_index")
         if (watchlist_rate == 0 && !is.null(df_test_clean) && nrow(df_test_clean) > 0) {
