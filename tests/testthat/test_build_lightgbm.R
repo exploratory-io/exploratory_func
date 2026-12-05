@@ -461,3 +461,63 @@ test_that("lightgbm warns when early stopping is set but validation data is off 
   )
   expect_false(any(grepl("Early stopping is not applied", warns)))
 })
+
+# Issue #41425 follow-up: lgb.train picks best_iter on the first validation set (the test set)
+# even without early stopping, and predict() defaults to num_iteration = best_iter.
+test_that("lightgbm does not pick the best iteration on the test set when validation data is off (#41425)", {
+  testthat::skip_if_not_installed("lightgbm")
+  df <- lightgbm_41425_data()
+  m <- suppressWarnings(df %>% exp_lightgbm(y, x1, x2, nrounds = 50, learning_rate = 0.3,
+                                            test_rate = 0.3, test_split_type = "ordered", seed = 1, max_pd_vars = 1))$model[[1]]
+  # -1 means "not set": predict() then uses all rounds.
+  expect_lt(m$booster$best_iter, 1)
+  expect_true(is.na(m$booster$best_score))
+})
+
+test_that("lightgbm preserves the selected iteration for explicit validation data", {
+  testthat::skip_if_not_installed("lightgbm")
+  train_df <- data.frame(x = seq(0, 1, length.out = 100))
+  train_df$y <- train_df$x + sin(train_df$x * 20) * 0.1
+  valid_df <- data.frame(x = seq(0.05, 1.05, length.out = 20))
+  valid_df$y <- valid_df$x + sin(valid_df$x * 20) * 0.1
+
+  model <- lightgbm_reg(
+    train_df,
+    y ~ x,
+    nrounds = 20,
+    learning_rate = 0.3,
+    valid_data = valid_df
+  )
+
+  expect_gt(model$booster$best_iter, 0)
+  expect_false(is.na(model$booster$best_score))
+})
+
+test_that("lightgbm model records that early stopping was not applied so the report can show it (#41425)", {
+  testthat::skip_if_not_installed("lightgbm")
+  df <- lightgbm_41425_data()
+  fit <- function(...) suppressWarnings(df %>% exp_lightgbm(y, x1, x2, nrounds = 10, max_pd_vars = 1, ...))$model[[1]]
+  # Early stopping set, validation data off: ignored, and the model says so.
+  expect_true(isTRUE(fit(early_stopping_rounds = 3)$early_stopping_not_applied))
+  # Validation data on: early stopping is applied.
+  expect_false(isTRUE(fit(early_stopping_rounds = 3, watchlist_rate = 0.2)$early_stopping_not_applied))
+  # Early stopping not set: nothing to report.
+  expect_false(isTRUE(fit()$early_stopping_not_applied))
+  # Integer zero is also the disabled value (and is common from UI inputs).
+  expect_false(isTRUE(fit(early_stopping_rounds = 0L)$early_stopping_not_applied))
+})
+
+
+test_that("lightgbm test-set learning curve varies per iteration when validation data is off (#41425)", {
+  testthat::skip_if_not_installed("lightgbm")
+  df <- lightgbm_41425_data()
+  model <- suppressWarnings(df %>% exp_lightgbm(y, x1, x2, nrounds = 15, max_pd_vars = 1, test_rate = 0.3))$model[[1]]
+  elog <- model$evaluation_log
+  test_col <- grep("^test_", colnames(elog), value = TRUE)
+  expect_length(test_col, 1)
+  expect_equal(nrow(elog), 15)
+  # A flat line (the first iteration repeated) was the bug.
+  expect_gt(length(unique(elog[[test_col]])), 1)
+  train_col <- grep("^train_", colnames(elog), value = TRUE)
+  expect_gt(length(unique(elog[[train_col]])), 1)
+})
