@@ -105,8 +105,9 @@ sanitize_lightgbm_colnames <- function(names) {
 #' @param sparse If matrix should be sparse.
 #' As default, it becomes sparse if there is any categorical value.
 #' @param valid_data Extra validation data to evaluate during training; can be NULL, a data.frame, or a named list of data.frames.
+#' @param valid_data_for_log_only Whether valid_data is for reporting only and must not select a best iteration.
 #' @export
-fml_lightgbm <- function(data, formula, nrounds = 10, weights = NULL, watchlist_rate = 0, na.action = na.pass, sparse = NULL, valid_data = NULL, ...) {
+fml_lightgbm <- function(data, formula, nrounds = 10, weights = NULL, watchlist_rate = 0, na.action = na.pass, sparse = NULL, valid_data = NULL, valid_data_for_log_only = FALSE, ...) {
   loadNamespace("lightgbm")
 
   lgb_dataset_compat <- function(data, label, weight = NULL, free_raw_data = FALSE) {
@@ -523,7 +524,7 @@ fml_lightgbm <- function(data, formula, nrounds = 10, weights = NULL, watchlist_
     # mode, the test set. lgb.train (4.x) still records the best iteration on the first
     # non-train valid set when early stopping is off, and predict() defaults to it. That
     # would pick the iteration with the test set (#41425). Reset it so predict() uses all rounds.
-    if (inherits(booster, "lgb.Booster") && length(valids_list) > 1) {
+    if (inherits(booster, "lgb.Booster") && isTRUE(valid_data_for_log_only) && length(valids_list) > 1) {
       booster$best_iter <- -1L
       booster$best_score <- NA_real_
     }
@@ -1797,6 +1798,7 @@ exp_lightgbm <- function(df,
       na_row_numbers_test <- NULL
       unknown_category_rows_index <- NULL
       valid_data <- NULL
+      valid_data_for_log_only <- FALSE
       if (test_rate > 0) {
         df_test <- safe_slice(source_data, test_index, remove = FALSE)
         df_test_clean <- cleanup_df_for_test(df_test, df, c_cols)
@@ -1804,6 +1806,7 @@ exp_lightgbm <- function(df,
         unknown_category_rows_index <- attr(df_test_clean, "unknown_category_rows_index")
         if (watchlist_rate == 0 && !is.null(df_test_clean) && nrow(df_test_clean) > 0) {
           valid_data <- list(test = df_test_clean)
+          valid_data_for_log_only <- TRUE
         }
       }
 
@@ -1853,7 +1856,8 @@ exp_lightgbm <- function(df,
           output_type = output_type_binary,
           eval_metric = eval_metric_binary,
           params = common_params,
-          valid_data = valid_data
+          valid_data = valid_data,
+          valid_data_for_log_only = valid_data_for_log_only
         )
       } else if (is_target_numeric) {
         model <- lightgbm_reg(
@@ -1865,7 +1869,8 @@ exp_lightgbm <- function(df,
           output_type = output_type_regression,
           eval_metric = eval_metric_regression,
           params = common_params,
-          valid_data = valid_data
+          valid_data = valid_data,
+          valid_data_for_log_only = valid_data_for_log_only
         )
       } else {
         model <- lightgbm_multi(
@@ -1877,7 +1882,8 @@ exp_lightgbm <- function(df,
           output_type = output_type_multiclass,
           eval_metric = eval_metric_multiclass,
           params = common_params,
-          valid_data = valid_data
+          valid_data = valid_data,
+          valid_data_for_log_only = valid_data_for_log_only
         )
       }
 

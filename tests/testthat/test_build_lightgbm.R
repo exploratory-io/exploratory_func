@@ -474,3 +474,22 @@ test_that("lightgbm does not pick the best iteration on the test set when valida
   expect_true(is.na(m$booster$best_score))
 })
 
+test_that("lightgbm preserves the selected iteration for explicit validation data", {
+  testthat::skip_if_not_installed("lightgbm")
+  train_df <- data.frame(x = seq(0, 1, length.out = 100))
+  train_df$y <- train_df$x + sin(train_df$x * 20) * 0.1
+  valid_df <- data.frame(x = seq(0.05, 1.05, length.out = 20))
+  valid_df$y <- valid_df$x + sin(valid_df$x * 20) * 0.1
+
+  model <- lightgbm_reg(
+    train_df,
+    y ~ x,
+    nrounds = 20,
+    learning_rate = 0.3,
+    valid_data = valid_df
+  )
+
+  expect_gt(model$booster$best_iter, 0)
+  expect_false(is.na(model$booster$best_score))
+})
+
