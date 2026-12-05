@@ -319,7 +319,10 @@ catboost_build_evaluation_log <- function(model) {
   }
 
   learn_log <- catboost_read_metric_file(file.path(train_dir, "learn_error.tsv"), "train")
-  test_log <- catboost_read_metric_file(file.path(train_dir, "test_error.tsv"), "validation")
+  test_log <- catboost_read_metric_file(
+    file.path(train_dir, "test_error.tsv"),
+    if (isTRUE(model$valid_data_for_log_only)) "test" else "validation"
+  )
 
   if (is.null(learn_log) && is.null(test_log)) {
     return(NULL)
@@ -362,6 +365,9 @@ catboost_build_evaluation_log <- function(model) {
 #' @param watchlist_rate Ratio of validation data to watch learning process.
 #' @param na.action How to handle data with na.
 #' @param valid_data Extra validation data to evaluate during training.
+#' @param valid_data_for_log_only If TRUE, \code{valid_data} (e.g. the test set) is passed to CatBoost
+#'   only to record the learning curve. Early stopping is turned off and \code{use_best_model} is FALSE,
+#'   so it never decides when to stop or which iteration to keep.
 #' @param params CatBoost training parameters.
 #' @export
 fml_catboost <- function(data,
@@ -371,6 +377,7 @@ fml_catboost <- function(data,
                          watchlist_rate = 0,
                          na.action = na.pass,
                          valid_data = NULL,
+                         valid_data_for_log_only = FALSE,
                          params = list(),
                          ...) {
   loadNamespace("catboost")
@@ -449,6 +456,12 @@ fml_catboost <- function(data,
   }
 
   params <- catboost_set_default_param(params, "iterations", iterations)
+  if (isTRUE(valid_data_for_log_only)) {
+    # The data is only for the learning curve: do not let it stop training or pick the best iteration.
+    params$od_type <- NULL
+    params$od_wait <- NULL
+    params$use_best_model <- FALSE
+  }
   if (is.null(params$train_dir)) {
     train_dir <- tempfile("catboost_train_")
     dir.create(train_dir, recursive = TRUE, showWarnings = FALSE)
@@ -471,6 +484,7 @@ fml_catboost <- function(data,
     params = params,
     train_pool = learn_pool,
     validation_pool = validation_pool,
+    valid_data_for_log_only = isTRUE(valid_data_for_log_only),
     cat_features = prepared$cat_features,
     weights = weight,
     train_dir = train_dir
@@ -1144,6 +1158,9 @@ exp_catboost <- function(df,
       na_row_numbers_test <- NULL
       unknown_category_rows_index <- NULL
       valid_data <- NULL
+      # The test set is only for reporting (test score, learning curve). It must not
+      # decide when to stop or which iteration to keep (#41425).
+      valid_data_for_log_only <- FALSE
       if (test_mode) {
         df_test <- safe_slice(source_data, test_index, remove = FALSE)
         df_test_clean <- cleanup_df_for_test(df_test, df, c_cols)
@@ -1151,6 +1168,7 @@ exp_catboost <- function(df,
         unknown_category_rows_index <- attr(df_test_clean, "unknown_category_rows_index")
         if (watchlist_rate == 0 && !is.null(df_test_clean) && nrow(df_test_clean) > 0) {
           valid_data <- list(test = df_test_clean)
+          valid_data_for_log_only <- TRUE
         }
       }
 
@@ -1198,7 +1216,8 @@ exp_catboost <- function(df,
           output_type = output_type_binary,
           eval_metric = eval_metric_binary,
           params = params,
-          valid_data = valid_data
+          valid_data = valid_data,
+          valid_data_for_log_only = valid_data_for_log_only
         )
       } else if (is_target_numeric) {
         model <- catboost_reg(
@@ -1208,7 +1227,8 @@ exp_catboost <- function(df,
           output_type = output_type_regression,
           eval_metric = eval_metric_regression,
           params = params,
-          valid_data = valid_data
+          valid_data = valid_data,
+          valid_data_for_log_only = valid_data_for_log_only
         )
       } else {
         model <- catboost_multi(
@@ -1218,7 +1238,8 @@ exp_catboost <- function(df,
           output_type = output_type_multiclass,
           eval_metric = eval_metric_multiclass,
           params = params,
-          valid_data = valid_data
+          valid_data = valid_data,
+          valid_data_for_log_only = valid_data_for_log_only
         )
       }
 

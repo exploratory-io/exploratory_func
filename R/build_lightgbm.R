@@ -1820,6 +1820,15 @@ exp_lightgbm <- function(df,
       rhs <- paste0("`", c_cols, "`", collapse = " + ")
       fml <- as.formula(paste(clean_target_col, " ~ ", rhs))
 
+      # Early stopping needs validation data. The test set is used only for reporting,
+      # so without validation data early stopping is not applied (#41425).
+      if (watchlist_rate == 0 && !is.null(early_stopping_rounds) && !identical(early_stopping_rounds, 0)) {
+        warning("Early stopping is not applied because validation data is not used. Turn on 'Use Validation Data' to use early stopping.", call. = FALSE)
+      }
+      if (watchlist_rate == 0) {
+        early_stopping_rounds <- NULL
+      }
+
       common_params <- list(
         num_leaves = num_leaves,
         max_depth = max_depth,
