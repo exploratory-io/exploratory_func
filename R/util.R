@@ -1149,11 +1149,51 @@ attach_split_key <- function(clean_df, key_values) {
   list(clean_df = clean_df, key_col = key_col)
 }
 
-#' Drop the split key column added by attach_split_key.
+#' Drop a column added by attach_split_key or mark_split_test_rows.
 #' @noRd
 drop_split_key <- function(df, key_col) {
   if (!is.null(key_col)) df[[key_col]] <- NULL
   df
+}
+
+#' Base name of the temporary column that marks a model's test rows through its cleanup.
+SPLIT_TEST_COL <- ".split_test"
+
+#' Mark the test rows of a split spec on the rows a model function received, before its cleanup
+#' drops rows (NA or Inf predictors, NA target, sampling). A random, stratified, ordered or group
+#' split depends on the number of rows it draws from, so resolving it after the cleanup would pick
+#' other rows than exp_auto_fit picked on the same data (tam#41427 AC4).
+#' @param df The model's data before cleanup_df_per_group, with the split key column if any.
+#' @param split Split spec, or NULL. NULL leaves the split to marked_test_index (test_rate draw after
+#'   the cleanup, on the model's RNG stream, as before).
+#' @param key_col Split key column added by attach_split_key, or NULL. It is dropped here.
+#' @return list(df, flag_col); flag_col is NULL when split is NULL.
+#' @noRd
+mark_split_test_rows <- function(df, split, test_rate, seed, target_col, key_col) {
+  if (is.null(split)) {
+    return(list(df = df, flag_col = NULL))
+  }
+  test_index <- resolve_test_index(df, split, test_rate = test_rate, seed = seed, target_col = target_col,
+                                   key_col = key_col, require_all_row_ids = FALSE)
+  df <- drop_split_key(df, key_col)
+  flag_col <- avoid_conflict(colnames(df), SPLIT_TEST_COL)
+  df[[flag_col]] <- seq_len(nrow(df)) %in% test_index
+  list(df = df, flag_col = flag_col)
+}
+
+#' Test row indices of the model's data after its cleanup: the rows mark_split_test_rows marked, or,
+#' without a split, the test_rate / test_split_type draw on the rows that are left.
+#' @noRd
+marked_test_index <- function(source_data, flag_col, test_rate, test_split_type, target_col) {
+  if (is.null(flag_col)) {
+    return(resolve_test_index(source_data, NULL, test_rate = test_rate, test_split_type = test_split_type,
+                              target_col = target_col))
+  }
+  is_test <- source_data[[flag_col]]
+  if (length(is_test) > 0 && all(is_test)) {
+    stop("Only test rows are left after removing rows with NA or Inf values, so there are no training rows.")
+  }
+  which(is_test)
 }
 
 #' Check the score_only argument of the model functions.
