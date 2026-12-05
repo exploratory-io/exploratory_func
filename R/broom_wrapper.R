@@ -684,12 +684,8 @@ prediction <- function(df, data = "training", data_frame = NULL, conf_int = 0.95
                       source.data.test = purrr::map2(model, source.data.test, function(m, df){eval(parse(text=aug_fml_test))})) %>%
         dplyr::mutate(source.data = purrr::map2(source.data.training, source.data.test, function(df1, df2){
           df1 <- df1 %>% dplyr::mutate(is_test_data=FALSE)
-          if (nrow(df2) > 0) {
-            df2 <- df2 %>% dplyr::mutate(is_test_data=TRUE)
-            bind_rows_safe(df1, df2)
-          } else {
-            df1
-          }
+          df2 <- df2 %>% dplyr::mutate(is_test_data=TRUE)
+          bind_rows_safe(df1, df2)
         })) %>%
         dplyr::select(-source.data.training, -source.data.test) %>%
         dplyr::ungroup()
@@ -925,7 +921,7 @@ evaluation <- function(df, ...){
         bind_rows_safe(df1, df2)
       }
       else {
-        df1 %>% dplyr::mutate(is_test_data=FALSE)
+        df1
       }
     })) %>%
     dplyr::select(-source.data.training, -source.data.test) %>%

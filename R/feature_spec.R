@@ -252,7 +252,7 @@ normalize_feature_def <- function(def, df) {
         stop("target_encoding smoothing must be a number >= 0.")
       }
       folds <- params$inner_folds
-      if (!is.numeric(folds) || length(folds) != 1 || is.na(folds) || folds < 2 || folds != round(folds)) {
+      if (!is.numeric(folds) || length(folds) != 1 || is.na(folds) || folds < 2 || folds != base::round(folds)) {
         stop("target_encoding inner_folds must be a whole number >= 2.")
       }
       params$inner_folds <- as.integer(folds)
