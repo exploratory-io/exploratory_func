@@ -350,3 +350,107 @@ test_that("selection matches a spec by the columns it made, as multiclass target
   search <- result$recipes[[2]]
   expect_equal(vapply(search$features, function(spec) spec$kind, character(1)), "target_encoding")
 })
+
+# Engine follow-ups (tam#41427 RG1/RG2/RG5/RG7).
+
+test_that("models take turns, so a short budget still tries every model (PRD 11.1)", {
+  dat <- data.frame(target = rnorm(30), x = rnorm(30))
+  state <- new.env()
+  state$fits <- 0L
+  testthat::local_mocked_bindings(
+    auto_fit_call_model = function(...) {
+      state$fits <- state$fits + 1L
+      stop("boom") # One call per candidate: the first fold fails.
+    },
+    .package = "exploratory")
+  turns <- exp_auto_fit(dat, target, x, models = AUTO_FIT_MODELS, cv_folds = 2, trials_per_model = 2,
+                        automatic_features = character(0), feature_selection = "none",
+                        time_limit = 60, seed = 1)
+  expect_equal(turns$leaderboard$model, rep(AUTO_FIT_MODELS, 3))
+
+  state$fits <- 0L
+  testthat::local_mocked_bindings(
+    auto_fit_should_stop = function(started, time_limit, cancel_callback) state$fits >= 4L,
+    .package = "exploratory")
+  short <- exp_auto_fit(dat, target, x, models = AUTO_FIT_MODELS, cv_folds = 2, trials_per_model = 2,
+                        automatic_features = character(0), feature_selection = "none",
+                        time_limit = 60, seed = 1)
+  expect_equal(short$leaderboard$model, AUTO_FIT_MODELS)
+  expect_true(all(short$leaderboard$kind == "baseline"))
+})
+
+test_that("the first search trial uses the default settings with the selected features (PRD 11.2)", {
+  dat <- data.frame(target = rnorm(30), x = rnorm(30))
+  dat$x[c(3, 9)] <- NA
+  testthat::local_mocked_bindings(auto_fit_call_model = function(...) stop("boom"),
+                                  .package = "exploratory")
+  result <- exp_auto_fit(dat, target, x, models = "xgboost", cv_folds = 2, trials_per_model = 2,
+                         automatic_features = "missing_flag", feature_selection = "none",
+                         time_limit = 60, seed = 1)
+  kinds <- function(recipe) vapply(recipe$features, function(spec) spec$kind, character(1))
+  expect_length(result$recipes, 3)
+  expect_equal(result$recipes[[2]]$params, list())
+  expect_equal(kinds(result$recipes[[2]]), "missing_flag")
+  expect_false(is.null(result$recipes[[3]]$params$eta))
+  expect_equal(kinds(result$recipes[[3]]), "missing_flag")
+
+  # With no selected feature, defaults would repeat the baseline, so the first trial draws settings.
+  plain <- exp_auto_fit(dat, target, x, models = "xgboost", cv_folds = 2, trials_per_model = 1,
+                        automatic_features = character(0), feature_selection = "none",
+                        time_limit = 60, seed = 1)
+  expect_false(is.null(plain$recipes[[2]]$params$eta))
+})
+
+test_that("a recipe keeps its search seed, so a rebuilt analytics matches the holdout score (PRD 13, AC4)", {
+  set.seed(14)
+  n <- 120
+  dat <- data.frame(x1 = rnorm(n), x2 = rnorm(n), x3 = rnorm(n))
+  dat$target <- dat$x1 + 0.5 * dat$x2 + rnorm(n)
+  original <- auto_fit_call_model
+  testthat::local_mocked_bindings(
+    auto_fit_call_model = function(data, target_col, predictor_cols, model_name, params, ...) {
+      if (length(params) == 0) stop("baseline off") # The winner must be a search trial.
+      original(data, target_col, predictor_cols, model_name, params, ...)
+    },
+    .package = "exploratory")
+  run_seed <- 21
+  result <- exp_auto_fit(dat, target, x1, x2, x3, models = "xgboost", test_rate = 0.25, cv_folds = 2,
+                         trials_per_model = 2, automatic_features = character(0),
+                         feature_selection = "none", time_limit = 120, seed = run_seed)
+  recipe <- result$winner_recipe
+  expect_true(is.numeric(recipe$seed))
+  expect_false(recipe$seed == run_seed) # A search trial draws with its own seed.
+  expect_lt(recipe$params$subsample, 1) # Seed-sensitive settings, so the seed matters.
+  expect_equal(result$recipes[[1]]$seed, run_seed)
+
+  # What "create analytics" builds from the recipe: its settings, its round count and its seed.
+  rebuild <- function(seed) {
+    df <- dat
+    df$.row_id <- seq_len(nrow(df))
+    model_df <- rlang::exec(exp_xgboost, df = df, target = rlang::sym("target"),
+                            x1 = rlang::sym("x1"), x2 = rlang::sym("x2"), x3 = rlang::sym("x3"),
+                            !!!recipe$params, features = recipe$features,
+                            nrounds_fixed = max(1L, as.integer(stats::median(recipe$cv_rounds))),
+                            split = list(method = "row_ids", test_row_ids = result$holdout_row_ids),
+                            seed = seed)
+    auto_fit_test_evaluation(model_df, list(name = "rmse", column = "root_mean_square_error"))$root_mean_square_error
+  }
+  expect_equal(rebuild(recipe$seed), result$winner$score, tolerance = 1e-6)
+  expect_false(isTRUE(all.equal(rebuild(run_seed), result$winner$score, tolerance = 1e-6)))
+})
+
+test_that("selection keeps date parts that matter, matched by the columns preprocessing makes (PRD 9.2, 10)", {
+  stress <- "航空 会社 !\"#$%&'()*+, -./:;<=>?@[]^_'{|}~ 表"
+  set.seed(31)
+  n <- 160
+  dat <- data.frame(x = rnorm(n))
+  dat[[stress]] <- as.Date("2020-01-01") + sample(0:729, n, replace = TRUE)
+  dat$stamp <- as.POSIXct("2021-01-01", tz = "UTC") + sample(0:47, n, replace = TRUE) * 3600
+  hour <- as.integer(format(dat$stamp, "%H", tz = "UTC"))
+  dat$y <- dat$x + 3 * as.integer(format(dat[[stress]], "%m")) / 12 + 2 * (hour >= 12) + rnorm(n, sd = 0.2)
+  result <- run_auto_fit(dat, "y", c("x", stress, "stamp"), models = "xgboost", cv_folds = 2,
+                         trials_per_model = 1, automatic_features = "date_parts",
+                         feature_selection = "permutation", time_limit = 120, seed = 1)
+  search <- result$recipes[[2]]
+  expect_setequal(vapply(search$features, function(spec) spec$source, character(1)), c(stress, "stamp"))
+})

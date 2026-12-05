@@ -43,7 +43,8 @@ AUTO_FIT_DEFAULT_METRICS <- c(regression = "rmse", binary = "auc", multiclass = 
 #' @param split_col Logical or "test" marker column used by a column split.
 #' @param cv_folds Number of cross-validation folds.
 #' @param time_limit Maximum number of seconds spent on search and selection.
-#' @param trials_per_model Maximum random-search trials per model, excluding the baseline.
+#' @param trials_per_model Maximum search trials per model, excluding the baseline. The first
+#'   uses the default settings with the selected features; the rest draw random settings.
 #' @param automatic_features Feature kinds to create from the training rows.
 #' @param feature_selection permutation or none. boruta is not supported yet and is rejected.
 #' @param seed Random seed for sampling, folds and parameter draws.
@@ -97,29 +98,47 @@ exp_auto_fit <- function(df,
   recipes <- list()
   trial_number <- 0L
 
-  for (model_name in models) {
-    if (auto_fit_should_stop(started, time_limit, cancel_callback)) break
-    baseline <- auto_fit_evaluate_candidate(run, model_name, list(), NULL, seed,
-                                            trial_number + 1L, "baseline")
-    trial_number <- trial_number + 1L
-    rows[[length(rows) + 1L]] <- baseline$row
-    recipes[[length(recipes) + 1L]] <- baseline$recipe
-
-    selected_specs <- auto_fit_model_features(feature_specs, model_name)
-    if (feature_selection != "none" && length(selected_specs) > 0 &&
-        !auto_fit_should_stop(started, time_limit, cancel_callback)) {
-      selected_specs <- auto_fit_select_features(run, model_name, selected_specs, seed)
-    }
-
-    for (trial in seq_len(trials_per_model)) {
-      if (auto_fit_should_stop(started, time_limit, cancel_callback)) break
-      params <- auto_fit_random_params(model_name, predictor_cols, seed + trial_number)
-      evaluated <- auto_fit_evaluate_candidate(run, model_name, params, selected_specs,
-                                               seed + trial_number, trial_number + 1L, "search")
+  # Models take turns (PRD 11.1): step 0 is every model's baseline, then one search trial per
+  # model per step, so a short time limit still reaches every model.
+  selected <- list() # Model -> its selected feature specs, chosen on its first search turn.
+  stopped <- FALSE
+  for (step in seq(0L, trials_per_model)) {
+    for (model_name in models) {
+      if (auto_fit_should_stop(started, time_limit, cancel_callback)) {
+        stopped <- TRUE
+        break
+      }
+      specs <- NULL
+      params <- list()
+      kind <- "baseline"
+      if (step > 0L) {
+        kind <- "search"
+        if (step == 1L) {
+          specs <- auto_fit_model_features(feature_specs, model_name)
+          if (feature_selection != "none" && length(specs) > 0) {
+            specs <- auto_fit_select_features(run, model_name, specs, seed)
+            if (auto_fit_should_stop(started, time_limit, cancel_callback)) {
+              stopped <- TRUE
+              break
+            }
+          }
+          selected[[model_name]] <- specs
+        }
+        specs <- selected[[model_name]]
+        # The first trial is the default settings with the selected features (PRD 11.2). Without
+        # a selected feature that would repeat the baseline, so it draws settings like the rest.
+        if (step > 1L || length(specs) == 0) {
+          params <- auto_fit_random_params(model_name, predictor_cols, seed + trial_number)
+        }
+      }
+      candidate_seed <- if (step == 0L) seed else seed + trial_number
+      evaluated <- auto_fit_evaluate_candidate(run, model_name, params, specs, candidate_seed,
+                                               trial_number + 1L, kind)
       trial_number <- trial_number + 1L
       rows[[length(rows) + 1L]] <- evaluated$row
       recipes[[length(recipes) + 1L]] <- evaluated$recipe
     }
+    if (stopped) break
   }
 
   leaderboard <- if (length(rows) == 0) data.frame() else auto_fit_rank_leaderboard(dplyr::bind_rows(rows), metric$higher_is_better)
@@ -130,7 +149,7 @@ exp_auto_fit <- function(df,
     winner_recipe <- recipes[[leaderboard$candidate_index[[winner_index]]]]
     # Trained on prepared minus the holdout, evaluated once on the holdout (D13).
     winner <- auto_fit_evaluate_holdout(prepared, target_col, predictor_cols, winner_recipe,
-                                        holdout_ids, metric, seed)
+                                        holdout_ids, metric)
   }
   if (nrow(leaderboard) > 0) {
     leaderboard$holdout_score <- NA_real_
@@ -363,7 +382,7 @@ auto_fit_evaluate_candidate <- function(run, model_name, params, feature_specs, 
   } else {
     "ok"
   }
-  recipe <- list(model = model_name, params = params, features = feature_specs, feature_state = feature_state,
+  recipe <- list(model = model_name, params = params, features = feature_specs, feature_state = feature_state, seed = seed,
                  cv_scores = scores, cv_rounds = rounds, holdout_row_ids = run$holdout_ids)
   row <- data.frame(candidate_index = candidate_index, model = model_name, kind = kind,
                     metric = run$metric$name, higher_is_better = run$metric$higher_is_better,
@@ -408,14 +427,16 @@ auto_fit_model_rounds <- function(model_df) {
 #' @noRd
 auto_fit_select_features <- function(run, model_name, feature_specs, seed) {
   importance <- list()
-  output_columns <- list() # Spec name -> the columns its fitted state made (one per class for multiclass target encoding).
+  # Spec name -> the importance names of its columns (one per class for multiclass target
+  # encoding; the preprocessing's columns for date_parts).
+  output_columns <- list()
   for (fold_ids in run$folds) {
     if (auto_fit_should_stop(run$started, run$time_limit, NULL)) break
     model_df <- tryCatch(auto_fit_call_model(run$data, run$target_col, run$predictor_cols, model_name, list(), feature_specs,
                                               list(method = "row_ids", test_row_ids = fold_ids), seed, score_only = FALSE),
                          error = function(e) NULL)
     if (is.null(model_df)) next
-    for (f in model_df$model[[1]]$feature_spec_state$features) output_columns[[f$name]] <- f$output_columns
+    for (f in model_df$model[[1]]$feature_spec_state$features) output_columns[[f$name]] <- feature_importance_columns(f)
     importance[[length(importance) + 1L]] <- tryCatch(rf_importance(model_df), error = function(e) NULL)
   }
   if (length(importance) == 0) return(feature_specs)
@@ -442,7 +463,10 @@ auto_fit_random_params <- function(model_name, predictor_cols, seed) {
   ))
 }
 
-auto_fit_evaluate_holdout <- function(data, target_col, predictor_cols, recipe, holdout_ids, metric, seed) {
+#' Fit the recipe on every row but the holdout with its own seed and round count, as
+#' "create analytics" does, and score it on the holdout (PRD 13, D19).
+#' @noRd
+auto_fit_evaluate_holdout <- function(data, target_col, predictor_cols, recipe, holdout_ids, metric) {
   if (length(holdout_ids) == 0) return(list(score = NA_real_, metrics = data.frame()))
   split <- list(method = "row_ids", test_row_ids = holdout_ids)
   params <- recipe$params
@@ -451,7 +475,7 @@ auto_fit_evaluate_holdout <- function(data, target_col, predictor_cols, recipe, 
     params$nrounds_fixed <- max(1L, as.integer(stats::median(cv_rounds)))
   }
   model_df <- auto_fit_call_model(data, target_col, predictor_cols, recipe$model, params,
-                                  recipe$features, split, seed)
+                                  recipe$features, split, recipe$seed)
   test_row <- auto_fit_test_evaluation(model_df, metric)
   list(score = test_row[[metric$column]][[1]], metrics = test_row)
 }

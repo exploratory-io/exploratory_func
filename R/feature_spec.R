@@ -19,6 +19,18 @@
 
 FEATURE_SPEC_KINDS <- c("missing_flag", "frequency_encoding", "target_encoding", "date_parts")
 
+# Name suffixes of the columns the model preprocessing makes from a date or date-time column
+# (preprocess_regression_data_after_sample in R/build_lm.R; _hour only for date-time). Variable
+# importance names them <source><suffix>.
+DATE_PART_SUFFIXES <- c("_abs_time", "_w_", "_day_of_month", "_day_of_year", "_m_", "_year", "_hour")
+
+#' The predictor names one learned feature shows in variable importance: its own output
+#' columns, or for date_parts the columns the model preprocessing makes from its source.
+#' @noRd
+feature_importance_columns <- function(feature) {
+  if (feature$kind == "date_parts") paste0(feature$source, DATE_PART_SUFFIXES) else feature$output_columns
+}
+
 FEATURE_SPEC_DEFAULT_PARAMS <- list(
   missing_flag = list(impute = "median"),
   frequency_encoding = list(),
