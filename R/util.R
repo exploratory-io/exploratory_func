@@ -4609,3 +4609,13 @@ exp_multiple_answers_to_longer <- function(df, ...,
 
   result
 }
+
+#' Returns the target values that mmpf::permutationImportance passes to loss.fun as y.
+#' It passes data[, target]: a one-column tibble when data is a tibble, but the bare column
+#' when data is a plain data.frame, where y[[1]] would be only the first row's value (#41427).
+#' @param y The y argument of a loss.fun.
+#' @return The target column as a vector.
+#' @noRd
+permutation_importance_target <- function(y) {
+  if (is.data.frame(y)) y[[1]] else y
+}
