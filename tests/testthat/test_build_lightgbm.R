@@ -461,3 +461,35 @@ test_that("lightgbm warns when early stopping is set but validation data is off 
   )
   expect_false(any(grepl("Early stopping is not applied", warns)))
 })
+
+# Issue #41425 follow-up: lgb.train picks best_iter on the first validation set (the test set)
+# even without early stopping, and predict() defaults to num_iteration = best_iter.
+test_that("lightgbm does not pick the best iteration on the test set when validation data is off (#41425)", {
+  testthat::skip_if_not_installed("lightgbm")
+  df <- lightgbm_41425_data()
+  m <- suppressWarnings(df %>% exp_lightgbm(y, x1, x2, nrounds = 50, learning_rate = 0.3,
+                                            test_rate = 0.3, test_split_type = "ordered", seed = 1, max_pd_vars = 1))$model[[1]]
+  # -1 means "not set": predict() then uses all rounds.
+  expect_lt(m$booster$best_iter, 1)
+  expect_true(is.na(m$booster$best_score))
+})
+
+test_that("lightgbm preserves the selected iteration for explicit validation data", {
+  testthat::skip_if_not_installed("lightgbm")
+  train_df <- data.frame(x = seq(0, 1, length.out = 100))
+  train_df$y <- train_df$x + sin(train_df$x * 20) * 0.1
+  valid_df <- data.frame(x = seq(0.05, 1.05, length.out = 20))
+  valid_df$y <- valid_df$x + sin(valid_df$x * 20) * 0.1
+
+  model <- lightgbm_reg(
+    train_df,
+    y ~ x,
+    nrounds = 20,
+    learning_rate = 0.3,
+    valid_data = valid_df
+  )
+
+  expect_gt(model$booster$best_iter, 0)
+  expect_false(is.na(model$booster$best_score))
+})
+
