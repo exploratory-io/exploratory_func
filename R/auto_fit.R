@@ -343,8 +343,9 @@ auto_fit_call_model <- function(data, target_col, predictor_cols, model_name, pa
   fn <- auto_fit_model_function(model_name)
   args <- auto_fit_model_args(model_name, params, feature_specs, split, seed)
   args$score_only <- score_only
+  # Predictors go unnamed into `...`: a name would bind a column such as "iterations" to that formal.
   call_args <- c(list(df = data, target = rlang::sym(target_col)),
-                 setNames(lapply(predictor_cols, rlang::sym), predictor_cols), args)
+                 lapply(predictor_cols, rlang::sym), args)
   rlang::exec(fn, !!!call_args)
 }
 
