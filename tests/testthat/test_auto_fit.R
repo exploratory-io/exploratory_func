@@ -350,3 +350,56 @@ test_that("selection matches a spec by the columns it made, as multiclass target
   search <- result$recipes[[2]]
   expect_equal(vapply(search$features, function(spec) spec$kind, character(1)), "target_encoding")
 })
+
+# The training rows of one recorded fit: the rows it got minus its test rows.
+fit_training_ids <- function(cl) setdiff(cl$row_ids, cl$test_row_ids)
+
+test_that("group split CV never puts one group on both sides of a fold (RG3, PRD 8.2)", {
+  dat <- leak_check_data()
+  # The group column is not a predictor: a validation group's level would be unseen in training.
+  dat$customer <- paste0("customer_", rep(1:24, length.out = nrow(dat)))
+  calls <- spy_auto_fit_calls()
+  fits <- spy_feature_fits()
+  result <- run_auto_fit(dat, "y", c("x", "shop"), models = "xgboost",
+                         test_split_type = "group", group_col = "customer", test_rate = 0.2,
+                         cv_folds = 3, trials_per_model = 1, automatic_features = "target_encoding",
+                         feature_selection = "permutation", time_limit = 120, seed = 9)
+  expect_true(is.finite(result$winner$score))
+  expect_length(result$fold_row_ids, 3)
+  for (cl in calls$list) {
+    expect_length(intersect(dat$customer[fit_training_ids(cl)], dat$customer[cl$test_row_ids]), 0)
+  }
+  # Each training group is validated in exactly one fold.
+  fold_of_group <- lapply(result$fold_row_ids, function(ids) unique(dat$customer[ids]))
+  expect_equal(anyDuplicated(unlist(fold_of_group)), 0)
+  expect_holdout_untouched(result, calls, fits, dat)
+})
+
+test_that("ordered split CV trains on earlier rows and validates the next block (RG3, PRD 8.2)", {
+  dat <- leak_check_data()
+  calls <- spy_auto_fit_calls()
+  fits <- spy_feature_fits()
+  result <- run_auto_fit(dat, "y", c("x", "shop"), models = "xgboost",
+                         test_split_type = "ordered", test_rate = 0.2,
+                         cv_folds = 3, trials_per_model = 1, automatic_features = "target_encoding",
+                         feature_selection = "permutation", time_limit = 120, seed = 9)
+  expect_true(is.finite(result$winner$score))
+  expect_length(result$fold_row_ids, 3)
+  for (cl in calls$list) {
+    expect_lt(max(fit_training_ids(cl)), min(cl$test_row_ids))
+  }
+  # The validation blocks are contiguous and move forward in time.
+  starts <- vapply(result$fold_row_ids, min, numeric(1))
+  expect_false(is.unsorted(starts, strictly = TRUE))
+  for (ids in result$fold_row_ids) expect_equal(sort(ids), seq(min(ids), max(ids)))
+  expect_holdout_untouched(result, calls, fits, dat)
+})
+
+test_that("group CV folds shrink to the number of training groups and need two", {
+  dat <- data.frame(y = rnorm(30), g = rep(c("a", "b", NA), each = 10), .row_id = 1:30)
+  folds <- auto_fit_make_folds(dat, "y", 5, list(method = "group", group_col = "g"), seed = 1)
+  expect_length(folds, 3) # NA is a group of its own.
+  one_group <- dat[dat$g %in% "a", ]
+  expect_error(auto_fit_make_folds(one_group, "y", 5, list(method = "group", group_col = "g"), seed = 1),
+               "group")
+})

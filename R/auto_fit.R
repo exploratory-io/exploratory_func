@@ -87,7 +87,7 @@ exp_auto_fit <- function(df,
   # Every fit before the winner's holdout evaluation (CV, feature selection, the target
   # encoding and early stopping inside them) sees only these rows (AC3).
   train_data <- if (length(holdout_index) == 0) prepared else prepared[-holdout_index, , drop = FALSE]
-  folds <- auto_fit_make_folds(train_data, target_col, cv_folds, test_split_type, seed)
+  folds <- auto_fit_make_folds(train_data, target_col, cv_folds, split, seed)
   feature_specs <- auto_fit_feature_specs(train_data, target_col, predictor_cols, automatic_features, seed)
   started <- Sys.time()
   run <- list(data = train_data, target_col = target_col, predictor_cols = predictor_cols,
@@ -148,7 +148,7 @@ exp_auto_fit <- function(df,
     } else describe_feature_spec(winner_recipe$feature_state),
     split = split,
     holdout_row_ids = holdout_ids,
-    fold_row_ids = folds,
+    fold_row_ids = lapply(folds, `[[`, "test_row_ids"),
     sampled = nrow(prepared) < nrow(df),
     elapsed_seconds = as.numeric(difftime(Sys.time(), started, units = "secs")),
     cancelled = !is.null(cancel_callback) && isTRUE(cancel_callback())
@@ -243,13 +243,29 @@ auto_fit_split_spec <- function(method, test_rate, group_col, split_col, seed) {
   spec
 }
 
-auto_fit_make_folds <- function(data, target_col, k, split_type, seed) {
+#' The CV fold plan on the training rows (PRD 8.2). Each fold is
+#' list(train_row_ids, test_row_ids). A group split keeps every group on one side of
+#' each fold; an ordered split trains on the rows before each validation block. The
+#' holdout rows are not in data, so they are never in a fold.
+#' @param split The split spec from auto_fit_split_spec (method, group_col).
+#' @noRd
+auto_fit_make_folds <- function(data, target_col, k, split, seed) {
   n <- nrow(data)
+  ids <- data$.row_id
   k <- min(as.integer(k), n - 1L)
   if (k < 2) stop("not enough training rows for cross-validation.")
-  if (split_type == "ordered") {
-    fold <- cut(seq_len(n), breaks = k, labels = FALSE)
-  } else if (split_type == "stratified" && !is.numeric(data[[target_col]])) {
+  if (split$method == "ordered") {
+    # k + 1 blocks in row order; fold i trains on blocks 1..i and validates block i + 1.
+    block <- cut(seq_len(n), breaks = k + 1L, labels = FALSE)
+    return(lapply(seq_len(k), function(i) list(train_row_ids = ids[block <= i], test_row_ids = ids[block == i + 1L])))
+  }
+  if (split$method == "group") {
+    group <- match(data[[split$group_col]], unique(data[[split$group_col]])) # NA is a group of its own.
+    n_groups <- max(group)
+    if (n_groups < 2) stop("a group split needs at least 2 groups in the training rows for cross-validation.")
+    k <- min(k, n_groups)
+    fold <- with_split_seed(seed, sample(rep_len(seq_len(k), n_groups)))[group]
+  } else if (split$method == "stratified" && !is.numeric(data[[target_col]])) {
     fold <- integer(n)
     with_split_seed(seed, {
       for (idx in split(seq_len(n), data[[target_col]])) fold[idx] <- sample(rep_len(seq_len(k), length(idx)))
@@ -257,7 +273,14 @@ auto_fit_make_folds <- function(data, target_col, k, split_type, seed) {
   } else {
     fold <- with_split_seed(seed, sample(rep_len(seq_len(k), n)))
   }
-  lapply(seq_len(k), function(i) data$.row_id[fold == i])
+  lapply(seq_len(k), function(i) list(train_row_ids = ids[fold != i], test_row_ids = ids[fold == i]))
+}
+
+#' The data and split of one CV fit: only the fold's training and validation rows.
+#' @noRd
+auto_fit_fold_fit <- function(data, fold) {
+  list(data = data[data$.row_id %in% c(fold$train_row_ids, fold$test_row_ids), , drop = FALSE],
+       split = list(method = "row_ids", test_row_ids = fold$test_row_ids))
 }
 
 auto_fit_feature_specs <- function(data, target_col, predictor_cols, kinds, seed) {
@@ -337,12 +360,12 @@ auto_fit_evaluate_candidate <- function(run, model_name, params, feature_specs, 
   rounds <- numeric(0)
   feature_state <- NULL
   error <- NA_character_
-  for (fold_ids in run$folds) {
+  for (fold_plan in run$folds) {
     if (auto_fit_should_stop(run$started, run$time_limit, NULL)) break
-    split <- list(method = "row_ids", test_row_ids = fold_ids)
+    fit <- auto_fit_fold_fit(run$data, fold_plan)
     fold <- tryCatch({
-      model_df <- auto_fit_call_model(run$data, run$target_col, run$predictor_cols, model_name, params,
-                                      feature_specs, split, seed)
+      model_df <- auto_fit_call_model(fit$data, run$target_col, run$predictor_cols, model_name, params,
+                                      feature_specs, fit$split, seed)
       list(score = auto_fit_test_evaluation(model_df, run$metric)[[run$metric$column]][[1]], model_df = model_df)
     }, error = function(e) list(error = conditionMessage(e)))
     if (!is.null(fold$error)) {
@@ -409,10 +432,11 @@ auto_fit_model_rounds <- function(model_df) {
 auto_fit_select_features <- function(run, model_name, feature_specs, seed) {
   importance <- list()
   output_columns <- list() # Spec name -> the columns its fitted state made (one per class for multiclass target encoding).
-  for (fold_ids in run$folds) {
+  for (fold_plan in run$folds) {
     if (auto_fit_should_stop(run$started, run$time_limit, NULL)) break
-    model_df <- tryCatch(auto_fit_call_model(run$data, run$target_col, run$predictor_cols, model_name, list(), feature_specs,
-                                              list(method = "row_ids", test_row_ids = fold_ids), seed, score_only = FALSE),
+    fit <- auto_fit_fold_fit(run$data, fold_plan)
+    model_df <- tryCatch(auto_fit_call_model(fit$data, run$target_col, run$predictor_cols, model_name, list(), feature_specs,
+                                              fit$split, seed, score_only = FALSE),
                          error = function(e) NULL)
     if (is.null(model_df)) next
     for (f in model_df$model[[1]]$feature_spec_state$features) output_columns[[f$name]] <- f$output_columns
