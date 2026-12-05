@@ -50,7 +50,10 @@ AUTO_FIT_DEFAULT_METRICS <- c(regression = "rmse", binary = "auc", multiclass = 
 #' @param seed Random seed for sampling, folds and parameter draws.
 #' @param max_nrow Maximum number of rows sampled before the split.
 #' @param progress_callback Optional function receiving a completed-trial list.
-#' @param cancel_callback Optional function returning TRUE to stop before the next trial.
+#' @param cancel_callback Optional function returning TRUE to stop before the next fold.
+#'   The candidate it cuts short is incomplete.
+#' @param phase_callback Optional function receiving list(phase, model) when feature
+#'   selection ("feature_selection") or the winner's holdout evaluation ("holdout") starts.
 #' @return An object of class auto_fit_result with leaderboard, winner, recipes,
 #'   metric (name and higher_is_better), feature_description, split and fold metadata.
 #'   Leaderboard status is ok, error or incomplete (cut off by the time limit); only ok
@@ -73,7 +76,8 @@ exp_auto_fit <- function(df,
                          seed = 1,
                          max_nrow = 50000,
                          progress_callback = NULL,
-                         cancel_callback = NULL) {
+                         cancel_callback = NULL,
+                         phase_callback = NULL) {
   target_col <- tidyselect::vars_select(names(df), !!rlang::enquo(target))
   predictor_cols <- tidyselect::vars_select(names(df), !!!rlang::quos(...))
   validate_auto_fit_args(df, target_col, predictor_cols, models, eval_metric, test_rate,
@@ -94,6 +98,7 @@ exp_auto_fit <- function(df,
   run <- list(data = train_data, target_col = target_col, predictor_cols = predictor_cols,
               folds = folds, metric = metric, holdout_ids = holdout_ids, started = started,
               time_limit = time_limit, progress_callback = progress_callback,
+              cancel_callback = cancel_callback, phase_callback = phase_callback,
               speed = new.env()) # Seconds per CatBoost iteration, for auto_fit_call_within_budget.
   rows <- list()
   recipes <- list()
@@ -148,6 +153,7 @@ exp_auto_fit <- function(df,
   winner_index <- which(leaderboard$rank %in% 1L)
   if (length(winner_index) == 1) {
     winner_recipe <- recipes[[leaderboard$candidate_index[[winner_index]]]]
+    auto_fit_announce_phase(run, "holdout", winner_recipe$model)
     # Trained on prepared minus the holdout, evaluated once on the holdout (D13).
     winner <- auto_fit_evaluate_holdout(prepared, target_col, predictor_cols, winner_recipe,
                                         holdout_ids, metric)
@@ -446,7 +452,7 @@ auto_fit_evaluate_candidate <- function(run, model_name, params, feature_specs, 
   feature_state <- NULL
   error <- NA_character_
   for (fold_plan in run$folds) {
-    if (auto_fit_should_stop(run$started, run$time_limit, NULL)) break
+    if (auto_fit_should_stop(run$started, run$time_limit, run$cancel_callback)) break
     fit <- auto_fit_fold_fit(run$data, fold_plan)
     fold <- tryCatch({
       fit_run <- run
@@ -486,6 +492,7 @@ auto_fit_evaluate_candidate <- function(run, model_name, params, feature_specs, 
                     elapsed_seconds = as.numeric(difftime(Sys.time(), candidate_started, units = "secs")),
                     finished_seconds = as.numeric(difftime(Sys.time(), run$started, units = "secs")),
                     status = status, error = error, stringsAsFactors = FALSE)
+  row <- cbind(row, auto_fit_row_details(model_name, params, feature_specs, rounds))
   if (!is.null(run$progress_callback)) run$progress_callback(c(row, list(trial = candidate_index - 1L)))
   list(row = row, recipe = recipe)
 }
@@ -520,10 +527,11 @@ auto_fit_model_rounds <- function(model_df) {
 #' (the training rows only) with each fold's rows held out.
 #' @noRd
 auto_fit_select_features <- function(run, model_name, feature_specs, seed) {
+  auto_fit_announce_phase(run, "feature_selection", model_name)
   importance <- list()
   output_columns <- list() # Spec name -> the columns its fitted state made (one per class for multiclass target encoding).
   for (fold_plan in run$folds) {
-    if (auto_fit_should_stop(run$started, run$time_limit, NULL)) break
+    if (auto_fit_should_stop(run$started, run$time_limit, run$cancel_callback)) break
     fit <- auto_fit_fold_fit(run$data, fold_plan)
     fit_run <- run
     fit_run$data <- fit$data
