@@ -1152,6 +1152,35 @@ drop_split_key <- function(df, key_col) {
   df
 }
 
+#' Check the score_only argument of the model functions.
+#' @param score_only Must be TRUE or FALSE.
+#' @noRd
+validate_score_only <- function(score_only) {
+  if (!is.logical(score_only) || length(score_only) != 1 || is.na(score_only)) {
+    stop("score_only must be TRUE or FALSE.")
+  }
+}
+
+#' The imp_df a model stores when score_only = TRUE skipped variable importance.
+#' The tidiers already turn an error imp_df into an empty importance table.
+#' @noRd
+score_only_skipped_importance <- function() {
+  simpleError("Variable importance is not calculated when score_only = TRUE.")
+}
+
+#' Check the nrounds_fixed argument of the boosting model functions.
+#' @param nrounds_fixed NULL, or one whole number of at least 1.
+#' @noRd
+validate_nrounds_fixed <- function(nrounds_fixed) {
+  if (is.null(nrounds_fixed)) {
+    return(invisible(NULL))
+  }
+  if (!is.numeric(nrounds_fixed) || length(nrounds_fixed) != 1 || !is.finite(nrounds_fixed) ||
+      nrounds_fixed < 1 || nrounds_fixed != base::floor(nrounds_fixed)) {
+    stop("nrounds_fixed must be NULL or one whole number of at least 1.")
+  }
+}
+
 #' slice of 2 dimensional data that can handle empty vector
 #' @export
 safe_slice <- function(data, index, remove = FALSE) {

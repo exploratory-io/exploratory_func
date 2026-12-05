@@ -979,6 +979,10 @@ partial_dependence.catboost <- function(fit, vars = colnames(data),
 #' Build CatBoost model for Analytics View.
 #' @param split Split spec for resolve_test_index() (method, test_rate, seed, group_col, split_col,
 #'   test_row_ids). NULL (default) keeps the test_rate / test_split_type / seed behavior.
+#' @param score_only If TRUE, skip variable importance, partial dependence (for Auto Fit CV folds).
+#'   Predictions and the test score are the same as with FALSE. The model stores the flag as model$score_only.
+#' @param nrounds_fixed NULL, or a whole number of at least 1. When set, train exactly this many iterations with
+#'   early stopping (od_type / od_wait, use_best_model) and the watchlist hold-out turned off.
 #' @export
 exp_catboost <- function(df,
                          target,
@@ -1025,8 +1029,19 @@ exp_catboost <- function(df,
                          test_rate = 0.0,
                          test_split_type = "random",
                          watchlist_rate = 0,
-                         split = NULL) { # Split spec for resolve_test_index(). NULL uses test_rate / test_split_type.
+                         split = NULL, # Split spec for resolve_test_index(). NULL uses test_rate / test_split_type.
+                         score_only = FALSE, # TRUE skips variable importance and partial dependence (Auto Fit CV folds). The test score is unchanged.
+                         nrounds_fixed = NULL # When set, train exactly this many rounds: early stopping and the watchlist are off (Auto Fit retrain).
+                         ) {
   validate_test_split_type(test_split_type)
+  validate_score_only(score_only)
+  validate_nrounds_fixed(nrounds_fixed)
+  if (!is.null(nrounds_fixed)) {
+    # Train exactly nrounds_fixed iterations on every training row: no watchlist hold-out, and the
+    # overfitting detector and use_best_model are turned off below.
+    iterations <- as.integer(nrounds_fixed)
+    watchlist_rate <- 0
+  }
   loadNamespace("catboost")
 
   if (test_rate < 0 | 1 < test_rate) {
@@ -1207,6 +1222,13 @@ exp_catboost <- function(df,
         eval_metric_multiclass = eval_metric_multiclass,
         seed = seed
       )
+      if (!is.null(nrounds_fixed)) {
+        # Without these, a test set passed as valid_data would stop training early (od_type / od_wait)
+        # and shrink the model to its best iteration on that set (use_best_model).
+        params$od_type <- NULL
+        params$od_wait <- NULL
+        params$use_best_model <- FALSE
+      }
 
       if (is_target_logical) {
         model <- catboost_binary(
@@ -1261,81 +1283,90 @@ exp_catboost <- function(df,
         model$df_test <- df_test_clean
       }
 
-      if (is.null(max_pd_vars)) {
-        max_pd_vars <- 20
-      }
-      max_pd_vars <- suppressWarnings(as.integer(max_pd_vars))
-      if (is.na(max_pd_vars) || max_pd_vars < 0) {
-        max_pd_vars <- 0
-      }
-
-      if (length(c_cols) > 1) {
-        if (importance_measure == "permutation") {
-          model$imp_df <- if (is_target_logical) {
-            calc_permutation_importance_catboost_binary(model, clean_target_col, c_cols, df)
-          } else if (is_target_numeric) {
-            calc_permutation_importance_catboost_regression(model, clean_target_col, c_cols, df)
-          } else {
-            calc_permutation_importance_catboost_multiclass(model, clean_target_col, c_cols, df)
-          }
-        } else if (importance_measure == "firm") {
-          model$imp_df <- NULL
-        } else {
-          native_type <- switch(importance_measure,
-            catboost_prediction_values_change = "PredictionValuesChange",
-            catboost_loss_function_change = "LossFunctionChange",
-            "PredictionValuesChange"
-          )
-          model$imp_df <- importance_catboost(model, native_type)
-        }
-
-        if (importance_measure == "firm") {
-          imp_vars <- c_cols
-        } else if ("error" %in% class(model$imp_df)) {
-          imp_vars <- c_cols[seq_len(min(length(c_cols), max_pd_vars))]
-        } else {
-          imp_vars <- model$imp_df$variable
-          imp_vars <- imp_vars[seq_len(min(length(imp_vars), max_pd_vars))]
-        }
-      } else {
-        model$imp_df <- simpleError("Variable importance requires two or more variables.")
-        imp_vars <- c_cols
-      }
-
-      imp_vars <- as.character(imp_vars)
-      model$imp_vars <- imp_vars
-      if (length(imp_vars) > 0) {
-        model$partial_dependence <- partial_dependence.catboost(
-          model, vars = imp_vars, data = df,
-          n = c(pd_grid_resolution, min(nrow(df), pd_sample_size)),
-          classification = !(is_target_numeric || is_target_logical)
-        )
-      } else {
+      if (score_only) {
+        # score_only = TRUE (Auto Fit CV folds): skip variable importance and partial dependence.
+        # The predictions above are already final, so the test score matches a normal run (PRD D19).
+        model$imp_df <- score_only_skipped_importance()
+        model$imp_vars <- character(0)
         model$partial_dependence <- NULL
-      }
+      } else {
+        if (is.null(max_pd_vars)) {
+          max_pd_vars <- 20
+        }
+        max_pd_vars <- suppressWarnings(as.integer(max_pd_vars))
+        if (is.na(max_pd_vars) || max_pd_vars < 0) {
+          max_pd_vars <- 0
+        }
 
-      if (importance_measure == "firm") {
         if (length(c_cols) > 1) {
-          if (is.null(model$partial_dependence)) {
-            model$imp_df <- simpleError("Package 'mmpf' is not available. FIRM importance cannot be calculated.")
+          if (importance_measure == "permutation") {
+            model$imp_df <- if (is_target_logical) {
+              calc_permutation_importance_catboost_binary(model, clean_target_col, c_cols, df)
+            } else if (is_target_numeric) {
+              calc_permutation_importance_catboost_regression(model, clean_target_col, c_cols, df)
+            } else {
+              calc_permutation_importance_catboost_multiclass(model, clean_target_col, c_cols, df)
+            }
+          } else if (importance_measure == "firm") {
+            model$imp_df <- NULL
           } else {
-            pdp_target_col <- attr(model$partial_dependence, "target")
-            model$imp_df <- importance_firm(model$partial_dependence, pdp_target_col, imp_vars)
+            native_type <- switch(importance_measure,
+              catboost_prediction_values_change = "PredictionValuesChange",
+              catboost_loss_function_change = "LossFunctionChange",
+              "PredictionValuesChange"
+            )
+            model$imp_df <- importance_catboost(model, native_type)
+          }
+
+          if (importance_measure == "firm") {
+            imp_vars <- c_cols
+          } else if ("error" %in% class(model$imp_df)) {
+            imp_vars <- c_cols[seq_len(min(length(c_cols), max_pd_vars))]
+          } else {
             imp_vars <- model$imp_df$variable
             imp_vars <- imp_vars[seq_len(min(length(imp_vars), max_pd_vars))]
-            model$imp_vars <- imp_vars
-            model$partial_dependence <- shrink_partial_dependence_data(model$partial_dependence, imp_vars)
           }
         } else {
           model$imp_df <- simpleError("Variable importance requires two or more variables.")
           imp_vars <- c_cols
         }
+
+        imp_vars <- as.character(imp_vars)
+        model$imp_vars <- imp_vars
+        if (length(imp_vars) > 0) {
+          model$partial_dependence <- partial_dependence.catboost(
+            model, vars = imp_vars, data = df,
+            n = c(pd_grid_resolution, min(nrow(df), pd_sample_size)),
+            classification = !(is_target_numeric || is_target_logical)
+          )
+        } else {
+          model$partial_dependence <- NULL
+        }
+
+        if (importance_measure == "firm") {
+          if (length(c_cols) > 1) {
+            if (is.null(model$partial_dependence)) {
+              model$imp_df <- simpleError("Package 'mmpf' is not available. FIRM importance cannot be calculated.")
+            } else {
+              pdp_target_col <- attr(model$partial_dependence, "target")
+              model$imp_df <- importance_firm(model$partial_dependence, pdp_target_col, imp_vars)
+              imp_vars <- model$imp_df$variable
+              imp_vars <- imp_vars[seq_len(min(length(imp_vars), max_pd_vars))]
+              model$imp_vars <- imp_vars
+              model$partial_dependence <- shrink_partial_dependence_data(model$partial_dependence, imp_vars)
+            }
+          } else {
+            model$imp_df <- simpleError("Variable importance requires two or more variables.")
+            imp_vars <- c_cols
+          }
+        }
+
+        if (length(imp_vars) > 0 && pd_with_bin_means && (is_target_logical || is_target_numeric)) {
+          model$partial_binning <- calc_partial_binning_data(df, clean_target_col, imp_vars)
+        }
       }
 
-      if (length(imp_vars) > 0 && pd_with_bin_means && (is_target_logical || is_target_numeric)) {
-        model$partial_binning <- calc_partial_binning_data(df, clean_target_col, imp_vars)
-      }
-
+      model$score_only <- score_only # Tells the tidiers that importance and partial dependence were skipped.
       model$classification_type <- classification_type
       model$orig_levels <- orig_levels
       model$terms_mapping <- names(name_map)
