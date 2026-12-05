@@ -28,6 +28,7 @@ Imports:
     httr,
     quanteda,
     Matrix,
+    matrixStats,
     rvest,
     stats,
     anonymizer,
