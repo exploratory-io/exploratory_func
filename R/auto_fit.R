@@ -8,6 +8,26 @@ AUTO_FIT_MODELS <- c("xgboost", "lightgbm", "catboost", "random_forest")
 AUTO_FIT_DEFAULT_TIME_LIMIT <- 600
 AUTO_FIT_DEFAULT_TRIALS_PER_MODEL <- 30L
 AUTO_FIT_DEFAULT_FOLDS <- 5L
+# Frequency and target encoding are made only for categorical columns with more distinct
+# values than this: the existing predictor_n, which lumps the rest into "Other" (PRD 9.2).
+AUTO_FIT_ENCODING_MIN_DISTINCT <- 12L
+# Patience of early stopping inside each CV fold (PRD 8.3).
+AUTO_FIT_EARLY_STOPPING_ROUNDS <- 20L
+
+# The single source of truth for eval_metric: the rf_evaluation_training_and_test column
+# it reads, the target types it applies to (PRD 7) and which way is better (PRD 8.4).
+AUTO_FIT_METRICS <- list(
+  rmse = list(column = "root_mean_square_error", target_types = "regression", higher_is_better = FALSE),
+  mae = list(column = "mean_absolute_error", target_types = "regression", higher_is_better = FALSE),
+  r2 = list(column = "r_squared", target_types = "regression", higher_is_better = TRUE),
+  auc = list(column = "auc", target_types = "binary", higher_is_better = TRUE),
+  f1 = list(column = "f_score", target_types = "binary", higher_is_better = TRUE),
+  accuracy = list(column = "accuracy_rate", target_types = c("binary", "multiclass"), higher_is_better = TRUE),
+  aucpr = list(column = "pr_auc", target_types = "binary", higher_is_better = TRUE),
+  balanced_accuracy = list(column = "balanced_accuracy", target_types = "binary", higher_is_better = TRUE),
+  macro_auc = list(column = "macro_auc", target_types = "multiclass", higher_is_better = TRUE)
+)
+AUTO_FIT_DEFAULT_METRICS <- c(regression = "rmse", binary = "auc", multiclass = "accuracy")
 
 #' Run a reproducible Auto Fit search over the existing tree models
 #'
@@ -25,14 +45,15 @@ AUTO_FIT_DEFAULT_FOLDS <- 5L
 #' @param time_limit Maximum number of seconds spent on search and selection.
 #' @param trials_per_model Maximum random-search trials per model, excluding the baseline.
 #' @param automatic_features Feature kinds to create from the training rows.
-#' @param feature_selection permutation, none or boruta. Boruta uses the existing
-#'   importance implementation and is intentionally opt-in.
+#' @param feature_selection permutation or none. boruta is not supported yet and is rejected.
 #' @param seed Random seed for sampling, folds and parameter draws.
 #' @param max_nrow Maximum number of rows sampled before the split.
 #' @param progress_callback Optional function receiving a completed-trial list.
 #' @param cancel_callback Optional function returning TRUE to stop before the next trial.
 #' @return An object of class auto_fit_result with leaderboard, winner, recipes,
-#'   feature_description, split and fold metadata.
+#'   metric (name and higher_is_better), feature_description, split and fold metadata.
+#'   Leaderboard status is ok, error or incomplete (cut off by the time limit); only ok
+#'   rows get a rank, and there is no winner when no row is ok.
 #' @export
 exp_auto_fit <- function(df,
                          target,
@@ -57,67 +78,63 @@ exp_auto_fit <- function(df,
   validate_auto_fit_args(df, target_col, predictor_cols, models, eval_metric, test_rate,
                          test_split_type, group_col, split_col, cv_folds, time_limit,
                          trials_per_model, automatic_features, feature_selection)
+  metric <- auto_fit_resolve_metric(df[[target_col]], eval_metric)
 
   prepared <- auto_fit_prepare_data(df, target_col, predictor_cols, max_nrow, seed)
   split <- auto_fit_split_spec(test_split_type, test_rate, group_col, split_col, seed)
   holdout_index <- resolve_test_index(prepared, split = split, target_col = target_col)
   holdout_ids <- if (length(holdout_index) == 0) numeric(0) else prepared$.row_id[holdout_index]
+  # Every fit before the winner's holdout evaluation (CV, feature selection, the target
+  # encoding and early stopping inside them) sees only these rows (AC3).
   train_data <- if (length(holdout_index) == 0) prepared else prepared[-holdout_index, , drop = FALSE]
   folds <- auto_fit_make_folds(train_data, target_col, cv_folds, test_split_type, seed)
   feature_specs <- auto_fit_feature_specs(train_data, target_col, predictor_cols, automatic_features, seed)
   started <- Sys.time()
+  run <- list(data = train_data, target_col = target_col, predictor_cols = predictor_cols,
+              folds = folds, metric = metric, holdout_ids = holdout_ids, started = started,
+              time_limit = time_limit, progress_callback = progress_callback)
   rows <- list()
   recipes <- list()
   trial_number <- 0L
 
   for (model_name in models) {
     if (auto_fit_should_stop(started, time_limit, cancel_callback)) break
-    baseline <- auto_fit_evaluate_candidate(
-      prepared, target_col, predictor_cols, model_name, list(), NULL, folds,
-      eval_metric, seed, holdout_ids, started, time_limit, progress_callback,
-      trial_number, "baseline"
-    )
+    baseline <- auto_fit_evaluate_candidate(run, model_name, list(), NULL, seed,
+                                            trial_number + 1L, "baseline")
     trial_number <- trial_number + 1L
     rows[[length(rows) + 1L]] <- baseline$row
     recipes[[length(recipes) + 1L]] <- baseline$recipe
 
     selected_specs <- auto_fit_model_features(feature_specs, model_name)
-    if (feature_selection != "none" && length(feature_specs) > 0 &&
+    if (feature_selection != "none" && length(selected_specs) > 0 &&
         !auto_fit_should_stop(started, time_limit, cancel_callback)) {
-      selected_specs <- auto_fit_select_features(
-        prepared, target_col, predictor_cols, model_name, feature_specs, folds,
-        eval_metric, seed, started, time_limit, feature_selection
-      )
+      selected_specs <- auto_fit_select_features(run, model_name, selected_specs, seed)
     }
 
     for (trial in seq_len(trials_per_model)) {
       if (auto_fit_should_stop(started, time_limit, cancel_callback)) break
       params <- auto_fit_random_params(model_name, predictor_cols, seed + trial_number)
-      evaluated <- auto_fit_evaluate_candidate(
-        prepared, target_col, predictor_cols, model_name, params, selected_specs, folds,
-        eval_metric, seed + trial_number, holdout_ids, started, time_limit,
-        progress_callback, trial_number, "search"
-      )
+      evaluated <- auto_fit_evaluate_candidate(run, model_name, params, selected_specs,
+                                               seed + trial_number, trial_number + 1L, "search")
       trial_number <- trial_number + 1L
       rows[[length(rows) + 1L]] <- evaluated$row
       recipes[[length(recipes) + 1L]] <- evaluated$recipe
     }
   }
 
-  leaderboard <- if (length(rows) == 0) data.frame() else dplyr::bind_rows(rows)
-  if (nrow(leaderboard) > 0) {
-    leaderboard <- leaderboard %>%
-      dplyr::arrange(.data$cv_score, .data$cv_sd, .data$elapsed_seconds) %>%
-      dplyr::mutate(rank = dplyr::row_number())
-    winner_index <- which.min(leaderboard$rank)
+  leaderboard <- if (length(rows) == 0) data.frame() else auto_fit_rank_leaderboard(dplyr::bind_rows(rows), metric$higher_is_better)
+  winner <- list(score = NA_real_, metrics = data.frame())
+  winner_recipe <- NULL
+  winner_index <- which(leaderboard$rank %in% 1L)
+  if (length(winner_index) == 1) {
     winner_recipe <- recipes[[leaderboard$candidate_index[[winner_index]]]]
+    # Trained on prepared minus the holdout, evaluated once on the holdout (D13).
     winner <- auto_fit_evaluate_holdout(prepared, target_col, predictor_cols, winner_recipe,
-                                        holdout_ids, eval_metric, seed)
+                                        holdout_ids, metric, seed)
+  }
+  if (nrow(leaderboard) > 0) {
     leaderboard$holdout_score <- NA_real_
     leaderboard$holdout_score[winner_index] <- winner$score
-  } else {
-    winner <- list(score = NA_real_, metrics = data.frame())
-    winner_recipe <- NULL
   }
 
   result <- list(
@@ -125,6 +142,7 @@ exp_auto_fit <- function(df,
     winner = winner,
     winner_recipe = winner_recipe,
     recipes = recipes,
+    metric = list(name = metric$name, higher_is_better = metric$higher_is_better),
     feature_description = if (is.null(winner_recipe) || is.null(winner_recipe$feature_state)) {
       data.frame()
     } else describe_feature_spec(winner_recipe$feature_state),
@@ -155,8 +173,7 @@ validate_auto_fit_args <- function(df, target_col, predictor_cols, models, eval_
   if (!is.character(models) || length(models) == 0 || any(!models %in% AUTO_FIT_MODELS)) {
     stop("models must contain at least one supported Auto Fit model.")
   }
-  allowed_metrics <- c("auto", "rmse", "mae", "r2", "auc", "f1", "accuracy", "aucpr", "balanced_accuracy", "macro_auc")
-  if (!is.character(eval_metric) || length(eval_metric) != 1 || !eval_metric %in% allowed_metrics) stop("unsupported eval_metric.")
+  if (!is.character(eval_metric) || length(eval_metric) != 1 || !eval_metric %in% c("auto", names(AUTO_FIT_METRICS))) stop("unsupported eval_metric.")
   if (!is.numeric(test_rate) || length(test_rate) != 1 || test_rate <= 0 || test_rate >= 1) stop("test_rate must be between 0 and 1.")
   if (!test_split_type %in% c("random", "stratified", "ordered", "group", "column")) stop("unsupported test_split_type.")
   if (test_split_type == "group" && (is.null(group_col) || !group_col %in% names(df))) stop("group_col is required for a group split.")
@@ -165,7 +182,47 @@ validate_auto_fit_args <- function(df, target_col, predictor_cols, models, eval_
   if (!is.numeric(time_limit) || length(time_limit) != 1 || time_limit <= 0) stop("time_limit must be positive.")
   if (!is.numeric(trials_per_model) || length(trials_per_model) != 1 || trials_per_model < 0 || trials_per_model != round(trials_per_model)) stop("trials_per_model must be a non-negative integer.")
   if (any(!automatic_features %in% FEATURE_SPEC_KINDS)) stop("automatic_features contains an unsupported feature kind.")
-  if (!feature_selection %in% c("permutation", "none", "boruta")) stop("unsupported feature_selection.")
+  if (identical(feature_selection, "boruta")) {
+    stop("feature_selection = \"boruta\" is not supported by Auto Fit yet. Use \"permutation\" or \"none\".")
+  }
+  if (!feature_selection %in% c("permutation", "none")) stop("unsupported feature_selection.")
+}
+
+#' Regression, binary (logical, as the models treat it) or multiclass.
+#' @noRd
+auto_fit_target_type <- function(target) {
+  if (is.numeric(target)) "regression" else if (is.logical(target)) "binary" else "multiclass"
+}
+
+#' Resolve eval_metric ("auto" included) for the target, failing when it does not apply.
+#' @return list(name, column, higher_is_better).
+#' @noRd
+auto_fit_resolve_metric <- function(target, eval_metric) {
+  type <- auto_fit_target_type(target)
+  name <- if (eval_metric == "auto") AUTO_FIT_DEFAULT_METRICS[[type]] else eval_metric
+  def <- AUTO_FIT_METRICS[[name]]
+  if (!type %in% def$target_types) {
+    allowed <- names(AUTO_FIT_METRICS)[vapply(AUTO_FIT_METRICS, function(m) type %in% m$target_types, logical(1))]
+    stop("eval_metric \"", name, "\" does not apply to a ", type, " target. Use one of: ",
+         paste(allowed, collapse = ", "), ".")
+  }
+  list(name = name, column = def$column, higher_is_better = def$higher_is_better)
+}
+
+#' Sort the leaderboard and number the ok rows (PRD 8.4): the better mean cv_score
+#' first, ties to the smaller cv_sd, then the shorter time, then the earlier candidate.
+#' error and incomplete rows follow in candidate order and get no rank.
+#' @noRd
+auto_fit_rank_leaderboard <- function(leaderboard, higher_is_better) {
+  ok <- leaderboard$status == "ok"
+  ranked_key <- function(x) ifelse(ok, x, 0)
+  direction <- if (higher_is_better) -1 else 1
+  ord <- order(!ok, ranked_key(direction * leaderboard$cv_score), ranked_key(leaderboard$cv_sd),
+               ranked_key(leaderboard$elapsed_seconds), leaderboard$candidate_index)
+  ranked <- leaderboard[ord, , drop = FALSE]
+  rownames(ranked) <- NULL
+  ranked$rank <- ifelse(ranked$status == "ok", cumsum(ranked$status == "ok"), NA_integer_)
+  ranked
 }
 
 auto_fit_prepare_data <- function(df, target_col, predictor_cols, max_nrow, seed) {
@@ -213,8 +270,8 @@ auto_fit_feature_specs <- function(data, target_col, predictor_cols, kinds, seed
     if ("missing_flag" %in% kinds && is.numeric(x) && anyNA(x) && any(!is.na(x))) {
       specs[[length(specs) + 1L]] <- list(name = paste0("auto_", col, "_missing"), kind = "missing_flag", source = col, params = list(impute = "median"))
     }
-    if (is.character(x) || is.factor(x)) {
-      if ("frequency_encoding" %in% kinds && dplyr::n_distinct(x, na.rm = TRUE) > 12) {
+    if ((is.character(x) || is.factor(x)) && dplyr::n_distinct(x, na.rm = TRUE) > AUTO_FIT_ENCODING_MIN_DISTINCT) {
+      if ("frequency_encoding" %in% kinds) {
         specs[[length(specs) + 1L]] <- list(name = paste0("auto_", col, "_frequency"), kind = "frequency_encoding", source = col, params = list())
       }
       if ("target_encoding" %in% kinds) {
@@ -241,10 +298,10 @@ auto_fit_model_args <- function(model_name, params, feature_state, split, seed) 
                          features = feature_state))
   if (model_name %in% c("xgboost", "lightgbm")) {
     args$watchlist_rate <- 0.1
-    args$early_stopping_rounds <- 20
+    args$early_stopping_rounds <- AUTO_FIT_EARLY_STOPPING_ROUNDS
   } else if (model_name == "catboost") {
     args$watchlist_rate <- 0.1
-    args$od_wait <- 20
+    args$od_wait <- AUTO_FIT_EARLY_STOPPING_ROUNDS
   }
   args
 }
@@ -259,54 +316,64 @@ auto_fit_call_model <- function(data, target_col, predictor_cols, model_name, pa
   rlang::exec(fn, !!!call_args)
 }
 
-auto_fit_metric_column <- function(model_df, target, eval_metric) {
-  type <- if (is.numeric(target)) "regression" else if (is.logical(target)) "binary" else "multiclass"
-  if (eval_metric == "auto") eval_metric <- switch(type, regression = "rmse", binary = "auc", multiclass = "accuracy")
-  column <- switch(eval_metric, rmse = "root_mean_square_error", mae = "mean_absolute_error", r2 = "r_squared",
-                   auc = "auc", f1 = "f_score", accuracy = "accuracy_rate", aucpr = "pr_auc",
-                   balanced_accuracy = "balanced_accuracy", macro_auc = "macro_auc")
-  if (!column %in% names(model_df)) stop("The selected metric is not available for this target type: ", eval_metric)
-  list(name = eval_metric, column = column)
+#' The test-row evaluation of a fitted model (one row of rf_evaluation_training_and_test).
+#' @noRd
+auto_fit_test_evaluation <- function(model_df, metric) {
+  evaluation <- suppressWarnings(rf_evaluation_training_and_test(model_df))
+  if (!metric$column %in% names(evaluation)) stop("The selected metric is not available for this target type: ", metric$name)
+  evaluation %>% dplyr::filter(.data$is_test_data %in% TRUE)
 }
 
-auto_fit_evaluate_candidate <- function(data, target_col, predictor_cols, model_name, params, feature_specs,
-                                        folds, eval_metric, seed, holdout_ids, started, time_limit,
-                                        progress_callback, trial_number, kind) {
+#' Cross-validate one candidate on run$data (the training rows only).
+#' status is "error" when a fold fails, "incomplete" when the time limit cut the folds
+#' short, "ok" otherwise; elapsed_seconds is the candidate's own time.
+#' @param run The run context built in exp_auto_fit.
+#' @param candidate_index Position of this candidate in the recipes list.
+#' @return list(row = one leaderboard row, recipe).
+#' @noRd
+auto_fit_evaluate_candidate <- function(run, model_name, params, feature_specs, seed, candidate_index, kind) {
+  candidate_started <- Sys.time()
   scores <- numeric(0)
-  models <- list()
   rounds <- numeric(0)
-  for (fold_ids in folds) {
-    if (auto_fit_should_stop(started, time_limit, NULL)) break
+  feature_state <- NULL
+  error <- NA_character_
+  for (fold_ids in run$folds) {
+    if (auto_fit_should_stop(run$started, run$time_limit, NULL)) break
     split <- list(method = "row_ids", test_row_ids = fold_ids)
-    result <- tryCatch({
-      model_df <- auto_fit_call_model(data, target_col, predictor_cols, model_name, params, feature_specs, split, seed)
-      evaluation <- suppressWarnings(rf_evaluation_training_and_test(model_df))
-      metric <- auto_fit_metric_column(evaluation, data[[target_col]], eval_metric)
-      test_row <- evaluation %>% dplyr::filter(.data$is_test_data %in% TRUE)
-      list(score = test_row[[metric$column]][[1]], model_df = model_df, metric = metric$name)
+    fold <- tryCatch({
+      model_df <- auto_fit_call_model(run$data, run$target_col, run$predictor_cols, model_name, params,
+                                      feature_specs, split, seed)
+      list(score = auto_fit_test_evaluation(model_df, run$metric)[[run$metric$column]][[1]], model_df = model_df)
     }, error = function(e) list(error = conditionMessage(e)))
-    if (!is.null(result$error)) {
-      row <- data.frame(model = model_name, kind = kind, cv_score = NA_real_, cv_sd = NA_real_,
-                        folds = length(scores), elapsed_seconds = NA_real_, status = "error",
-                        error = result$error, stringsAsFactors = FALSE)
-      return(list(row = row, recipe = list(model = model_name, params = params, features = feature_specs)))
+    if (!is.null(fold$error)) {
+      error <- fold$error
+      break
     }
-    scores <- c(scores, result$score)
-    models[[length(models) + 1L]] <- result$model_df
-    rounds <- c(rounds, auto_fit_model_rounds(result$model_df))
+    if (length(scores) == 0) feature_state <- fold$model_df$model[[1]]$feature_spec_state
+    scores <- c(scores, fold$score)
+    rounds <- c(rounds, auto_fit_model_rounds(fold$model_df))
   }
-  score <- mean(scores, na.rm = TRUE)
-  elapsed <- as.numeric(difftime(Sys.time(), started, units = "secs"))
-  recipe <- list(model = model_name, params = params, features = feature_specs,
-                 feature_state = if (length(models) > 0) models[[1]]$model[[1]]$feature_spec_state else NULL,
-                 cv_scores = scores, cv_rounds = rounds, holdout_row_ids = holdout_ids)
-  row <- data.frame(candidate_index = length(get("recipes", envir = parent.frame())) + 1L,
-                    model = model_name, kind = kind, cv_score = score,
-                    cv_sd = stats::sd(scores), folds = length(scores),
-                    elapsed_seconds = elapsed, status = "ok", error = NA_character_,
-                    stringsAsFactors = FALSE)
-  event <- c(row, list(trial = trial_number))
-  if (!is.null(progress_callback)) progress_callback(event)
+  status <- if (!is.na(error)) {
+    "error"
+  } else if (length(scores) < length(run$folds)) {
+    "incomplete"
+  } else if (!any(is.finite(scores))) {
+    error <- paste0("The metric ", run$metric$name, " could not be computed in any fold.")
+    "error"
+  } else {
+    "ok"
+  }
+  recipe <- list(model = model_name, params = params, features = feature_specs, feature_state = feature_state,
+                 cv_scores = scores, cv_rounds = rounds, holdout_row_ids = run$holdout_ids)
+  row <- data.frame(candidate_index = candidate_index, model = model_name, kind = kind,
+                    metric = run$metric$name, higher_is_better = run$metric$higher_is_better,
+                    cv_score = if (status == "error" || length(scores) == 0) NA_real_ else mean(scores, na.rm = TRUE),
+                    cv_sd = if (status == "error") NA_real_ else stats::sd(scores),
+                    folds = length(scores),
+                    elapsed_seconds = as.numeric(difftime(Sys.time(), candidate_started, units = "secs")),
+                    finished_seconds = as.numeric(difftime(Sys.time(), run$started, units = "secs")),
+                    status = status, error = error, stringsAsFactors = FALSE)
+  if (!is.null(run$progress_callback)) run$progress_callback(c(row, list(trial = candidate_index - 1L)))
   list(row = row, recipe = recipe)
 }
 
@@ -318,26 +385,32 @@ auto_fit_model_features <- function(feature_specs, model_name) {
   }
 }
 
+#' The round count early stopping chose in one fold (PRD 8.3): the best iteration. The
+#' evaluation log is no measure of it, since it runs on past the best for the patience rounds.
+#' @noRd
 auto_fit_model_rounds <- function(model_df) {
   model <- model_df$model[[1]]
+  best <- if (inherits(model, "xgb.Booster")) {
+    best_iteration <- xgboost::xgb.attr(model, "best_iteration") # 0-based.
+    if (is.null(best_iteration)) NULL else as.numeric(best_iteration) + 1
+  } else if (inherits(model$booster, "catboost.Model")) {
+    model$booster$tree_count # use_best_model shrinks the model to its best iteration.
+  } else if (!is.null(model$booster$best_iter) && model$booster$best_iter > 0) {
+    model$booster$best_iter # LightGBM, 1-based; -1 without early stopping.
+  }
+  if (!is.null(best)) return(as.numeric(best))
   if (!is.null(model$evaluation_log)) return(nrow(model$evaluation_log))
-  if (!is.null(model$tree_count)) return(as.numeric(model$tree_count))
-  if (!is.null(model$num_trees)) return(as.numeric(model$num_trees))
   NA_real_
 }
 
-auto_fit_select_features <- function(data, target_col, predictor_cols, model_name, feature_specs, folds,
-                                     eval_metric, seed, started, time_limit, selection) {
-  if (selection == "none") return(feature_specs)
-  if (selection == "boruta") {
-    # Boruta is model-specific and expensive; use the same existing importance
-    # path, while keeping the default selection deterministic.
-    selection <- "permutation"
-  }
+#' Keep the automatic features that have positive importance, fitting on run$data
+#' (the training rows only) with each fold's rows held out.
+#' @noRd
+auto_fit_select_features <- function(run, model_name, feature_specs, seed) {
   importance <- list()
-  for (fold_ids in folds) {
-    if (auto_fit_should_stop(started, time_limit, NULL)) break
-    model_df <- tryCatch(auto_fit_call_model(data, target_col, predictor_cols, model_name, list(), feature_specs,
+  for (fold_ids in run$folds) {
+    if (auto_fit_should_stop(run$started, run$time_limit, NULL)) break
+    model_df <- tryCatch(auto_fit_call_model(run$data, run$target_col, run$predictor_cols, model_name, list(), feature_specs,
                                               list(method = "row_ids", test_row_ids = fold_ids), seed, score_only = FALSE),
                          error = function(e) NULL)
     if (!is.null(model_df)) importance[[length(importance) + 1L]] <- tryCatch(rf_importance(model_df), error = function(e) NULL)
@@ -366,7 +439,7 @@ auto_fit_random_params <- function(model_name, predictor_cols, seed) {
   ))
 }
 
-auto_fit_evaluate_holdout <- function(data, target_col, predictor_cols, recipe, holdout_ids, eval_metric, seed) {
+auto_fit_evaluate_holdout <- function(data, target_col, predictor_cols, recipe, holdout_ids, metric, seed) {
   if (length(holdout_ids) == 0) return(list(score = NA_real_, metrics = data.frame()))
   split <- list(method = "row_ids", test_row_ids = holdout_ids)
   params <- recipe$params
@@ -376,8 +449,6 @@ auto_fit_evaluate_holdout <- function(data, target_col, predictor_cols, recipe, 
   }
   model_df <- auto_fit_call_model(data, target_col, predictor_cols, recipe$model, params,
                                   recipe$features, split, seed)
-  evaluation <- suppressWarnings(rf_evaluation_training_and_test(model_df))
-  metric <- auto_fit_metric_column(evaluation, data[[target_col]], eval_metric)
-  test_row <- evaluation %>% dplyr::filter(.data$is_test_data %in% TRUE)
+  test_row <- auto_fit_test_evaluation(model_df, metric)
   list(score = test_row[[metric$column]][[1]], metrics = test_row)
 }
