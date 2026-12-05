@@ -350,3 +350,21 @@ test_that("selection matches a spec by the columns it made, as multiclass target
   search <- result$recipes[[2]]
   expect_equal(vapply(search$features, function(spec) spec$kind, character(1)), "target_encoding")
 })
+
+test_that("a predictor column named like a model argument stays a predictor (hpc_data 'iterations')", {
+  set.seed(1)
+  n <- 120
+  dat <- data.frame(x = rnorm(n), iterations = rnorm(n), nrounds = rnorm(n),
+                    cls = rep(c("a", "b", "c"), length.out = n))
+  dat$.row_id <- seq_len(n)
+  split <- list(method = "row_ids", test_row_ids = 1:24)
+  predictors <- c("x", "iterations", "nrounds")
+  cases <- list(list(model = "catboost", params = list()), # The baseline: the column reached the iterations formal.
+                list(model = "catboost", params = list(iterations = 50)), # A trial: iterations matched twice.
+                list(model = "xgboost", params = list(nrounds = 50)))
+  for (case in cases) {
+    model_df <- suppressWarnings(auto_fit_call_model(dat, "cls", predictors, case$model, case$params, NULL, split, 1))
+    model <- model_df$model[[1]]
+    expect_setequal(unname(model$terms_mapping[intersect(model$x_names, names(model$terms_mapping))]), predictors)
+  }
+})
