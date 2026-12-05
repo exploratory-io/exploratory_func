@@ -1501,7 +1501,7 @@ calc_permutation_importance_lightgbm_binary <- function(fit, target, vars, data)
       mmpf::permutationImportance(
         data, var, target, fit, nperm = 1,
         predict.fun = function(object, newdata) { predict_lightgbm(object, newdata) },
-        loss.fun = function(x, y) { -sum(log(1 - abs(x - y[[1]])), na.rm = TRUE) }
+        loss.fun = function(x, y) { -sum(log(1 - abs(x - permutation_importance_target(y))), na.rm = TRUE) }
       )
     }, error = function(e) {
       stop(paste0(e$message, " (while calculating permutation importance for variable '", var, "')"),
@@ -1525,7 +1525,7 @@ calc_permutation_importance_lightgbm_multiclass <- function(fit, target, vars, d
         data, var, target, fit, nperm = 1,
         predict.fun = function(object, newdata) { predict_lightgbm(object, newdata) },
         loss.fun = function(x, y) {
-          sum(-log(x[match(y[[1]][row(x)], colnames(x)) == col(x)]), na.rm = TRUE)
+          sum(-log(x[match(permutation_importance_target(y)[row(x)], colnames(x)) == col(x)]), na.rm = TRUE)
         }
       )
     }, error = function(e) {

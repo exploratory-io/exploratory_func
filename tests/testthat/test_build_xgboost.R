@@ -804,3 +804,34 @@ test_that("exp_xgboost works with grouped data (repeat-by)", {
   expect_equal(nrow(model_df), 2)
   expect_true(all(sapply(model_df$model, function(m) !("error" %in% class(m)))))
 })
+
+# #41427 RG6: mmpf::permutationImportance passes data[, target] to loss.fun. On a plain
+# data.frame that is the bare column, not a one-column tibble, and the losses read only
+# its first value. Importance must not depend on whether the input is a tibble.
+permutation_importance_by_input_class <- function(df, target, ...) {
+  fit <- function(d) {
+    exp_xgboost(d, !!rlang::sym(target), ..., seed = 1, test_rate = 0.3)$model[[1]]$imp_df %>%
+      dplyr::arrange(variable)
+  }
+  list(tibble = fit(tibble::as_tibble(df)), data_frame = fit(as.data.frame(df)))
+}
+
+test_that("multiclass xgboost permutation importance is the same for a data.frame and a tibble (#41427)", {
+  set.seed(1)
+  n <- 300
+  df <- data.frame(x1 = rnorm(n), x2 = rnorm(n), noise = rnorm(n))
+  df$y <- factor(ifelse(df$x1 > 0.5, "hi", ifelse(df$x2 > 0, "mid", "lo")))
+  imp <- permutation_importance_by_input_class(df, "y", x1, x2, noise)
+  expect_true(all(imp$tibble$importance[imp$tibble$variable %in% c("x1", "x2")] > 0))
+  expect_equal(imp$data_frame, imp$tibble)
+})
+
+test_that("binary xgboost permutation importance is the same for a data.frame and a tibble (#41427)", {
+  set.seed(1)
+  n <- 300
+  df <- data.frame(x1 = rnorm(n), x2 = rnorm(n), noise = rnorm(n))
+  df$y <- df$x1 + df$x2 > 0
+  imp <- permutation_importance_by_input_class(df, "y", x1, x2, noise)
+  expect_true(all(imp$tibble$importance[imp$tibble$variable %in% c("x1", "x2")] > 0))
+  expect_equal(imp$data_frame, imp$tibble)
+})

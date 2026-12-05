@@ -889,7 +889,7 @@ calc_permutation_importance_catboost_binary <- function(fit, target, vars, data)
     mmpf::permutationImportance(
       data, var, target, fit, nperm = 1,
       predict.fun = function(object, newdata) { predict_catboost(object, newdata) },
-      loss.fun = function(x, y) { -sum(log(1 - abs(x - y[[1]])), na.rm = TRUE) }
+      loss.fun = function(x, y) { -sum(log(1 - abs(x - permutation_importance_target(y))), na.rm = TRUE) }
     )
   })
   importances <- purrr::flatten_dbl(importances)
@@ -906,7 +906,7 @@ calc_permutation_importance_catboost_multiclass <- function(fit, target, vars, d
       data, var, target, fit, nperm = 1,
       predict.fun = function(object, newdata) { predict_catboost(object, newdata) },
       loss.fun = function(x, y) {
-        sum(-log(x[match(y[[1]][row(x)], colnames(x)) == col(x)]), na.rm = TRUE)
+        sum(-log(x[match(permutation_importance_target(y)[row(x)], colnames(x)) == col(x)]), na.rm = TRUE)
       }
     )
   })
