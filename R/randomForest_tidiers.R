@@ -1726,6 +1726,10 @@ ubSMOTE2 <- function(X,Y, max_synth_perc=200, target_minority_perc=40, target_si
     stop("X cannot be a vector")
 
   data<-cbind(X,Y)
+  if (!requireNamespace("unbalanced", quietly = TRUE)) {
+    warning("Package 'unbalanced' is not installed; skipping SMOTE")
+    return(data %>% dplyr::mutate(synthesized = FALSE))
+  }
   id.1 <- which(Y == 1)
 
   # Get minority size
