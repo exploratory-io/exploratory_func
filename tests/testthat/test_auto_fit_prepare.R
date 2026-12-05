@@ -7,9 +7,10 @@ auto_fit_replay_data <- function(n = 240) {
   stress <- "航空 会社 !\"#$%&'()*+, -./:;<=>?@[]^_'{|}~ 表"
   dat <- data.frame(y = rnorm(n), x = rnorm(n), z = runif(n), check.names = FALSE)
   dat[[stress]] <- rep(c("東京", "大阪", "名古屋"), length.out = n)
+  dat$shop <- paste0("shop_", sample(1:20, n, replace = TRUE)) # Over 12 values, so it gets an encoding.
   dat$y <- dat$y + 2 * dat$x + ifelse(dat[[stress]] == "東京", 1, 0)
   dat$y[c(3, 50, 51, 199)] <- NA # NA targets are dropped before the split.
-  list(data = dat, predictors = c("x", "z", stress))
+  list(data = dat, predictors = c("x", "z", stress, "shop"))
 }
 
 test_that("auto_fit_prepare_data samples with the seed, drops NA targets and numbers the rows", {
@@ -46,6 +47,7 @@ test_that("a model built from the winner recipe on the replayed data reproduces 
   expect_true(result$sampled)
   expect_true(is.finite(result$winner$score))
   recipe <- result$winner_recipe
+  expect_gt(length(recipe$features), 0)
 
   prepared <- auto_fit_prepare_data(dat, y, max_nrow = max_nrow, seed = seed)
   replay <- function(split) {
