@@ -527,6 +527,13 @@ fml_lightgbm <- function(data, formula, nrounds = 10, weights = NULL, watchlist_
     if (inherits(booster, "lgb.Booster") && isTRUE(valid_data_for_log_only) && length(valids_list) > 1) {
       booster$best_iter <- -1L
       booster$best_score <- NA_real_
+      # lgb.train already serialized the booster into $raw with num_iteration = best_iter, and
+      # save_raw() is a no-op once $raw is set. saveRDS keeps only $raw, so re-serialize it with
+      # all rounds or a reloaded model predicts with the test-set best iteration again.
+      if (!is.null(booster$raw)) {
+        booster$raw <- NULL
+        booster$save_raw()
+      }
     }
     booster
   }

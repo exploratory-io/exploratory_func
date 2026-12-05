@@ -474,6 +474,25 @@ test_that("lightgbm does not pick the best iteration on the test set when valida
   expect_true(is.na(m$booster$best_score))
 })
 
+# lgb.train serializes the booster (save_raw) before exp_lightgbm resets best_iter, so the raw copy
+# that saveRDS keeps held only the trees up to the test-set best iteration. A reloaded model then
+# predicted with that iteration instead of all rounds.
+test_that("lightgbm model reloaded with saveRDS predicts with all rounds when validation data is off (#41425)", {
+  testthat::skip_if_not_installed("lightgbm")
+  df <- lightgbm_41425_data()
+  m <- suppressWarnings(df %>% exp_lightgbm(y, x1, x2, nrounds = 50, learning_rate = 0.3,
+                                            test_rate = 0.3, test_split_type = "ordered", seed = 1, max_pd_vars = 1))
+  # Precondition: the test set's best iteration is not the last one, so a truncated copy would differ.
+  test_curve <- unlist(m$model[[1]]$booster$record_evals$test[[1]]$eval)
+  expect_lt(which.min(test_curve), 50)
+
+  path <- tempfile(fileext = ".rds")
+  on.exit(unlink(path))
+  saveRDS(m, path)
+  reloaded <- readRDS(path)
+  expect_equal(add_prediction(df, reloaded)$predicted_value, add_prediction(df, m)$predicted_value)
+})
+
 test_that("lightgbm preserves the selected iteration for explicit validation data", {
   testthat::skip_if_not_installed("lightgbm")
   train_df <- data.frame(x = seq(0, 1, length.out = 100))
