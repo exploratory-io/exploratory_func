@@ -1822,7 +1822,9 @@ exp_lightgbm <- function(df,
 
       # Early stopping needs validation data. The test set is used only for reporting,
       # so without validation data early stopping is not applied (#41425).
+      early_stopping_not_applied <- FALSE
       if (watchlist_rate == 0 && !is.null(early_stopping_rounds) && !identical(early_stopping_rounds, 0)) {
+        early_stopping_not_applied <- TRUE
         warning("Early stopping is not applied because validation data is not used. Turn on 'Use Validation Data' to use early stopping.", call. = FALSE)
       }
       if (watchlist_rate == 0) {
@@ -1888,6 +1890,9 @@ exp_lightgbm <- function(df,
       }
 
       class(model) <- c("lightgbm_exp", class(model))
+      # Lets the analytics report tell the user that early stopping was ignored (#41425).
+      # A plain warning() is not shown in the app when the run succeeds.
+      model$early_stopping_not_applied <- early_stopping_not_applied
 
       # Store evaluation log in XGBoost-compatible shape (wide, with iter).
       model$evaluation_log <- lightgbm_build_evaluation_log(model)
