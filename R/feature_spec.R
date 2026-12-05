@@ -368,10 +368,12 @@ with_feature_spec_seed <- function(seed, expr) {
 #   1. target_fun / predictor_funs. capture_feature_sources() then keeps the raw
 #      source columns and target, under their own names and before any cleanup
 #      lumps or renames them.
-#   2. cleanup_df / cleanup_df_per_group (NA target rows, numeric NA rows,
-#      sampling, Other-lumping). attach_feature_rows() carries each row's position
-#      through it, and the missing_flag sources are exempt from the NA-row drop.
-#   3. The split (resolve_test_index).
+#   2. A given split marks its test rows (mark_split_test_rows), before the cleanup.
+#   3. cleanup_df_per_group (NA target rows, numeric NA rows, sampling,
+#      Other-lumping). attach_feature_rows() carries each row's position through
+#      it, and the missing_flag sources are exempt from the NA-row drop. The test
+#      rows are the marked rows that are left (marked_test_index), or, with no
+#      split, the test_rate draw on the rows that are left.
 #   4. add_feature_columns() fits the spec on the training rows only, applies it to
 #      the training rows (out-of-fold) and the test rows, and adds the outputs as
 #      extra predictors. Then SMOTE and training run as before.

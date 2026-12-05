@@ -67,3 +67,58 @@ test_that("a model built from the winner recipe on the replayed data reproduces 
   # The split the run reports (method, rate, seed), resolved again on the replayed data.
   expect_equal(replay(result$split), result$winner$score, tolerance = 1e-6)
 })
+
+# Rows whose numeric predictor is NA are dropped by the model's cleanup (unless a missing_flag
+# feature keeps them). The split must still pick the same rows as the engine, which resolves it
+# before that cleanup (tam#41427 AC4; biopsy V6, wa_churn total_charges).
+auto_fit_na_replay <- function(model, target, metric_col, ...) {
+  fixture <- auto_fit_replay_data()
+  dat <- fixture$data
+  dat$x[c(5, 17, 18, 60, 61, 62, 120, 180, 230)] <- NA
+  dat$won <- dat$y > 0 # Binary target with an NA wherever y is NA.
+  predictors <- fixture$predictors
+  pred_syms <- setNames(lapply(predictors, rlang::sym), predictors)
+  seed <- 7
+  result <- rlang::exec(
+    exp_auto_fit, df = dat, target = rlang::sym(target), !!!pred_syms,
+    models = model, test_rate = 0.25, cv_folds = 3, trials_per_model = 1,
+    automatic_features = "frequency_encoding", feature_selection = "none",
+    time_limit = 120, seed = seed, ...
+  )
+  expect_true(is.finite(result$winner$score))
+  recipe <- result$winner_recipe
+  prepared <- auto_fit_prepare_data(dat, !!rlang::sym(target), seed = seed)
+  expect_true(anyNA(prepared$x))
+  params <- recipe$params
+  if (model == "xgboost") params$nrounds_fixed <- max(1L, as.integer(stats::median(recipe$cv_rounds)))
+  replay <- function(split) {
+    args <- c(params, list(seed = seed, features = recipe$features, split = split))
+    if (model == "xgboost") args <- c(args, list(watchlist_rate = 0.1, early_stopping_rounds = 20))
+    fn <- if (model == "xgboost") exp_xgboost else calc_feature_imp
+    model_df <- rlang::exec(fn, df = prepared, target = rlang::sym(target), !!!pred_syms, !!!args)
+    evaluation <- suppressWarnings(rf_evaluation_training_and_test(model_df))
+    evaluation[[metric_col]][evaluation$is_test_data %in% TRUE][[1]]
+  }
+  expect_equal(replay(list(method = "row_ids", test_row_ids = result$holdout_row_ids)),
+               result$winner$score, tolerance = 1e-6)
+  expect_equal(replay(result$split), result$winner$score, tolerance = 1e-6)
+}
+
+test_that("the replayed split matches the engine when a numeric predictor has NA (xgboost, binary)", {
+  auto_fit_na_replay("xgboost", "won", "auc")
+})
+
+test_that("the replayed split matches the engine when a numeric predictor has NA (xgboost, regression)", {
+  auto_fit_na_replay("xgboost", "y", "root_mean_square_error")
+})
+
+test_that("the replayed split matches the engine when a numeric predictor has NA (random forest)", {
+  auto_fit_na_replay("random_forest", "y", "root_mean_square_error")
+})
+
+test_that("a split whose training rows all have NA predictors errors instead of training on nothing", {
+  dat <- data.frame(y = rnorm(40), x = rnorm(40), is_test = rep(c(TRUE, FALSE), 20))
+  dat$x[!dat$is_test] <- NA
+  expect_error(exp_xgboost(dat, y, x, split = list(method = "column", split_col = "is_test")),
+               "no training rows")
+})

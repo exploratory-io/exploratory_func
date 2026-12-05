@@ -1764,6 +1764,10 @@ exp_lightgbm <- function(df,
       }
 
       # LightGBM can handle NAs in numeric predictors; keep NA filtering off (match xgboost).
+      # Mark a given split's test rows before the cleanup drops rows (NA / Inf predictors, sampling),
+      # so the split picks the rows it picks on the data this function received.
+      marked <- mark_split_test_rows(df, split, test_rate, seed, clean_target_col, split_key$key_col)
+      df <- marked$df
       clean_df_ret <- cleanup_df_per_group(
         df, clean_target_col, sample_size, clean_cols, name_map, predictor_n,
         filter_numeric_na = FALSE, convert_logical = FALSE, keep_na_cols = feature_na_cols
@@ -1791,10 +1795,8 @@ exp_lightgbm <- function(df,
       # Split data into train/test BEFORE applying SMOTE
       # This ensures test data remains pure and doesn't contain synthetic samples
       source_data <- df
-      test_index <- resolve_test_index(source_data, split, test_rate = test_rate, test_split_type = test_split_type,
-                                       seed = seed, target_col = clean_target_col,
-                                       key_col = split_key$key_col, require_all_row_ids = FALSE)
-      source_data <- drop_split_key(source_data, split_key$key_col)
+      test_index <- marked_test_index(source_data, marked$flag_col, test_rate, test_split_type, clean_target_col)
+      source_data <- drop_split_key(source_data, marked$flag_col)
       # Fit the feature spec on the training rows only, before SMOTE and training.
       feature_ret <- add_feature_columns(feature_sources, source_data, test_index, feature_rows$row_col, c_cols, name_map, seed)
       source_data <- feature_ret$source_data
