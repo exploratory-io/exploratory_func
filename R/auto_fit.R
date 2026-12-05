@@ -198,9 +198,9 @@ validate_auto_fit_args <- function(df, target_col, predictor_cols, models, eval_
   if (!test_split_type %in% c("random", "stratified", "ordered", "group", "column")) stop("unsupported test_split_type.")
   if (test_split_type == "group" && (is.null(group_col) || !group_col %in% names(df))) stop("group_col is required for a group split.")
   if (test_split_type == "column" && (is.null(split_col) || !split_col %in% names(df))) stop("split_col is required for a column split.")
-  if (!is.numeric(cv_folds) || length(cv_folds) != 1 || cv_folds < 2 || cv_folds != round(cv_folds)) stop("cv_folds must be a whole number >= 2.")
+  if (!is.numeric(cv_folds) || length(cv_folds) != 1 || cv_folds < 2 || cv_folds != base::round(cv_folds)) stop("cv_folds must be a whole number >= 2.")
   if (!is.numeric(time_limit) || length(time_limit) != 1 || time_limit <= 0) stop("time_limit must be positive.")
-  if (!is.numeric(trials_per_model) || length(trials_per_model) != 1 || trials_per_model < 0 || trials_per_model != round(trials_per_model)) stop("trials_per_model must be a non-negative integer.")
+  if (!is.numeric(trials_per_model) || length(trials_per_model) != 1 || trials_per_model < 0 || trials_per_model != base::round(trials_per_model)) stop("trials_per_model must be a non-negative integer.")
   if (any(!automatic_features %in% FEATURE_SPEC_KINDS)) stop("automatic_features contains an unsupported feature kind.")
   if (identical(feature_selection, "boruta")) {
     stop("feature_selection = \"boruta\" is not supported by Auto Fit yet. Use \"permutation\" or \"none\".")
@@ -549,12 +549,12 @@ auto_fit_random_params <- function(model_name, predictor_cols, seed) {
     xgboost = list(nrounds = 1000, max_depth = sample(3:10, 1), eta = exp(runif(1, log(.01), log(.3))),
                    subsample = runif(1, .5, 1), colsample_bytree = runif(1, .5, 1), min_child_weight = exp(runif(1, log(1), log(10))),
                    gamma = runif(1, 0, 5), lambda = exp(runif(1, log(.1), log(10))), alpha = runif(1, 0, 1)),
-    lightgbm = list(nrounds = 1000, num_leaves = round(exp(runif(1, log(15), log(255)))), max_depth = sample(c(-1, 4:12), 1),
+    lightgbm = list(nrounds = 1000, num_leaves = base::round(exp(runif(1, log(15), log(255)))), max_depth = sample(c(-1, 4:12), 1),
                    learning_rate = exp(runif(1, log(.01), log(.3))), min_data_in_leaf = sample(5:100, 1),
                    feature_fraction = runif(1, .5, 1), bagging_fraction = runif(1, .5, 1), bagging_freq = 1),
     catboost = list(iterations = 1000, depth = sample(4:10, 1), learning_rate = exp(runif(1, log(.01), log(.3))),
                     l2_leaf_reg = exp(runif(1, log(1), log(10))), random_strength = runif(1, 0, 5), bagging_temperature = runif(1, 0, 1)),
-    random_forest = list(ntree = sample(200:500, 1), mtry = max(1, round(runif(1, .1, .7) * length(predictor_cols))),
+    random_forest = list(ntree = sample(200:500, 1), mtry = max(1, base::round(runif(1, .1, .7) * length(predictor_cols))),
                          nodesize = sample(1:20, 1), max.depth = if (runif(1) < .2) NULL else sample(8:30, 1))
   ))
 }
