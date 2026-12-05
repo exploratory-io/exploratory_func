@@ -539,6 +539,6 @@ get_feature_spec_description <- function(model) {
   }
   state <- if (inherits(model, "error")) NULL else model$feature_spec_state
   d <- tibble::as_tibble(describe_feature_spec(if (is.null(state)) list(train_rows = 0L, features = list()) else state))
-  d$output_columns <- if (is.null(state)) list() else lapply(state$features, function(f) f$output_columns)
+  d$output_columns <- if (is.null(state)) list() else lapply(state$features, feature_importance_columns)
   d
 }

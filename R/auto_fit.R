@@ -545,12 +545,27 @@ auto_fit_select_features <- function(run, model_name, feature_specs, seed) {
     importance[[length(importance) + 1L]] <- tryCatch(rf_importance(model_df), error = function(e) NULL)
   }
   if (length(importance) == 0) return(feature_specs)
-  imp <- dplyr::bind_rows(importance)
-  selected <- vapply(feature_specs, function(spec) {
-    cols <- if (is.null(output_columns[[spec$name]])) spec$name else output_columns[[spec$name]]
-    any(imp$variable %in% cols & imp$importance > 0, na.rm = TRUE)
-  }, logical(1))
+  selected <- auto_fit_select_positive_mean_features(importance, feature_specs, output_columns)
   feature_specs[selected]
+}
+
+#' Select automatic features whose mean permutation importance across folds is positive.
+#'
+#' Importance may be represented by more than one output column (multiclass target
+#' encoding), so first average those columns within each fold, then average the fold
+#' values. A missing output in a fold contributes zero: it was not shown to improve
+#' that fold and must not be rescued by a positive value from another fold.
+#' @noRd
+auto_fit_select_positive_mean_features <- function(importance, feature_specs, output_columns) {
+  means <- vapply(feature_specs, function(spec) {
+    cols <- if (is.null(output_columns[[spec$name]])) spec$name else output_columns[[spec$name]]
+    fold_means <- vapply(importance, function(imp) {
+      values <- imp$importance[imp$variable %in% cols]
+      if (length(values) == 0 || all(is.na(values))) 0 else mean(values, na.rm = TRUE)
+    }, numeric(1))
+    mean(fold_means)
+  }, numeric(1))
+  means > 0
 }
 
 auto_fit_random_params <- function(model_name, predictor_cols, seed) {

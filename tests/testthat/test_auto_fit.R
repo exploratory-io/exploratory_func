@@ -351,6 +351,21 @@ test_that("selection matches a spec by the columns it made, as multiclass target
   expect_equal(vapply(search$features, function(spec) spec$kind, character(1)), "target_encoding")
 })
 
+test_that("feature selection uses the mean importance across folds", {
+  specs <- list(
+    list(name = "first", kind = "missing_flag", source = "x", params = list()),
+    list(name = "second", kind = "missing_flag", source = "z", params = list())
+  )
+  importance <- list(
+    data.frame(variable = c("first", "second"), importance = c(1, 1)),
+    data.frame(variable = c("first", "second"), importance = c(-2, 1))
+  )
+  expect_identical(
+    auto_fit_select_positive_mean_features(importance, specs, list()),
+    c(FALSE, TRUE)
+  )
+})
+
 # The training rows of one recorded fit: the rows it got minus its test rows.
 fit_training_ids <- function(cl) setdiff(cl$row_ids, cl$test_row_ids)
 
