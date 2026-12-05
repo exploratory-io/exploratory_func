@@ -22,7 +22,7 @@ nrounds_fixed_models <- list(
     fit = function(df, ..., watchlist_rate = 0.2) {
       exp_xgboost(df, ..., nrounds = 200, watchlist_rate = watchlist_rate, early_stopping_rounds = 2)
     },
-    rounds = function(model) xgboost::xgb.get.num.boosted.rounds(.restore_xgb_handle(model))
+    rounds = function(model) xgboost::xgb.get.num.boosted.rounds(exploratory:::.restore_xgb_handle(model))
   ),
   exp_lightgbm = list(
     fit = function(df, ..., watchlist_rate = 0.2) {
