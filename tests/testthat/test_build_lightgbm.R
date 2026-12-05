@@ -493,3 +493,17 @@ test_that("lightgbm preserves the selected iteration for explicit validation dat
   expect_false(is.na(model$booster$best_score))
 })
 
+test_that("lightgbm model records that early stopping was not applied so the report can show it (#41425)", {
+  testthat::skip_if_not_installed("lightgbm")
+  df <- lightgbm_41425_data()
+  fit <- function(...) suppressWarnings(df %>% exp_lightgbm(y, x1, x2, nrounds = 10, max_pd_vars = 1, ...))$model[[1]]
+  # Early stopping set, validation data off: ignored, and the model says so.
+  expect_true(isTRUE(fit(early_stopping_rounds = 3)$early_stopping_not_applied))
+  # Validation data on: early stopping is applied.
+  expect_false(isTRUE(fit(early_stopping_rounds = 3, watchlist_rate = 0.2)$early_stopping_not_applied))
+  # Early stopping not set: nothing to report.
+  expect_false(isTRUE(fit()$early_stopping_not_applied))
+  # Integer zero is also the disabled value (and is common from UI inputs).
+  expect_false(isTRUE(fit(early_stopping_rounds = 0L)$early_stopping_not_applied))
+})
+
