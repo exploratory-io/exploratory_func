@@ -1823,7 +1823,7 @@ exp_lightgbm <- function(df,
       # Early stopping needs validation data. The test set is used only for reporting,
       # so without validation data early stopping is not applied (#41425).
       early_stopping_not_applied <- FALSE
-      if (watchlist_rate == 0 && !is.null(early_stopping_rounds) && !identical(early_stopping_rounds, 0)) {
+      if (watchlist_rate == 0 && !is.null(early_stopping_rounds) && !isTRUE(early_stopping_rounds == 0)) {
         early_stopping_not_applied <- TRUE
         warning("Early stopping is not applied because validation data is not used. Turn on 'Use Validation Data' to use early stopping.", call. = FALSE)
       }

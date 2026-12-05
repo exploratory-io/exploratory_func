@@ -503,5 +503,7 @@ test_that("lightgbm model records that early stopping was not applied so the rep
   expect_false(isTRUE(fit(early_stopping_rounds = 3, watchlist_rate = 0.2)$early_stopping_not_applied))
   # Early stopping not set: nothing to report.
   expect_false(isTRUE(fit()$early_stopping_not_applied))
+  # Integer zero is also the disabled value (and is common from UI inputs).
+  expect_false(isTRUE(fit(early_stopping_rounds = 0L)$early_stopping_not_applied))
 })
 
