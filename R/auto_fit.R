@@ -80,7 +80,7 @@ exp_auto_fit <- function(df,
                          trials_per_model, automatic_features, feature_selection)
   metric <- auto_fit_resolve_metric(df[[target_col]], eval_metric)
 
-  prepared <- auto_fit_prepare_data(df, target_col, predictor_cols, max_nrow, seed)
+  prepared <- auto_fit_prepare_data(df, !!rlang::sym(target_col), max_nrow = max_nrow, seed = seed)
   split <- auto_fit_split_spec(test_split_type, test_rate, group_col, split_col, seed)
   holdout_index <- resolve_test_index(prepared, split = split, target_col = target_col)
   holdout_ids <- if (length(holdout_index) == 0) numeric(0) else prepared$.row_id[holdout_index]
@@ -223,17 +223,6 @@ auto_fit_rank_leaderboard <- function(leaderboard, higher_is_better) {
   rownames(ranked) <- NULL
   ranked$rank <- ifelse(ranked$status == "ok", cumsum(ranked$status == "ok"), NA_integer_)
   ranked
-}
-
-auto_fit_prepare_data <- function(df, target_col, predictor_cols, max_nrow, seed) {
-  data <- df
-  if (nrow(data) > max_nrow) {
-    keep <- with_split_seed(seed, sample.int(nrow(data), max_nrow))
-    data <- data[sort(keep), , drop = FALSE]
-  }
-  data <- data[!is.na(data[[target_col]]), , drop = FALSE]
-  data$.row_id <- seq_len(nrow(data))
-  data
 }
 
 auto_fit_split_spec <- function(method, test_rate, group_col, split_col, seed) {
