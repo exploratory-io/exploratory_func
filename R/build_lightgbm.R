@@ -518,7 +518,16 @@ fml_lightgbm <- function(data, formula, nrounds = 10, weights = NULL, watchlist_
       dots
     )
 
-    lgb_train_compat(train_args)
+    booster <- lgb_train_compat(train_args)
+    # Without validation data, the valids hold only the train set and, in reporting-only
+    # mode, the test set. lgb.train (4.x) still records the best iteration on the first
+    # non-train valid set when early stopping is off, and predict() defaults to it. That
+    # would pick the iteration with the test set (#41425). Reset it so predict() uses all rounds.
+    if (inherits(booster, "lgb.Booster") && length(valids_list) > 1) {
+      booster$best_iter <- -1L
+      booster$best_score <- NA_real_
+    }
+    booster
   }
 
   # Wrap booster because lgb.Booster can be a locked environment (cannot add new bindings).
