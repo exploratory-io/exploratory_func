@@ -507,3 +507,17 @@ test_that("lightgbm model records that early stopping was not applied so the rep
   expect_false(isTRUE(fit(early_stopping_rounds = 0L)$early_stopping_not_applied))
 })
 
+
+test_that("lightgbm test-set learning curve varies per iteration when validation data is off (#41425)", {
+  testthat::skip_if_not_installed("lightgbm")
+  df <- lightgbm_41425_data()
+  model <- suppressWarnings(df %>% exp_lightgbm(y, x1, x2, nrounds = 15, max_pd_vars = 1, test_rate = 0.3))$model[[1]]
+  elog <- model$evaluation_log
+  test_col <- grep("^test_", colnames(elog), value = TRUE)
+  expect_length(test_col, 1)
+  expect_equal(nrow(elog), 15)
+  # A flat line (the first iteration repeated) was the bug.
+  expect_gt(length(unique(elog[[test_col]])), 1)
+  train_col <- grep("^train_", colnames(elog), value = TRUE)
+  expect_gt(length(unique(elog[[train_col]])), 1)
+})

@@ -639,6 +639,13 @@ lightgbm_build_evaluation_log <- function(model) {
         if (!is.null(x[[k]]) && is.numeric(x[[k]])) {
           return(x[[k]])
         }
+        # booster$record_evals stores the per-iteration values as a list of length-1 numerics
+        # (one element per iteration). Without unlisting it, the nested fallback below returns
+        # only the first iteration and the curve becomes a flat line (#41425).
+        if (is.list(x[[k]]) && length(x[[k]]) > 0 &&
+            all(vapply(x[[k]], function(e) is.numeric(e) && length(e) == 1, logical(1)))) {
+          return(unlist(x[[k]], use.names = FALSE))
+        }
       }
       # Sometimes it's a list like list(<numeric>, <iter/int>) (your case shows List of 2).
       numeric_elems <- x[vapply(x, is.numeric, logical(1))]
