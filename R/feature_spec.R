@@ -40,7 +40,7 @@ FEATURE_SPEC_DEFAULT_PARAMS <- list(
 #' @return A plain list (the state) for apply_feature_spec() and
 #'   describe_feature_spec().
 #' @export
-fit_feature_spec <- function(specs, df_train, target_col, seed = 1) {
+fit_feature_spec <- function(specs, df_train, target_col = NULL, seed = 1) {
   if (!is.data.frame(df_train)) stop("df_train must be a data frame.")
   if (!is.list(specs) || is.data.frame(specs)) stop("specs must be a list of feature definitions.")
   specs <- lapply(specs, normalize_feature_def, df = df_train)
@@ -65,8 +65,6 @@ fit_feature_spec <- function(specs, df_train, target_col, seed = 1) {
     if (target_type == "multiclass" && length(classes) == 0) stop("target column ", target_col, " has no values; target_encoding needs them.")
     y <- feature_spec_target_matrix(target, target_type, classes)
     if (sum(!is.na(y[, 1])) < 2) stop("target_encoding needs at least 2 training rows with a target value.")
-  } else if (missing(target_col)) {
-    target_col <- NULL
   }
 
   features <- lapply(specs, function(s) {

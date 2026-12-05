@@ -34,6 +34,13 @@ test_that("missing_flag adds a flag column and fills NA with the training median
   int_state <- fit_feature_spec(list(list(name = "x_na", kind = "missing_flag", source = "x")), int_train, NULL)
   expect_type(apply_feature_spec(int_state, int_train)$x, "double")
   expect_type(apply_feature_spec(int_state, tibble::tibble(x = 5L))$x, "double")
+
+  # target_col is optional when no target encoding is requested.
+  no_target_state <- fit_feature_spec(
+    list(list(name = "x_na", kind = "missing_flag", source = "x")),
+    int_train
+  )
+  expect_identical(no_target_state$target_col, NA_character_)
 })
 
 test_that("frequency_encoding uses training shares, NA is its own value, unseen gets 0", {
