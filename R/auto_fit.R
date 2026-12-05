@@ -92,7 +92,8 @@ exp_auto_fit <- function(df,
   started <- Sys.time()
   run <- list(data = train_data, target_col = target_col, predictor_cols = predictor_cols,
               folds = folds, metric = metric, holdout_ids = holdout_ids, started = started,
-              time_limit = time_limit, progress_callback = progress_callback)
+              time_limit = time_limit, progress_callback = progress_callback,
+              speed = new.env()) # Seconds per CatBoost iteration, for auto_fit_call_within_budget.
   rows <- list()
   recipes <- list()
   trial_number <- 0L
@@ -316,6 +317,81 @@ auto_fit_call_model <- function(data, target_col, predictor_cols, model_name, pa
   rlang::exec(fn, !!!call_args)
 }
 
+#' Seconds left of the search budget (PRD 7: time_limit counts from run$started).
+#' @noRd
+auto_fit_seconds_left <- function(run) {
+  run$time_limit - as.numeric(difftime(Sys.time(), run$started, units = "secs"))
+}
+
+#' auto_fit_call_model, stopped when the search budget runs out during the fit (RG4, AC8).
+#'
+#' setTimeLimit interrupts R code and the native loops that check for interrupts: xgboost
+#' and LightGBM between rounds, ranger between trees. CatBoost's native fit never checks,
+#' so its iterations are capped to what the remaining budget allows at the speed of the
+#' run's earlier CatBoost fits. A fit that the limit stopped or the cap cut short is
+#' timed out, so its candidate becomes incomplete. setTimeLimit replaces any elapsed
+#' limit the caller set; it is cleared on exit.
+#' @return list(model_df, timed_out). Errors other than the time limit propagate.
+#' @noRd
+auto_fit_call_within_budget <- function(run, model_name, params, feature_specs, split, seed, score_only = TRUE) {
+  left <- auto_fit_seconds_left(run)
+  if (left <= 0) return(list(model_df = NULL, timed_out = TRUE))
+  cap <- if (model_name == "catboost") auto_fit_catboost_iteration_cap(run, params, left) else NULL
+  if (!is.null(cap)) params$iterations <- cap
+  fit_started <- Sys.time()
+  model_df <- tryCatch({
+    setTimeLimit(elapsed = left, transient = TRUE)
+    on.exit(setTimeLimit(elapsed = Inf), add = TRUE)
+    auto_fit_call_model(run$data, run$target_col, run$predictor_cols, model_name, params,
+                        feature_specs, split, seed, score_only = score_only)
+  }, error = function(e) {
+    # The limit's message is translated, so the clock, not the message, tells it apart.
+    if (auto_fit_seconds_left(run) <= 0) NULL else stop(e)
+  })
+  # A model function can catch the limit's error itself and return; the clock still tells.
+  if (is.null(model_df) || auto_fit_seconds_left(run) <= 0) return(list(model_df = NULL, timed_out = TRUE))
+  if (model_name == "catboost") {
+    trained <- auto_fit_catboost_trained_iterations(model_df, params)
+    seconds <- as.numeric(difftime(Sys.time(), fit_started, units = "secs"))
+    run$speed$catboost <- list(seconds_per_iteration = seconds / max(1, trained),
+                               depth = auto_fit_catboost_depth(params))
+    # Training ran to the cap instead of stopping early: the budget cut it short.
+    if (!is.null(cap) && trained >= cap) return(list(model_df = NULL, timed_out = TRUE))
+  }
+  list(model_df = model_df, timed_out = FALSE)
+}
+
+AUTO_FIT_CATBOOST_DEFAULT_ITERATIONS <- 100 # exp_catboost's default.
+AUTO_FIT_CATBOOST_DEFAULT_DEPTH <- 6 # exp_catboost's default.
+
+auto_fit_catboost_depth <- function(params) {
+  if (is.null(params$depth)) AUTO_FIT_CATBOOST_DEFAULT_DEPTH else params$depth
+}
+
+#' The iteration count that fits in `left` seconds, or NULL when the requested count fits
+#' or no CatBoost fit has been timed yet. A deeper tree is assumed twice as slow per extra
+#' level, which overestimates (depth 10 measured about 5 times depth 6), so the cap errs
+#' toward stopping early rather than overrunning.
+#' @noRd
+auto_fit_catboost_iteration_cap <- function(run, params, left) {
+  speed <- run$speed$catboost
+  if (is.null(speed)) return(NULL)
+  requested <- if (is.null(params$iterations)) AUTO_FIT_CATBOOST_DEFAULT_ITERATIONS else params$iterations
+  per_iteration <- speed$seconds_per_iteration * 2^max(0, auto_fit_catboost_depth(params) - speed$depth)
+  cap <- floor(left / per_iteration)
+  if (cap >= requested) NULL else max(1L, as.integer(cap))
+}
+
+#' Iterations CatBoost trained: the best iteration plus the early-stopping patience, or all
+#' of them when it never stopped early.
+#' @noRd
+auto_fit_catboost_trained_iterations <- function(model_df, params) {
+  requested <- if (is.null(params$iterations)) AUTO_FIT_CATBOOST_DEFAULT_ITERATIONS else params$iterations
+  best <- auto_fit_model_rounds(model_df)
+  if (is.na(best)) return(requested)
+  min(requested, best + AUTO_FIT_EARLY_STOPPING_ROUNDS)
+}
+
 #' The test-row evaluation of a fitted model (one row of rf_evaluation_training_and_test).
 #' @noRd
 auto_fit_test_evaluation <- function(model_df, metric) {
@@ -341,10 +417,13 @@ auto_fit_evaluate_candidate <- function(run, model_name, params, feature_specs, 
     if (auto_fit_should_stop(run$started, run$time_limit, NULL)) break
     split <- list(method = "row_ids", test_row_ids = fold_ids)
     fold <- tryCatch({
-      model_df <- auto_fit_call_model(run$data, run$target_col, run$predictor_cols, model_name, params,
-                                      feature_specs, split, seed)
-      list(score = auto_fit_test_evaluation(model_df, run$metric)[[run$metric$column]][[1]], model_df = model_df)
+      fit <- auto_fit_call_within_budget(run, model_name, params, feature_specs, split, seed)
+      if (fit$timed_out) list(timed_out = TRUE) else {
+        model_df <- fit$model_df
+        list(score = auto_fit_test_evaluation(model_df, run$metric)[[run$metric$column]][[1]], model_df = model_df)
+      }
     }, error = function(e) list(error = conditionMessage(e)))
+    if (isTRUE(fold$timed_out)) break
     if (!is.null(fold$error)) {
       error <- fold$error
       break
@@ -411,9 +490,11 @@ auto_fit_select_features <- function(run, model_name, feature_specs, seed) {
   output_columns <- list() # Spec name -> the columns its fitted state made (one per class for multiclass target encoding).
   for (fold_ids in run$folds) {
     if (auto_fit_should_stop(run$started, run$time_limit, NULL)) break
-    model_df <- tryCatch(auto_fit_call_model(run$data, run$target_col, run$predictor_cols, model_name, list(), feature_specs,
-                                              list(method = "row_ids", test_row_ids = fold_ids), seed, score_only = FALSE),
-                         error = function(e) NULL)
+    fit <- tryCatch(auto_fit_call_within_budget(run, model_name, list(), feature_specs,
+                                                list(method = "row_ids", test_row_ids = fold_ids), seed, score_only = FALSE),
+                    error = function(e) NULL)
+    if (isTRUE(fit$timed_out)) break
+    model_df <- fit$model_df
     if (is.null(model_df)) next
     for (f in model_df$model[[1]]$feature_spec_state$features) output_columns[[f$name]] <- f$output_columns
     importance[[length(importance) + 1L]] <- tryCatch(rf_importance(model_df), error = function(e) NULL)
