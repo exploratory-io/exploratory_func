@@ -1829,6 +1829,10 @@ exp_lightgbm <- function(df,
         lambda_l1 = lambda_l1,
         lambda_l2 = lambda_l2
       )
+      # Seed LightGBM itself so bagging / feature_fraction sampling follows the seed argument.
+      if (!is.null(seed)) {
+        common_params$seed <- seed
+      }
 
       if (is_target_logical) {
         model <- lightgbm_binary(

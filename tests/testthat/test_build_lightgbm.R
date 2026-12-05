@@ -399,6 +399,28 @@ test_that("sanitize_lightgbm_colnames replaces special chars", {
   expect_null(exploratory:::sanitize_lightgbm_colnames(NULL))
 })
 
+test_that("exp_lightgbm passes seed to LightGBM so the model itself is seeded (#41427)", {
+  set.seed(42)
+  df <- data.frame(
+    y = rnorm(300),
+    x1 = rnorm(300),
+    x2 = rnorm(300),
+    x3 = rnorm(300)
+  )
+  fit <- function(seed) {
+    model_df <- exp_lightgbm(df, y, x1, x2, x3, nrounds = 20, seed = seed,
+                             bagging_fraction = 0.5, bagging_freq = 1, feature_fraction = 0.5,
+                             importance_measure = "firm")
+    prediction(model_df, data = "training")$predicted_value
+  }
+  pred_a1 <- fit(1)
+  pred_a2 <- fit(1)
+  pred_b <- fit(2)
+  expect_length(pred_a1, nrow(df))
+  expect_identical(pred_a1, pred_a2)
+  expect_false(isTRUE(all.equal(pred_a1, pred_b)))
+})
+
 # Issue #41425: the test set must be used only for reporting, never to decide when to stop.
 lightgbm_41425_data <- function() {
   set.seed(41425)

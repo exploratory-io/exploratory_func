@@ -1791,7 +1791,26 @@ test_that("test sameple_df_index", {
   test_index <- sample_df_index(df, 0.3, seed=1)
   expect_equal(length(test_index), 29)
   test_index <- sample_df_index(df, 0.3, ordered=TRUE)
-  expect_equal(length(test_index), 30)
+  expect_equal(length(test_index), 29)
+})
+
+test_that("sample_df_index ordered returns exactly floor(n * rate) trailing rows (#41427)", {
+  df <- data.frame(x = 1:10)
+  expect_equal(sample_df_index(df, 0.3, ordered = TRUE), 8:10)
+  expect_equal(sample_df_index(df, 0.5, ordered = TRUE), 6:10)
+  expect_null(sample_df_index(df, 0, ordered = TRUE))
+  # Too small a rate for even one row: no test rows, same as the random branch.
+  expect_length(sample_df_index(df, 0.05, ordered = TRUE), 0)
+  for (n in c(7, 10, 99, 1000)) {
+    for (rate in c(0.1, 0.2, 0.25, 0.3, 1 / 3, 0.7)) {
+      df_n <- data.frame(x = seq_len(n))
+      ordered_index <- sample_df_index(df_n, rate, ordered = TRUE)
+      random_index <- sample_df_index(df_n, rate, seed = 1)
+      expect_equal(length(ordered_index), length(random_index))
+      expect_equal(length(ordered_index), floor(n * rate))
+      if (length(ordered_index) > 0) expect_equal(max(ordered_index), n)
+    }
+  }
 })
 
 test_that("sample_df_index with stratify_by = NULL keeps the pre-change random draws", {
