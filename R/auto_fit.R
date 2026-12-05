@@ -408,17 +408,20 @@ auto_fit_model_rounds <- function(model_df) {
 #' @noRd
 auto_fit_select_features <- function(run, model_name, feature_specs, seed) {
   importance <- list()
+  output_columns <- list() # Spec name -> the columns its fitted state made (one per class for multiclass target encoding).
   for (fold_ids in run$folds) {
     if (auto_fit_should_stop(run$started, run$time_limit, NULL)) break
     model_df <- tryCatch(auto_fit_call_model(run$data, run$target_col, run$predictor_cols, model_name, list(), feature_specs,
                                               list(method = "row_ids", test_row_ids = fold_ids), seed, score_only = FALSE),
                          error = function(e) NULL)
-    if (!is.null(model_df)) importance[[length(importance) + 1L]] <- tryCatch(rf_importance(model_df), error = function(e) NULL)
+    if (is.null(model_df)) next
+    for (f in model_df$model[[1]]$feature_spec_state$features) output_columns[[f$name]] <- f$output_columns
+    importance[[length(importance) + 1L]] <- tryCatch(rf_importance(model_df), error = function(e) NULL)
   }
   if (length(importance) == 0) return(feature_specs)
   imp <- dplyr::bind_rows(importance)
   selected <- vapply(feature_specs, function(spec) {
-    cols <- if (is.null(spec$output_columns)) spec$name else spec$output_columns
+    cols <- if (is.null(output_columns[[spec$name]])) spec$name else output_columns[[spec$name]]
     any(imp$variable %in% cols & imp$importance > 0, na.rm = TRUE)
   }, logical(1))
   feature_specs[selected]

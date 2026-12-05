@@ -121,6 +121,7 @@ expect_holdout_untouched <- function(result, calls, fits, dat) {
   expect_equal(sum(touched), 1)
   expect_true(touched[[length(touched)]])
   expect_setequal(calls$list[[length(calls$list)]]$test_row_ids, holdout)
+  expect_setequal(calls$list[[length(calls$list)]]$row_ids, seq_len(nrow(dat))) # Trained on the rest.
   # The test is not vacuous: selection ran and a target encoding was fit.
   expect_true(any(!vapply(calls$list, function(cl) cl$score_only, logical(1))))
   expect_true(any(vapply(calls$list, function(cl) "target_encoding" %in% cl$kinds, logical(1))))
@@ -331,4 +332,21 @@ test_that("each fold's round count is the best iteration, not the log length (PR
     expect_lt(nrow(log), 1000) # Early stopping fired, so the log runs past the best round.
     expect_equal(auto_fit_model_rounds(model_df), which.min(log$validation_rmse), info = model_name)
   }
+})
+
+test_that("selection matches a spec by the columns it made, as multiclass target encoding has one per class", {
+  dat <- leak_check_data(90)
+  dat$cls <- c("p", "q", "r")[(as.integer(factor(dat$shop)) %% 3) + 1]
+  # Only one class column of the target encoding is important.
+  testthat::local_mocked_bindings(
+    rf_importance = function(data, ...) {
+      data.frame(variable = c("auto_shop_frequency", "auto_shop_target_q"), importance = c(0, 1),
+                 stringsAsFactors = FALSE)
+    },
+    .package = "exploratory")
+  result <- run_auto_fit(dat, "cls", c("x", "shop"), models = "xgboost", cv_folds = 2,
+                         trials_per_model = 1, automatic_features = c("frequency_encoding", "target_encoding"),
+                         feature_selection = "permutation", time_limit = 120, seed = 1)
+  search <- result$recipes[[2]]
+  expect_equal(vapply(search$features, function(spec) spec$kind, character(1)), "target_encoding")
 })
