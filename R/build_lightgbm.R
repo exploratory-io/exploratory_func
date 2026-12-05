@@ -1597,6 +1597,8 @@ partial_dependence.lightgbm <- function(fit, vars = colnames(data),
 }
 
 #' Build LightGBM model for Analytics View.
+#' @param split Split spec for resolve_test_index() (method, test_rate, seed, group_col, split_col,
+#'   test_row_ids). NULL (default) keeps the test_rate / test_split_type / seed behavior.
 #' @export
 exp_lightgbm <- function(df,
                          target,
@@ -1640,7 +1642,8 @@ exp_lightgbm <- function(df,
                          pd_with_bin_means = TRUE, # Default is TRUE to match XGBoost behavior and show confidence intervals
                          seed = 1,
                          test_rate = 0.0,
-                         test_split_type = "random") {
+                         test_split_type = "random",
+                         split = NULL) { # Split spec for resolve_test_index(). NULL uses test_rate / test_split_type.
   validate_test_split_type(test_split_type)
   loadNamespace("lightgbm")
 
@@ -1649,9 +1652,15 @@ exp_lightgbm <- function(df,
   } else if (test_rate == 1) {
     stop("test_rate must be less than 1")
   }
+  split <- validate_split(split, test_rate, data = df)
+  test_mode <- split_test_mode(split, test_rate)
+  split_key_vals <- split_key_values(df, split)
 
   target_col <- tidyselect::vars_select(names(df), !!rlang::enquo(target))
   orig_selected_cols <- tidyselect::vars_select(names(df), !!!rlang::quos(...))
+  excluded_ret <- exclude_split_predictors(orig_selected_cols, predictor_funs, split)
+  orig_selected_cols <- excluded_ret$cols
+  predictor_funs <- excluded_ret$predictor_funs
 
   target_funs <- NULL
   if (!is.null(target_fun)) {
@@ -1686,6 +1695,8 @@ exp_lightgbm <- function(df,
   name_map <- clean_ret$name_map
   clean_target_col <- clean_ret$clean_target_col
   clean_cols <- clean_ret$clean_cols
+  split_key <- attach_split_key(clean_df, split_key_vals)
+  clean_df <- split_key$clean_df
 
   classification_type <- get_classification_type(clean_df[[clean_target_col]])
 
@@ -1749,14 +1760,15 @@ exp_lightgbm <- function(df,
       # Split data into train/test BEFORE applying SMOTE
       # This ensures test data remains pure and doesn't contain synthetic samples
       source_data <- df
-      test_index <- sample_df_index(source_data, rate = test_rate,
-                                    ordered = (test_split_type == "ordered"),
-                                    stratify_by = if (test_split_type == "stratified") source_data[[clean_target_col]] else NULL)
+      test_index <- resolve_test_index(source_data, split, test_rate = test_rate, test_split_type = test_split_type,
+                                       seed = seed, target_col = clean_target_col,
+                                       key_col = split_key$key_col, require_all_row_ids = FALSE)
+      source_data <- drop_split_key(source_data, split_key$key_col)
       df <- safe_slice(source_data, test_index, remove = TRUE)
       
-      # Extract test data if test_rate > 0 (needed for smote_keep_synthetic logic)
+      # Extract test data in test mode (needed for smote_keep_synthetic logic)
       df_test_temp <- NULL
-      if (test_rate > 0) {
+      if (test_mode) {
         df_test_temp <- safe_slice(source_data, test_index, remove = FALSE)
       }
 
@@ -1776,7 +1788,7 @@ exp_lightgbm <- function(df,
         if (smote_keep_synthetic && smote_applied) {
           # Keep the synthesized column to mark synthetic samples
           # Combine SMOTE-enhanced training data with test data
-          if (test_rate > 0) {
+          if (test_mode) {
             # Add synthesized column to test data (all FALSE since they're real)
             df_test_temp$synthesized <- FALSE
             # Update source_data to be the combined SMOTE-enhanced train + original test
@@ -1797,7 +1809,7 @@ exp_lightgbm <- function(df,
         }
       }
 
-      # If we are in "test mode" (test_rate > 0) but there is no explicit watchlist_rate,
+      # If we are in test mode (test_mode) but there is no explicit watchlist_rate,
       # we pass the cleaned test split to LightGBM as an extra validation dataset so that
       # per-iteration evaluation metrics (evaluation_log) include both train and test.
       df_test <- NULL
@@ -1806,7 +1818,7 @@ exp_lightgbm <- function(df,
       unknown_category_rows_index <- NULL
       valid_data <- NULL
       valid_data_for_log_only <- FALSE
-      if (test_rate > 0) {
+      if (test_mode) {
         df_test <- safe_slice(source_data, test_index, remove = FALSE)
         df_test_clean <- cleanup_df_for_test(df_test, df, c_cols)
         na_row_numbers_test <- attr(df_test_clean, "na_row_numbers")
@@ -1917,7 +1929,7 @@ exp_lightgbm <- function(df,
         model$prediction_training <- predict_lightgbm(model, df)
       }
 
-      if (test_rate > 0) {
+      if (test_mode) {
         # Reuse the cleaned test data prepared above.
         if (is.null(df_test_clean) || nrow(df_test_clean) == 0) {
           # Keep consistent behavior: if no valid test rows remain, skip test prediction.

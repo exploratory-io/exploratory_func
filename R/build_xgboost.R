@@ -1137,6 +1137,8 @@ cleanup_df_for_test <- function(df_test, df_train, c_cols) {
 #'   Larger values make the model more conservative. Default 0 (no L1 regularization).
 #' @param lambda L2 regularization term on weights (XGBoost "lambda", alias "reg_lambda").
 #'   Larger values make the model more conservative. Default 1 (XGBoost tree-booster default).
+#' @param split Split spec for resolve_test_index() (method, test_rate, seed, group_col, split_col,
+#'   test_row_ids). NULL (default) keeps the test_rate / test_split_type / seed behavior.
 #' @export
 exp_xgboost <- function(df,
                         target,
@@ -1187,21 +1189,27 @@ exp_xgboost <- function(df,
                         # boruta_p_value = 0.05, # Boruta recommends using the default 0.01 for P-value, but we are using 0.05 for consistency with other functions of ours.
                         seed = 1,
                         test_rate = 0.0,
-                        test_split_type = "random" # "random", "ordered", or "stratified"
+                        test_split_type = "random", # "random", "ordered", or "stratified"
+                        split = NULL # Split spec for resolve_test_index(). NULL uses test_rate / test_split_type.
                         ){
-  validate_test_split_type(test_split_type)
   validate_test_split_type(test_split_type)
   if(test_rate < 0 | 1 < test_rate){
     stop("test_rate must be between 0 and 1")
   } else if (test_rate == 1){
     stop("test_rate must be less than 1")
   }
+  split <- validate_split(split, test_rate, data = df)
+  test_mode <- split_test_mode(split, test_rate)
+  split_key_vals <- split_key_values(df, split)
 
   # this seems to be the new way of NSE column selection evaluation
   # ref: https://github.com/tidyverse/tidyr/blob/3b0f946d507f53afb86ea625149bbee3a00c83f6/R/spread.R
   target_col <- tidyselect::vars_select(names(df), !! rlang::enquo(target))
   # this evaluates select arguments like starts_with
   orig_selected_cols <- tidyselect::vars_select(names(df), !!! rlang::quos(...))
+  excluded_ret <- exclude_split_predictors(orig_selected_cols, predictor_funs, split)
+  orig_selected_cols <- excluded_ret$cols
+  predictor_funs <- excluded_ret$predictor_funs
 
   target_funs <- NULL
   if (!is.null(target_fun)) {
@@ -1241,6 +1249,8 @@ exp_xgboost <- function(df,
   name_map <- clean_ret$name_map
   clean_target_col <- clean_ret$clean_target_col
   clean_cols <- clean_ret$clean_cols
+  split_key <- attach_split_key(clean_df, split_key_vals)
+  clean_df <- split_key$clean_df
 
   # if target is numeric, it is regression but
   # if not, it is classification
@@ -1311,11 +1321,12 @@ exp_xgboost <- function(df,
       # Split training and test data BEFORE applying SMOTE
       # This ensures test data remains pure and doesn't contain synthetic samples
       source_data <- df
-      test_index <- sample_df_index(source_data, rate = test_rate,
-                                    ordered = (test_split_type == "ordered"),
-                                    stratify_by = if (test_split_type == "stratified") source_data[[clean_target_col]] else NULL)
+      test_index <- resolve_test_index(source_data, split, test_rate = test_rate, test_split_type = test_split_type,
+                                       seed = seed, target_col = clean_target_col,
+                                       key_col = split_key$key_col, require_all_row_ids = FALSE)
+      source_data <- drop_split_key(source_data, split_key$key_col)
       df <- safe_slice(source_data, test_index, remove = TRUE)
-      if (test_rate > 0) {
+      if (test_mode) {
         df_test <- safe_slice(source_data, test_index, remove = FALSE)
       }
 
@@ -1335,7 +1346,7 @@ exp_xgboost <- function(df,
         if (smote_keep_synthetic && smote_applied) {
           # Keep the synthesized column to mark synthetic samples
           # Combine SMOTE-enhanced training data with test data
-          if (test_rate > 0) {
+          if (test_mode) {
             # Add synthesized column to test data (all FALSE since they're real)
             df_test$synthesized <- FALSE
             # Update source_data to be the combined SMOTE-enhanced train + original test
@@ -1434,7 +1445,7 @@ exp_xgboost <- function(df,
         model$prediction_training <- predict_xgboost(model, df)
       }
 
-      if (test_rate > 0) {
+      if (test_mode) {
         df_test_clean <- cleanup_df_for_test(df_test, df, c_cols)
         na_row_numbers_test <- attr(df_test_clean, "na_row_numbers")
         unknown_category_rows_index <- attr(df_test_clean, "unknown_category_rows_index")
