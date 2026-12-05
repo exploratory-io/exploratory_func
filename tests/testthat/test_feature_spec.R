@@ -65,6 +65,27 @@ test_that("target_encoding training rows get leave-own-target-out values (inner_
   expect_equal(out$g_te, expected)
 })
 
+test_that("target_encoding keeps sparse valid targets out of their own fallback fold", {
+  train <- tibble::tibble(
+    g = rep("a", 10),
+    y = c(10, 20, rep(NA_real_, 8))
+  )
+  state <- fit_feature_spec(
+    list(list(
+      name = "g_te", kind = "target_encoding", source = "g",
+      params = list(smoothing = 2, inner_folds = 5)
+    )),
+    train,
+    "y",
+    seed = 1
+  )
+  out <- apply_feature_spec(state, train, training = TRUE)
+
+  # Both labeled rows land in the same fold for this seed. Their fallback
+  # values must still exclude their own targets: row 1 sees 20 and row 2 sees 10.
+  expect_equal(out$g_te[1:2], c(20, 10))
+})
+
 test_that("out-of-fold: a row's own target never changes its own training encoding", {
   df <- fs_data()
   specs <- list(list(name = "plan_te", kind = "target_encoding", source = "plan", params = list(smoothing = 5, inner_folds = 5)))

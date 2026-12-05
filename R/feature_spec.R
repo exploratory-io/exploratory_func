@@ -309,17 +309,34 @@ fit_target_encoding <- function(keys, y, params, seed) {
     prior <- colMeans(y[use, , drop = FALSE])
     enc <- (sums + m * matrix(prior, nrow(sums), ncol(sums), byrow = TRUE)) / (counts + m)
     enc <- fill_rows(enc, counts + m == 0, prior)
-    list(enc = enc, counts = counts, prior = prior)
+    list(enc = enc, counts = counts, prior = prior, sums = sums)
   }
 
   full <- smooth(rep(TRUE, n))
   oof <- matrix(NA_real_, nrow = n, ncol = ncol(y))
   for (f in seq_len(k)) {
     in_fold <- folds == f
-    # If every row with a target sits in this fold, fall back to the full-train
-    # tables: there is no other target to learn from.
-    part <- if (any(!in_fold & valid)) smooth(!in_fold) else full
-    oof[in_fold, ] <- part$enc[idx[in_fold], , drop = FALSE]
+    if (any(!in_fold & valid)) {
+      part <- smooth(!in_fold)
+      oof[in_fold, ] <- part$enc[idx[in_fold], , drop = FALSE]
+    } else {
+      # Every valid target is in this fold. A full-table fallback would leak
+      # each row's own target, so compute leave-one-out values for valid rows;
+      # rows with missing targets can safely use the full table.
+      oof[in_fold & !valid, ] <- full$enc[idx[in_fold & !valid], , drop = FALSE]
+      n_valid <- sum(valid)
+      valid_rows <- which(in_fold & valid)
+      for (i in valid_rows) {
+        group <- idx[i]
+        count <- full$counts[group] - 1
+        sums <- full$sums[group, ] - y[i, ]
+        prior <- (full$prior * n_valid - y[i, ]) / (n_valid - 1)
+        denominator <- count + m
+        value <- (sums + m * prior) / denominator
+        if (denominator == 0) value <- prior
+        oof[i, ] <- value
+      }
+    }
   }
   colnames(full$enc) <- colnames(oof) <- colnames(y)
   names(full$prior) <- colnames(y)
