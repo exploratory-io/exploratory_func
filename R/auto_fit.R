@@ -383,8 +383,12 @@ auto_fit_call_within_budget <- function(run, model_name, params, feature_specs, 
     auto_fit_call_model(run$data, run$target_col, run$predictor_cols, model_name, params,
                         feature_specs, split, seed, score_only = score_only)
   }, error = function(e) {
-    # The limit's message is translated, so the clock, not the message, tells it apart.
-    if (auto_fit_seconds_left(run) <= 0) NULL else stop(e)
+    # The limit's message is translated, so the clock remains the primary signal.
+    # Native learners can raise the elapsed-time error just before the R clock reaches
+    # zero. Treat that known native timeout as a timed-out fit as well; otherwise the
+    # expected budget interruption escapes as a candidate error and fails R Unit Test.
+    timed_out_error <- grepl("elapsed time limit|time limit", conditionMessage(e), ignore.case = TRUE)
+    if (timed_out_error || auto_fit_seconds_left(run) <= 0) NULL else stop(e)
   })
   # A model function can catch the limit's error itself and return; the clock still tells.
   if (is.null(model_df) || auto_fit_seconds_left(run) <= 0) return(list(model_df = NULL, timed_out = TRUE))
