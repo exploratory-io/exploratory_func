@@ -30,6 +30,7 @@ auto_fit_ja_keys_used <- function() {
 # The texts the tidiers pass to auto_fit_tr() through a vector or a variable, not a literal.
 auto_fit_ja_keys_indirect <- function() {
   c(AUTO_FIT_SETTINGS_ITEMS, unname(AUTO_FIT_FEATURE_KIND_LABELS), AUTO_FIT_ROUNDS_SETTING,
+    AUTO_FIT_ROUNDS_CAP_SETTING, "Random Forest", # XGBoost, LightGBM and CatBoost read the same in Japanese.
     AUTO_FIT_RANDOM_SPLITS, "ordered") # The split names shown in the Split value and the date column message.
 }
 
@@ -103,4 +104,19 @@ test_that("the Japanese text keeps the agreed words: a CV fold is a fold, a miss
   folds <- AUTO_FIT_JA[grepl("fold", names(AUTO_FIT_JA), ignore.case = TRUE)]
   expect_true(length(folds) > 0)
   expect_false(any(grepl("分割", folds, fixed = TRUE)))
+})
+
+test_that("the Japanese text uses the spec words: kept / dropped, the default settings, the random forest", {
+  # PRD 12.1: a feature is "\u6b8b\u3057\u305f" (kept) or "\u5916\u3057\u305f" (dropped); the baseline is "\u65e2\u5b9a\u306e\u8a2d\u5b9a" (default settings), never "\u521d\u671f\u8a2d\u5b9a".
+  expect_identical(AUTO_FIT_JA[["Kept"]], "\u6b8b\u3057\u305f")
+  expect_identical(AUTO_FIT_JA[["Dropped"]], "\u5916\u3057\u305f")
+  expect_identical(AUTO_FIT_JA[["Random Forest"]], "\u30e9\u30f3\u30c0\u30e0\u30d5\u30a9\u30ec\u30b9\u30c8")
+  expect_false(any(grepl("\u521d\u671f\u8a2d\u5b9a", AUTO_FIT_JA, fixed = TRUE)))
+  # The PRD's own sentence for a difference inside the noise.
+  noise <- AUTO_FIT_JA[[grep("within the noise", names(AUTO_FIT_JA), value = TRUE)]]
+  expect_match(noise, "^\u65e2\u5b9a\u306e\u8a2d\u5b9a\u3068\u306e\u5dee\u306f\u3001\u3070\u3089\u3064\u304d\u306e\u7bc4\u56f2\u3067\u3059")
+  expect_match(AUTO_FIT_JA[["All {used} rows were used."]], "^\u3059\u3079\u3066\u306e\u884c")
+  # The check that says every candidate saw the same rows is not about missing values.
+  expect_false("Missing values" %in% names(AUTO_FIT_JA))
+  expect_identical(AUTO_FIT_JA[["Rows evaluated"]], "\u8a55\u4fa1\u306b\u4f7f\u3063\u305f\u884c")
 })

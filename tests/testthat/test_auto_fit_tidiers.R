@@ -15,10 +15,10 @@ AUTO_FIT_REPORT_COLUMNS <- list(
   history = c("Elapsed Seconds", "Model", "Best CV Score", "Last Improvement"),
   fold_scores = c("Candidate", "Model", "Fold", "Fold Score"),
   features = c("Feature", "Kind", "Description", "Status", "Importance Mean", "Importance SD"),
-  feature_effect = c("Feature Set", "CV Score", "Change from Baseline", "Model"),
+  feature_effect = c("Feature Set", "CV Score", "Improvement over Baseline", "Model"),
   winner_importance = c("Feature", "Importance", "Origin"),
   winner_params = c("Setting", "Value"),
-  winner_metrics = c("Metric", "CV Mean", "CV SD", "Test", "CV Mean +/- SD"),
+  winner_metrics = c("Metric", "CV Mean", "CV SD", "CV Mean \u00b1 SD", "Test"),
   checks = c("Check", "Result", "Message"),
   summary_numbers = c("Key", "Label", "Value", "Value Text")
 )
@@ -346,7 +346,7 @@ test_that("feature_effect: per model, default settings with and without the sele
       lb <- x$leaderboard[x$leaderboard$model == model_name, ]
       expect_identical(m$feature_set[[1]], "Original columns")
       expect_equal(m$cv_score[[1]], lb$cv_score[lb$kind == "baseline"], info = model_name)
-      expect_equal(m$change_from_baseline[[1]], 0)
+      expect_equal(m$improvement_over_baseline[[1]], 0)
       if (nrow(m) == 2) {
         expect_identical(m$feature_set[[2]], "With automatic features")
         # The model's first search trial: the default settings with the selected features.
@@ -354,7 +354,9 @@ test_that("feature_effect: per model, default settings with and without the sele
         first <- first[which.min(first$candidate_index), ]
         expect_gt(first$feature_set_size, 0)
         expect_equal(m$cv_score[[2]], first$cv_score, info = model_name)
-        expect_equal(m$change_from_baseline[[2]], m$cv_score[[2]] - m$cv_score[[1]])
+        # Positive is better in the run's direction (RMSE: lower is better, so the sign flips).
+        direction <- if (x$metric$higher_is_better) 1 else -1
+        expect_equal(m$improvement_over_baseline[[2]], direction * (m$cv_score[[2]] - m$cv_score[[1]]))
       }
     }
   }
@@ -451,12 +453,16 @@ test_that("winner_metrics: the run's metric first, CV mean and sd against the te
     expect_equal(out$cv_mean[[1]], mean(x$winner_recipe$cv_scores), info = target_type)
     expect_equal(out$cv_sd[[1]], stats::sd(x$winner_recipe$cv_scores), info = target_type)
     expect_false(any(out$metric %in% c("n", "is_test_data")))
-    # "mean +/- SD" with three decimals next to the test score (PRD 12.1: "0.858 +/- 0.006").
-    three <- function(v) format(base::round(v, 3), nsmall = 3, trim = TRUE)
-    expect_identical(out$cv_mean_sd[[1]], paste0(three(out$cv_mean[[1]]), " +/- ", three(out$cv_sd[[1]])), info = target_type)
+    # "mean \u00b1 SD" with three decimals next to the test score (PRD 12.1: "0.858 \u00b1 0.006"), thousands separated.
+    three <- function(v) formatC(base::round(v, 3), format = "f", digits = 3, big.mark = ",")
+    expect_identical(out$cv_mean_sd[[1]], paste0(three(out$cv_mean[[1]]), " \u00b1 ", three(out$cv_sd[[1]])), info = target_type)
+    # CV first, then the test score (PRD 12.1: the table puts the CV result and the test data side by side).
+    expect_identical(names(out)[match(c("cv_mean_sd", "test"), names(out))], c("cv_mean_sd", "test"))
+    expect_lt(match("cv_mean_sd", names(out)), match("test", names(out)))
     expect_true(is.character(out$cv_mean_sd))
   }
-  expect_identical(auto_fit_mean_sd_text(c(0.5, 12.3456, NA), c(0.04, NA, 1)), c("0.500 +/- 0.040", "12.346", NA))
+  expect_identical(auto_fit_mean_sd_text(c(0.5, 12.3456, NA, 21656.8654), c(0.04, NA, 1, 1085.5667)),
+                   c("0.500 \u00b1 0.040", "12.346", NA, "21,656.865 \u00b1 1,085.567"))
 })
 
 test_that("settings: the run's settings in report order", {
@@ -481,7 +487,7 @@ test_that("settings: the run's settings in report order", {
     expect_gt(n_test, 0)
     expect_identical(out$value[[12]], "No")
     expect_identical(out$value[[13]], "1")
-    expect_match(out$value[[14]], "^[0-9]+\\.[0-9]$") # Minutes with one decimal.
+    expect_match(out$value[[14]], "^[0-9]+\\.[0-9]{2}$") # Minutes with two decimals (H3).
     expect_identical(out$value[[15]], "5")
   }
   # A sampled run says how many rows of how many.
@@ -491,10 +497,10 @@ test_that("settings: the run's settings in report order", {
   x$elapsed_seconds <- 90
   out <- tidy_auto_fit(x, type = "settings", pretty.name = FALSE)
   expect_identical(out$value[[12]], "Yes (150 of 312,400)")
-  expect_identical(out$value[[14]], "1.5")
+  expect_identical(out$value[[14]], "1.50")
   # A run with no time at all still gives the decimal.
   x$elapsed_seconds <- 0
-  expect_identical(tidy_auto_fit(x, type = "settings", pretty.name = FALSE)$value[[14]], "0.0")
+  expect_identical(tidy_auto_fit(x, type = "settings", pretty.name = FALSE)$value[[14]], "0.00")
 })
 
 test_that("target_distribution: categorical targets only, ratio within each data type", {
@@ -512,7 +518,7 @@ test_that("target_distribution: categorical targets only, ratio within each data
   }
 })
 
-AUTO_FIT_CORE_CHECKS <- c("Overfitting", "Sampling", "Missing values", "Failed candidates", "Time limit")
+AUTO_FIT_CORE_CHECKS <- c("Overfitting", "Sampling", "Rows evaluated", "Failed candidates", "Time limit")
 
 # The leaderboard of a run with chosen rows, for the PRD 17 checks.
 checks_of <- function(x) tidy_auto_fit(x, type = "checks", pretty.name = FALSE)
@@ -578,7 +584,7 @@ test_that("checks: leak suspicion from a near perfect score or one dominant feat
   x$winner$importance <- data.frame(variable = c("a", "b", "city"), importance = c(70, 20, 10))
   row <- check_row(x, "Leak suspicion")
   expect_identical(row$result, "warn")
-  expect_match(row$message, "'a' has 70% of the total importance", fixed = TRUE)
+  expect_match(row$message, "'a' has 70.0% of the total importance", fixed = TRUE)
   expect_match(row$message, "Check that 'a' is not a value", fixed = TRUE)
   expect_false(grepl("`", row$message, fixed = TRUE)) # A backtick in a table cell shows as a stray mark.
   ja_row <- tidy_auto_fit(x, type = "checks", pretty.name = FALSE, language = "ja")
@@ -725,16 +731,17 @@ test_that("summary_numbers: the five main numbers of the report", {
     expect_true(is.na(out$value[[1]]))
     expect_match(out$value_text[[1]], paste0("^", AUTO_FIT_MODEL_LABELS[[win$model]], " \\((Original columns|With automatic features)\\)$"))
     expect_equal(out$value[[2]], win$cv_score, info = target_type)
-    # Fixed 3 decimals (PRD 12.1: "0.858 +/- 0.006"), not 3 significant digits ("0.0306").
-    expect_identical(out$value_text[[2]], paste0(format(base::round(win$cv_score, 3), nsmall = 3, trim = TRUE), " +/- ", format(base::round(win$cv_sd, 3), nsmall = 3, trim = TRUE)))
-    expect_match(out$value_text[[2]], "^-?[0-9]+\\.[0-9]{3} \\+/- [0-9]+\\.[0-9]{3}$", info = target_type)
+    # Fixed 3 decimals (PRD 12.1: "0.858 \u00b1 0.006"), not 3 significant digits ("0.0306"), thousands separated.
+    three <- function(v) formatC(base::round(v, 3), format = "f", digits = 3, big.mark = ",")
+    expect_identical(out$value_text[[2]], paste0(three(win$cv_score), " \u00b1 ", three(win$cv_sd)))
+    expect_match(out$value_text[[2]], "^-?[0-9,]+\\.[0-9]{3} \u00b1 [0-9,]+\\.[0-9]{3}$", info = target_type)
     expect_equal(out$value[[3]], x$winner$score, info = target_type)
     base <- x$leaderboard[x$leaderboard$kind == "baseline" & x$leaderboard$status == "ok", ]
     best_base <- (if (x$metric$higher_is_better) max else min)(base$cv_score)
     expect_equal(out$value[[4]], if (x$metric$higher_is_better) win$cv_score - best_base else best_base - win$cv_score, info = target_type)
     expect_gte(out$value[[4]], 0) # The winner is at least as good as the best baseline.
     expect_equal(out$value[[5]], sum(x$leaderboard$status != "incomplete"))
-    expect_match(out$value_text[[5]], paste0("^", out$value[[5]], " candidates, [0-9]+\\.[0-9] minutes$"))
+    expect_match(out$value_text[[5]], paste0("^", out$value[[5]], " candidates, [0-9]+\\.[0-9]{2} minutes$"))
   }
   # A winner on the original columns is 0 improvement over itself.
   x <- TIDIER_RESULTS$numeric
@@ -843,6 +850,7 @@ test_that("language: ja features and winner_params", {
   expect_gt(nrow(en), 0)
   expect_false(any(ja$kind %in% en$kind))
   expect_false(any(ja$status %in% c("Kept", "Dropped")))
+  expect_true(all(ja$status %in% c("\u6b8b\u3057\u305f", "\u5916\u3057\u305f")))
   expect_identical(ja$feature, en$feature)
   expect_true(all(grepl("[^ -~]", ja$description)))
   # The source column name (here with braces and punctuation) is written as it is.
@@ -864,7 +872,7 @@ test_that("language: ja summary_numbers labels and texts", {
   expect_identical(ja$key, en$key)
   expect_identical(ja$value, en$value)
   expect_false(any(ja$label %in% en$label))
-  expect_match(ja$value_text[[5]], "^[0-9]+\u5019\u88dc\u3001[0-9]+\\.[0-9]\u5206$")
+  expect_match(ja$value_text[[5]], "^[0-9]+\u5019\u88dc\u3001[0-9]+\\.[0-9]{2}\u5206$")
 })
 
 test_that("every type keeps its columns for a partial, empty or wrapped result", {
@@ -891,4 +899,86 @@ test_that("every type keeps its columns for a partial, empty or wrapped result",
   wrapped <- tibble::tibble(model = list(TIDIER_RESULTS$numeric))
   expect_identical(tidy_auto_fit(wrapped, type = "leaderboard", pretty.name = FALSE), tidy_auto_fit(TIDIER_RESULTS$numeric, type = "leaderboard", pretty.name = FALSE))
   expect_error(tidy_auto_fit(data.frame(a = 1)), "exp_auto_fit")
+})
+
+test_that("number text: fixed decimals with a thousands separator, NA for a non-finite number", {
+  expect_identical(auto_fit_number_text(c(21656.8654, 0.5, 1e6, NA, Inf, -1234.5), 3),
+                   c("21,656.865", "0.500", "1,000,000.000", NA, NA, "-1,234.500"))
+  expect_identical(auto_fit_number_text(12000, 0), "12,000")
+})
+
+test_that("settings: a data frame name is the first row, row counts are thousands separated", {
+  x <- TIDIER_RESULTS$numeric
+  plain <- tidy_auto_fit(x, type = "settings", pretty.name = FALSE)
+  expect_identical(plain$item[[1]], "Target") # No name passed: no row.
+  named <- tidy_auto_fit(x, type = "settings", pretty.name = FALSE, data_frame = STRESS)
+  expect_identical(named$item[[1]], "Data frame")
+  expect_identical(named$value[[1]], STRESS)
+  expect_identical(named$value[-1], plain$value)
+  expect_identical(tidy_auto_fit(x, type = "settings", pretty.name = FALSE, language = "ja", data_frame = "df")$item[[1]],
+                   "\u30c7\u30fc\u30bf\u30d5\u30ec\u30fc\u30e0")
+  x$settings$rows_used <- 12000
+  x$holdout_row_ids <- seq_len(3600)
+  out <- tidy_auto_fit(x, type = "settings", pretty.name = FALSE)
+  expect_identical(out$value[out$item == "Rows used"], "12,000")
+  expect_identical(out$value[out$item == "Training rows"], "8,400")
+  expect_identical(out$value[out$item == "Test rows"], "3,600")
+})
+
+test_that("winner_params: numbers have 4 significant digits, the round cap says it is a cap", {
+  x <- TIDIER_RESULTS$numeric
+  x$winner_recipe$params <- list(nrounds = 1000, learning_rate = 0.01947789, feature_fraction = 0.9349151, num_leaves = 110L,
+                                 lambda_l2 = 0.00001234, objective = "reg", bagging = TRUE)
+  x$leaderboard$rounds[x$leaderboard$rank %in% 1L] <- 194L
+  out <- tidy_auto_fit(x, type = "winner_params", pretty.name = FALSE)
+  value <- function(setting) out$value[out$setting == setting]
+  expect_identical(value("learning_rate"), "0.01948")
+  expect_identical(value("feature_fraction"), "0.9349")
+  expect_identical(value("num_leaves"), "110")
+  expect_identical(value("lambda_l2"), "0.00001234")
+  expect_identical(value("objective"), "reg")
+  expect_identical(value("bagging"), "TRUE")
+  # The fixed round count is the median of the folds' early stops; nrounds is only the cap.
+  expect_false("nrounds" %in% out$setting)
+  expect_identical(value("nrounds (upper limit; early stopping picks the rounds)"), "1000")
+  expect_identical(value("rounds (median of each fold early stop)"), "194")
+  # Without early stopping nrounds is the count: no relabel.
+  x$leaderboard$rounds <- NA_integer_
+  expect_true("nrounds" %in% tidy_auto_fit(x, type = "winner_params", pretty.name = FALSE)$setting)
+})
+
+test_that("the leaderboard main settings and winner_params share one number helper", {
+  expect_identical(auto_fit_param_text(0.01947789, 3), "0.0195")
+  expect_identical(auto_fit_param_text(0.01947789, 4), "0.01948")
+  expect_identical(auto_fit_param_text(12345, 3), "12345")
+  expect_identical(auto_fit_param_text(NULL, 3), format(NULL, trim = TRUE))
+  expect_identical(auto_fit_param_text("x", 3), "x")
+})
+
+test_that("feature_effect: the improvement is positive when the model got better, in either direction", {
+  x <- TIDIER_RESULTS$numeric # RMSE: lower is better.
+  lb <- x$leaderboard
+  model_name <- x$settings$models[[1]]
+  base <- lb$kind == "baseline" & lb$model == model_name
+  first <- which(lb$kind == "search" & lb$model == model_name)[[1]]
+  lb$cv_score[base] <- 10
+  lb$cv_score[first] <- 8
+  lb$feature_set_size[first] <- 2L
+  x$leaderboard <- lb
+  out <- tidy_auto_fit(x, type = "feature_effect", pretty.name = FALSE)
+  expect_equal(out$improvement_over_baseline[out$model == model_name & out$feature_set == "With automatic features"], 2)
+})
+
+test_that("language: ja leak share has one decimal, the model name is Japanese, the row check is not about missing values", {
+  x <- TIDIER_RESULTS$logical
+  x$winner$importance <- data.frame(variable = c("a", "b", "city"), importance = c(70, 20, 10))
+  ja <- tidy_auto_fit(x, type = "checks", pretty.name = FALSE, language = "ja")
+  expect_match(ja$message[grepl("70.0%", ja$message, fixed = TRUE)], "70.0%", fixed = TRUE)
+  expect_true("\u8a55\u4fa1\u306b\u4f7f\u3063\u305f\u884c" %in% ja$check)
+  expect_false(any(grepl("\u6b20\u640d\u5024", ja$check, fixed = TRUE)))
+  y <- TIDIER_RESULTS$numeric
+  y$leaderboard$model[y$leaderboard$rank %in% 1L] <- "random_forest"
+  ja_summary <- tidy_auto_fit(y, type = "summary_numbers", pretty.name = FALSE, language = "ja")
+  expect_match(ja_summary$value_text[[1]], "^\u30e9\u30f3\u30c0\u30e0\u30d5\u30a9\u30ec\u30b9\u30c8")
+  expect_match(tidy_auto_fit(y, type = "summary_numbers", pretty.name = FALSE)$value_text[[1]], "^Random Forest")
 })
