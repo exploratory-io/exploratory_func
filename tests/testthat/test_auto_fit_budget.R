@@ -57,7 +57,10 @@ test_that("the time limit stops a slow fit in R code and the trial is incomplete
 })
 
 test_that("the time limit stops a long native fit of each model (AC8)", {
-  dat <- budget_test_data(30000)
+  # Keep enough rows for a genuinely long native fit, while leaving headroom for
+  # the other R Unit Test shards running on the same Jenkins node. The assertion
+  # is about the budget transition, not the dataset size.
+  dat <- budget_test_data(15000)
   slow_params <- list(
     xgboost = list(nrounds = 20000, eta = 0.0005, max_depth = 10),
     lightgbm = list(nrounds = 20000, learning_rate = 0.0005, num_leaves = 255),
