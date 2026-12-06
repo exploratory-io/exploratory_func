@@ -61,6 +61,18 @@ AUTO_FIT_FOLD_SCORES_TOP_N <- 5L
 # CV and test scores further apart than this share of the CV score are an overfitting warning.
 AUTO_FIT_OVERFIT_TOLERANCE <- 0.1
 AUTO_FIT_SECONDS_PER_MINUTE <- 60
+# Report names of the models, for the messages of the checks.
+AUTO_FIT_MODEL_LABELS <- c(xgboost = "XGBoost", lightgbm = "LightGBM", catboost = "CatBoost",
+                           random_forest = "Random Forest")
+# Leak suspicion (PRD 17): a score of these metrics at or above AUTO_FIT_LEAK_SCORE, or one
+# feature with more than AUTO_FIT_LEAK_IMPORTANCE_SHARE of the total importance.
+AUTO_FIT_LEAK_METRICS <- c("auc", "macro_auc", "accuracy", "r2")
+AUTO_FIT_LEAK_SCORE <- 0.99
+AUTO_FIT_LEAK_IMPORTANCE_SHARE <- 0.5
+# The test splits that mix dates (PRD 17 date column check).
+AUTO_FIT_RANDOM_SPLITS <- c("random", "stratified")
+AUTO_FIT_CHECK_DIGITS <- 3
+AUTO_FIT_CHECK_ERROR_CHARS <- 200
 
 #' Report tables of an Auto Fit run
 #'
@@ -518,5 +530,114 @@ auto_fit_tidy_checks <- function(x) {
   } else {
     check("Time limit", "pass", "Every trial finished within the time limit.")
   }
+  rows <- c(rows, auto_fit_checks_spec17(x, winner), auto_fit_checks_model_failures(x))
   do.call(rbind, rows)
+}
+
+#' One check row.
+#' @noRd
+auto_fit_check_row <- function(name, result, message) {
+  data.frame(check = name, result = result, message = message, stringsAsFactors = FALSE)
+}
+
+#' The PRD 17 checks of the winner: improvement against the noise, leak suspicion, a date
+#' column with a random split. Each is a list of check rows (the date check may be empty).
+#' @noRd
+auto_fit_checks_spec17 <- function(x, winner) {
+  rows <- list(auto_fit_check_improvement(x, winner), auto_fit_check_leak(x, winner))
+  s <- x$settings
+  dates <- s$date_predictors
+  if (length(dates) > 0 && s$test_split_type %in% AUTO_FIT_RANDOM_SPLITS) {
+    rows[[length(rows) + 1L]] <- auto_fit_check_row(
+      "Date column", "info",
+      paste0("The date column ", paste(dates, collapse = ", "), " is used with a ", s$test_split_type,
+             " split. To predict future rows, an ordered split on the date column gives a more realistic test score."))
+  }
+  rows
+}
+
+#' Is the winner's CV improvement over the best baseline larger than the winner's CV SD?
+#' @noRd
+auto_fit_check_improvement <- function(x, winner) {
+  name <- "Improvement vs noise"
+  if (is.null(winner)) return(auto_fit_check_row(name, "info", "No candidate finished, so there is no improvement to compare."))
+  ranked <- auto_fit_tidy_ranked(x)
+  baselines <- ranked[ranked$kind == "baseline", , drop = FALSE]
+  if (nrow(baselines) == 0) return(auto_fit_check_row(name, "info", "No baseline finished, so the improvement could not be compared."))
+  if (winner$kind == "baseline") {
+    return(auto_fit_check_row(name, "info", "The default settings with the original columns won, so there is no improvement to compare."))
+  }
+  base_score <- baselines$cv_score[[1]] # The best baseline: ranked rows are best first.
+  improvement <- if (auto_fit_tidy_higher_is_better(x)) winner$cv_score - base_score else base_score - winner$cv_score
+  noise <- winner$cv_sd
+  if (!is.finite(improvement) || !is.finite(noise)) {
+    return(auto_fit_check_row(name, "info", "The spread between folds is not available, so the improvement could not be compared."))
+  }
+  numbers <- paste0("(improvement ", signif(improvement, AUTO_FIT_CHECK_DIGITS), ", SD between folds ",
+                    signif(noise, AUTO_FIT_CHECK_DIGITS), ")")
+  if (improvement > noise) {
+    auto_fit_check_row(name, "pass", paste("The improvement over the default settings is larger than the variation between folds", numbers))
+  } else {
+    auto_fit_check_row(name, "warn", paste("The improvement over the default settings is within the noise of the cross validation", numbers))
+  }
+}
+
+#' Does a column look like it leaks the answer: a near perfect score, or one feature with
+#' more than half of the total importance?
+#' @noRd
+auto_fit_check_leak <- function(x, winner) {
+  name <- "Leak suspicion"
+  if (is.null(winner)) return(auto_fit_check_row(name, "info", "No candidate finished, so there is nothing to check."))
+  scores <- c(winner$cv_score, x$winner$score)
+  scores <- scores[is.finite(scores)]
+  perfect <- x$metric$name %in% AUTO_FIT_LEAK_METRICS && length(scores) > 0 && max(scores) >= AUTO_FIT_LEAK_SCORE
+  imp <- x$winner$importance
+  top <- NULL
+  share <- NA_real_
+  if (is.data.frame(imp) && all(c("variable", "importance") %in% names(imp))) {
+    values <- pmax(imp$importance, 0)
+    ok <- is.finite(values)
+    if (sum(ok) >= 2 && sum(values[ok]) > 0) {
+      share <- max(values[ok]) / sum(values[ok])
+      top <- as.character(imp$variable[ok][[which.max(values[ok])]])
+    }
+  }
+  dominant <- !is.na(share) && share > AUTO_FIT_LEAK_IMPORTANCE_SHARE
+  if (!perfect && !dominant) return(auto_fit_check_row(name, "pass", "No column looks like it leaks the answer."))
+  reasons <- c(
+    if (perfect) paste0("The ", AUTO_FIT_METRIC_LABELS[[x$metric$name]], " is ", signif(max(scores), AUTO_FIT_CHECK_DIGITS),
+                        ", which is close to perfect"),
+    if (dominant) paste0("`", top, "` has ", round(share * 100), "% of the total importance")
+  )
+  suspect <- if (is.null(top)) "no column" else paste0("`", top, "`")
+  auto_fit_check_row(name, "warn", paste0(paste(reasons, collapse = "; "), ". Check that ", suspect,
+                                          " is not a value that is only known after the outcome."))
+}
+
+#' A warn per model with failed trials, or with no trial at all (the package could not load).
+#' @noRd
+auto_fit_checks_model_failures <- function(x) {
+  lb <- x$leaderboard
+  has_rows <- !is.null(lb) && nrow(lb) > 0 && all(c("model", "status") %in% names(lb))
+  models <- if (!is.null(x$settings$models)) x$settings$models else if (has_rows) unique(lb$model) else character(0)
+  rows <- lapply(models, function(model_name) {
+    label <- if (model_name %in% names(AUTO_FIT_MODEL_LABELS)) AUTO_FIT_MODEL_LABELS[[model_name]] else model_name
+    trials <- if (has_rows) lb[lb$model == model_name & lb$status != "incomplete", , drop = FALSE] else NULL
+    n_trials <- if (is.null(trials)) 0L else nrow(trials)
+    if (n_trials == 0) {
+      return(auto_fit_check_row("Model failures", if (isTRUE(x$cancelled)) "info" else "warn",
+                                paste0(label, ": package unavailable or no trial ran, model not checked.")))
+    }
+    failed <- trials[trials$status == "error", , drop = FALSE]
+    if (nrow(failed) == 0) return(NULL)
+    reason <- failed$error[!is.na(failed$error)]
+    reason <- if (length(reason) == 0) "" else paste0(" Reason: ", substr(gsub("[\r\n]+", " ", reason[[1]]), 1, AUTO_FIT_CHECK_ERROR_CHARS))
+    summary_text <- if (nrow(failed) == n_trials) {
+      paste0(label, ": all trials failed (", n_trials, " of ", n_trials, ").")
+    } else {
+      paste0(label, ": ", nrow(failed), " of ", n_trials, " trials failed.")
+    }
+    auto_fit_check_row("Model failures", "warn", paste0(summary_text, reason))
+  })
+  Filter(Negate(is.null), rows)
 }

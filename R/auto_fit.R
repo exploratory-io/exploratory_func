@@ -175,7 +175,8 @@ exp_auto_fit <- function(df,
                    time_limit = time_limit, trials_per_model = trials_per_model,
                    automatic_features = automatic_features, feature_selection = feature_selection,
                    seed = seed, max_nrow = max_nrow, rows_total = nrow(df), rows_used = nrow(prepared),
-                   rows_with_missing_numeric = auto_fit_rows_with_missing_numeric(train_data, predictor_cols))
+                   rows_with_missing_numeric = auto_fit_rows_with_missing_numeric(train_data, predictor_cols),
+                   date_predictors = auto_fit_date_predictors(df, predictor_cols))
   if (nrow(leaderboard) > 0) {
     leaderboard$holdout_score <- NA_real_
     leaderboard$holdout_score[winner_index] <- winner$score
@@ -236,6 +237,16 @@ validate_auto_fit_args <- function(df, target_col, predictor_cols, models, eval_
     stop("feature_selection = \"boruta\" is not supported by Auto Fit yet. Use \"permutation\" or \"none\".")
   }
   if (!feature_selection %in% c("permutation", "none")) stop("unsupported feature_selection.")
+}
+
+#' The predictors that are Date or POSIXct columns (the date column check of tidy_auto_fit).
+#' @param df The data frame passed to exp_auto_fit.
+#' @param predictor_cols The predictor column names.
+#' @return A character vector, empty when no predictor is a date.
+#' @noRd
+auto_fit_date_predictors <- function(df, predictor_cols) {
+  is_date <- vapply(predictor_cols, function(col) inherits(df[[col]], c("Date", "POSIXct")), logical(1))
+  unname(predictor_cols[is_date])
 }
 
 #' Regression, binary (logical, as the models treat it) or multiclass.

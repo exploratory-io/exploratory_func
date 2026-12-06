@@ -389,11 +389,142 @@ test_that("target_distribution: categorical targets only, ratio within each data
   }
 })
 
+AUTO_FIT_CORE_CHECKS <- c("Overfitting", "Sampling", "Missing values", "Failed candidates", "Time limit")
+
+# The leaderboard of a run with chosen rows, for the PRD 17 checks.
+checks_of <- function(x) tidy_auto_fit(x, type = "checks")
+check_row <- function(x, name) {
+  out <- checks_of(x)
+  out[out$check == name, , drop = FALSE]
+}
+
+test_that("checks: improvement over the best baseline against the winner's CV SD", {
+  x <- TIDIER_RESULTS$numeric # RMSE: lower is better.
+  lb <- x$leaderboard
+  win <- which(lb$rank %in% 1L)
+  base <- setdiff(which(lb$kind == "baseline"), win) # The winner may itself be a baseline.
+  expect_gt(length(base), 0)
+  # A search candidate wins by a margin well above its SD: pass.
+  lb$kind[win] <- "search"
+  lb$cv_score[win] <- 1; lb$cv_sd[win] <- 0.1
+  lb$cv_score[base] <- 2; lb$cv_sd[base] <- 0.1
+  x$leaderboard <- lb
+  row <- check_row(x, "Improvement vs noise")
+  expect_identical(row$result, "pass")
+  # An improvement smaller than the SD: warn, naming the noise.
+  lb$cv_sd[win] <- 5
+  x$leaderboard <- lb
+  row <- check_row(x, "Improvement vs noise")
+  expect_identical(row$result, "warn")
+  expect_match(row$message, "within the noise", fixed = TRUE)
+  # The baseline won: nothing to compare.
+  lb$kind[win] <- "baseline"
+  x$leaderboard <- lb
+  expect_identical(check_row(x, "Improvement vs noise")$result, "info")
+  # Higher is better (AUC): the improvement is the CV score above the baseline.
+  y <- TIDIER_RESULTS$logical
+  lb <- y$leaderboard
+  win <- which(lb$rank %in% 1L)
+  base <- setdiff(which(lb$kind == "baseline"), win)
+  expect_gt(length(base), 0)
+  lb$kind[win] <- "search"
+  lb$cv_score[win] <- 0.8; lb$cv_sd[win] <- 0.01
+  lb$cv_score[base] <- 0.7
+  y$leaderboard <- lb
+  expect_identical(check_row(y, "Improvement vs noise")$result, "pass")
+  lb$cv_score[base] <- 0.795
+  y$leaderboard <- lb
+  expect_identical(check_row(y, "Improvement vs noise")$result, "warn")
+})
+
+test_that("checks: leak suspicion from a near perfect score or one dominant feature", {
+  x <- TIDIER_RESULTS$logical # AUC.
+  x$winner$score <- 0.7
+  x$leaderboard$cv_score[x$leaderboard$rank %in% 1L] <- 0.7
+  x$winner$importance <- data.frame(variable = c("a", "b", "city"), importance = c(40, 35, 25))
+  row <- check_row(x, "Leak suspicion")
+  expect_identical(row$result, "pass")
+  expect_identical(row$message, "No column looks like it leaks the answer.")
+  # One column with more than half of the importance.
+  x$winner$importance <- data.frame(variable = c("a", "b", "city"), importance = c(70, 20, 10))
+  row <- check_row(x, "Leak suspicion")
+  expect_identical(row$result, "warn")
+  expect_match(row$message, "`a` has 70% of the total importance", fixed = TRUE)
+  # A near perfect holdout score.
+  x$winner$importance <- data.frame(variable = c("a", "b", "city"), importance = c(40, 35, 25))
+  x$winner$score <- 0.995
+  row <- check_row(x, "Leak suspicion")
+  expect_identical(row$result, "warn")
+  expect_match(row$message, "close to perfect", fixed = TRUE)
+  # A near perfect CV score of a metric where 0.99 means something else is no suspicion.
+  z <- TIDIER_RESULTS$numeric # RMSE.
+  z$winner$score <- 0.995
+  z$leaderboard$cv_score[z$leaderboard$rank %in% 1L] <- 0.995
+  z$winner$importance <- data.frame(variable = c("a", "b", "city"), importance = c(40, 35, 25))
+  expect_identical(check_row(z, "Leak suspicion")$result, "pass")
+  # A single feature has all the importance by definition: no suspicion.
+  z$winner$importance <- data.frame(variable = "a", importance = 10)
+  expect_identical(check_row(z, "Leak suspicion")$result, "pass")
+})
+
+test_that("checks: a date predictor with a random split is an info, other splits are not", {
+  x <- TIDIER_RESULTS$numeric
+  expect_equal(nrow(check_row(x, "Date column")), 0)
+  x$settings$date_predictors <- "when"
+  row <- check_row(x, "Date column")
+  expect_identical(row$result, "info")
+  expect_match(row$message, "when", fixed = TRUE)
+  x$settings$test_split_type <- "stratified"
+  expect_identical(check_row(x, "Date column")$result, "info")
+  x$settings$test_split_type <- "ordered"
+  expect_equal(nrow(check_row(x, "Date column")), 0)
+})
+
+test_that("auto_fit_date_predictors finds Date and POSIXct predictors only", {
+  df <- data.frame(d = as.Date("2024-01-01") + 0:2, t = as.POSIXct("2024-01-01", tz = "UTC") + 0:2, n = 1:3,
+                   s = c("a", "b", "c"), stringsAsFactors = FALSE)
+  expect_identical(auto_fit_date_predictors(df, c("d", "t", "n", "s")), c("d", "t"))
+  expect_identical(auto_fit_date_predictors(df, c("n", "s")), character(0))
+})
+
+test_that("checks: failed trials per model, all failed, and a model that never ran", {
+  x <- TIDIER_RESULTS$numeric
+  x$cancelled <- FALSE
+  lb <- x$leaderboard
+  expect_equal(nrow(check_row(x, "Model failures")), 0) # Nothing failed in the real run.
+  # One of the xgboost trials fails.
+  xgb <- which(lb$model == "xgboost")
+  lb$status[xgb[[1]]] <- "error"; lb$error[xgb[[1]]] <- "boom\nsecond line"
+  x$leaderboard <- lb
+  row <- check_row(x, "Model failures")
+  expect_equal(nrow(row), 1)
+  expect_identical(row$result, "warn")
+  expect_match(row$message, paste0("XGBoost: 1 of ", length(xgb), " trials failed."), fixed = TRUE)
+  expect_match(row$message, "Reason: boom second line", fixed = TRUE)
+  # Every trial of random forest fails.
+  rf <- which(lb$model == "random_forest")
+  lb$status[rf] <- "error"; lb$error[rf] <- "no luck"
+  x$leaderboard <- lb
+  out <- check_row(x, "Model failures")
+  expect_equal(nrow(out), 2)
+  expect_match(out$message[[2]], paste0("Random Forest: all trials failed (", length(rf), " of ", length(rf), ")."), fixed = TRUE)
+  # A model with no row at all: its package could not run.
+  x$settings$models <- c(x$settings$models, "catboost")
+  out <- check_row(x, "Model failures")
+  expect_equal(nrow(out), 3)
+  expect_match(out$message[[3]], "CatBoost: package unavailable or no trial ran, model not checked.", fixed = TRUE)
+  expect_identical(out$result[[3]], "warn")
+  # Incomplete rows are no trials.
+  lb$status[xgb] <- "incomplete"
+  x$leaderboard <- lb
+  expect_match(check_row(x, "Model failures")$message[[1]], "XGBoost: package unavailable", fixed = TRUE)
+})
+
 test_that("checks: pass, warn or info for each check", {
   for (target_type in names(TIDIER_RESULTS)) {
     x <- TIDIER_RESULTS[[target_type]]
     out <- expect_report_columns(x, "checks")
-    expect_identical(out$check, c("Overfitting", "Sampling", "Missing values", "Failed candidates", "Time limit"))
+    expect_identical(out$check, c(AUTO_FIT_CORE_CHECKS, "Improvement vs noise", "Leak suspicion"))
     expect_true(all(out$result %in% c("pass", "warn", "info")))
     expect_true(all(nzchar(out$message)))
   }
@@ -410,7 +541,7 @@ test_that("checks: pass, warn or info for each check", {
   x$winner$score <- winner_cv * 0.5 # AUC: a lower test score is worse.
   x$leaderboard$status[nrow(x$leaderboard)] <- "error"
   out <- tidy_auto_fit(x, type = "checks")
-  expect_identical(out$result, c("warn", "info", "warn", "warn", "pass"))
+  expect_identical(out$result[out$check %in% AUTO_FIT_CORE_CHECKS], c("warn", "info", "warn", "warn", "pass"))
   x$winner$score <- min(1, winner_cv * 1.5) # A better test score is no warning.
   expect_identical(tidy_auto_fit(x, type = "checks")$result[[1]], "pass")
   # Without a missing-flag candidate every candidate drops the same rows.
