@@ -1,0 +1,90 @@
+# Tests for the Japanese text table of the Auto Fit report cells (tam#41427 PRD gap 20).
+
+AUTO_FIT_JA_SOURCES <- c("auto_fit_tidiers.R", "auto_fit_ja.R")
+
+auto_fit_ja_source_path <- function(file) {
+  candidates <- c(file.path("R", file), file.path("..", "..", "R", file), system.file("R", file, package = "exploratory"))
+  found <- candidates[file.exists(candidates)]
+  if (length(found) == 0) NA_character_ else found[[1]]
+}
+
+# Every English text the tidiers pass to auto_fit_tr() / tr() as a literal, found by reading the source.
+auto_fit_ja_keys_used <- function() {
+  keys <- character(0)
+  for (file in "auto_fit_tidiers.R") {
+    path <- auto_fit_ja_source_path(file)
+    if (is.na(path)) next
+    lines <- readLines(path, warn = FALSE)
+    text <- paste(gsub("\r", "", lines), collapse = "\n")
+    # The first string literal after tr( or auto_fit_tr( ; strings may continue on the next line.
+    found <- gregexpr("(auto_fit_tr|[^_a-zA-Z.]tr)\\(\\s*\"((\\\\.|[^\"\\\\])*)\"", text, perl = TRUE)[[1]]
+    if (found[[1]] == -1) next
+    pieces <- regmatches(text, list(found))[[1]]
+    literals <- sub("^(auto_fit_tr|[^_a-zA-Z.]tr)\\(\\s*\"", "", pieces, perl = TRUE)
+    literals <- sub("\"$", "", literals)
+    keys <- c(keys, vapply(literals, function(lit) eval(parse(text = paste0("\"", lit, "\""))), character(1), USE.NAMES = FALSE))
+  }
+  unique(keys)
+}
+
+# The texts the tidiers pass to auto_fit_tr() through a vector or a variable, not a literal.
+auto_fit_ja_keys_indirect <- function() {
+  c(AUTO_FIT_SETTINGS_ITEMS, unname(AUTO_FIT_FEATURE_KIND_LABELS), AUTO_FIT_ROUNDS_SETTING,
+    AUTO_FIT_RANDOM_SPLITS, "ordered") # The split names shown in the Split value and the date column message.
+}
+
+placeholders <- function(text) sort(regmatches(text, gregexpr("\\{[A-Za-z_]+\\}", text))[[1]])
+
+test_that("the tidier source is found and its literal texts are discovered", {
+  skip_if(is.na(auto_fit_ja_source_path("auto_fit_tidiers.R")), "R/ source is not available")
+  keys <- auto_fit_ja_keys_used()
+  expect_gt(length(keys), 40)
+  expect_true(all(c("Overfitting", "Test vs CV gap", "Winner", "Kept") %in% keys))
+})
+
+test_that("every English text the tidiers use has a Japanese entry", {
+  skip_if(is.na(auto_fit_ja_source_path("auto_fit_tidiers.R")), "R/ source is not available")
+  needed <- unique(c(auto_fit_ja_keys_used(), auto_fit_ja_keys_indirect()))
+  missing <- setdiff(needed, names(AUTO_FIT_JA))
+  expect_identical(missing, character(0))
+  expect_false(anyDuplicated(names(AUTO_FIT_JA)) > 0)
+  expect_true(all(nzchar(AUTO_FIT_JA)))
+})
+
+test_that("a Japanese entry has the same placeholders as its English key, and is Japanese", {
+  for (key in names(AUTO_FIT_JA)) {
+    expect_identical(placeholders(AUTO_FIT_JA[[key]]), placeholders(key), info = key)
+    expect_true(grepl("[^ -~]", AUTO_FIT_JA[[key]]), info = key)
+  }
+})
+
+test_that("the R source of the Japanese text is ASCII only", {
+  for (file in AUTO_FIT_JA_SOURCES) {
+    path <- auto_fit_ja_source_path(file)
+    skip_if(is.na(path), "R/ source is not available")
+    bytes <- readBin(path, "raw", file.size(path))
+    expect_true(all(bytes < as.raw(128)), info = file)
+  }
+})
+
+test_that("auto_fit_tr fills placeholders in one pass and falls back to the English text", {
+  expect_identical(auto_fit_tr("Seed"), "Seed")
+  expect_identical(auto_fit_tr("Seed", "ja"), AUTO_FIT_JA[["Seed"]])
+  expect_identical(auto_fit_tr("Not in the table {x}", "ja", x = 3), "Not in the table 3")
+  expect_identical(auto_fit_tr("All {used} rows were used.", "en", used = "1,500"), "All 1,500 rows were used.")
+  # A value that looks like a placeholder is not filled again, and braces in a column name stay.
+  stress <- "col {n} {|}"
+  expect_identical(auto_fit_tr("`{column}` has {pct}% of the total importance", "en", column = stress, pct = 60),
+                   paste0("`", stress, "` has 60% of the total importance"))
+  expect_identical(auto_fit_tr("{model}: {n} of {total} trials failed.", "en", model = "{n}", n = 2, total = 5),
+                   "{n}: 2 of 5 trials failed.")
+  ja <- auto_fit_tr("{model}: {n} of {total} trials failed.", "ja", model = "XGBoost", n = 2, total = 5)
+  expect_match(ja, "^XGBoost: ")
+  expect_match(ja, "5")
+  expect_false(grepl("[{}]", ja))
+  # Numbers are written the way as.character() (and so paste0) writes them.
+  expect_identical(auto_fit_tr("{n} candidates failed and are not ranked.", "en", n = 3L), "3 candidates failed and are not ranked.")
+  expect_identical(auto_fit_tr("The test score ({test}) is worse than the CV score ({cv}) by more than {pct}%.", "en",
+                               test = signif(0.123456, 4), cv = signif(0.2, 4), pct = 0.1 * 100),
+                   "The test score (0.1235) is worse than the CV score (0.2) by more than 10%.")
+})

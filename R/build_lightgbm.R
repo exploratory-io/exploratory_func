@@ -1679,6 +1679,8 @@ exp_lightgbm <- function(df,
   } else if (test_rate == 1) {
     stop("test_rate must be less than 1")
   }
+  split <- parse_model_spec_arg(split, "split") # tam sends split and features as JSON text.
+  features <- parse_model_spec_arg(features, "features")
   split <- validate_split(split, test_rate, data = df)
   test_mode <- split_test_mode(split, test_rate)
   split_key_vals <- split_key_values(df, split)
