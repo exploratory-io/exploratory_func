@@ -540,3 +540,40 @@ test_that("a predictor column named like a model argument stays a predictor (hpc
     expect_setequal(unname(model$terms_mapping[intersect(model$x_names, names(model$terms_mapping))]), predictors)
   }
 })
+
+# tam#41427 F3: rows dropped for a missing target are not sampling.
+test_that("NA target rows are not reported as sampled, only max_nrow sampling is", {
+  set.seed(5)
+  n <- 90
+  dat <- data.frame(target = rnorm(n), x = rnorm(n), z = rnorm(n))
+  dat$target[c(3, 10, 22, 40, 41, 77)] <- NA
+  args <- list(models = "xgboost", test_rate = 0.2, cv_folds = 2, trials_per_model = 0,
+               automatic_features = character(0), feature_selection = "none", time_limit = 60, seed = 3)
+
+  unsampled <- rlang::exec(exp_auto_fit, df = dat, target = rlang::sym("target"),
+                           x = rlang::sym("x"), z = rlang::sym("z"), !!!args)
+  expect_false(unsampled$sampled)
+  expect_equal(unsampled$settings$rows_total, 90)
+  expect_equal(unsampled$settings$rows_used, 84)
+  expect_equal(unsampled$settings$rows_missing_target, 6)
+
+  sampled <- rlang::exec(exp_auto_fit, df = dat, target = rlang::sym("target"),
+                         x = rlang::sym("x"), z = rlang::sym("z"), !!!args, max_nrow = 60)
+  expect_true(sampled$sampled)
+  expect_equal(sampled$settings$rows_total, 90)
+  expect_equal(sampled$settings$rows_used + sampled$settings$rows_missing_target, 60)
+
+  # Exactly max_nrow rows is not sampling either.
+  exact <- rlang::exec(exp_auto_fit, df = dat, target = rlang::sym("target"),
+                       x = rlang::sym("x"), z = rlang::sym("z"), !!!args, max_nrow = 90)
+  expect_false(exact$sampled)
+})
+
+# tam#41427 F6: a Date / datetime target is not a classification label.
+test_that("exp_auto_fit rejects a Date or datetime target with a clear message", {
+  dat <- data.frame(x = rnorm(30), z = rnorm(30))
+  dat$when <- as.Date("2024-01-01") + seq_len(30)
+  expect_error(exp_auto_fit(dat, when, x, z, models = "xgboost"), "Date or datetime")
+  dat$when <- as.POSIXct("2024-01-01 00:00:00", tz = "UTC") + 3600 * seq_len(30)
+  expect_error(exp_auto_fit(dat, when, x, z, models = "xgboost"), "Date or datetime")
+})

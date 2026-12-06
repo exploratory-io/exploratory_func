@@ -16,11 +16,21 @@
 auto_fit_prepare_data <- function(df, target, max_nrow = 50000, seed = 1) {
   target_col <- tidyselect::vars_select(names(df), !!rlang::enquo(target))
   data <- df
-  if (nrow(data) > max_nrow) {
+  if (auto_fit_is_sampled(df, max_nrow)) {
     keep <- with_split_seed(seed, sample.int(nrow(data), max_nrow))
     data <- data[sort(keep), , drop = FALSE]
   }
   data <- data[!is.na(data[[target_col]]), , drop = FALSE]
   data[[ROW_ID_COL]] <- seq_len(nrow(data))
   data
+}
+
+#' Whether auto_fit_prepare_data() draws a sample of df: only when df has more rows than max_nrow.
+#' Rows removed for a missing target are not sampling.
+#' @param df The data frame passed to exp_auto_fit.
+#' @param max_nrow Maximum number of rows.
+#' @return TRUE or FALSE.
+#' @noRd
+auto_fit_is_sampled <- function(df, max_nrow) {
+  nrow(df) > max_nrow
 }

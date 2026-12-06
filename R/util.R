@@ -878,6 +878,43 @@ sample_df_index <- function(df, rate, seed = NULL, ordered = FALSE, stratify_by 
   }
 }
 
+#' Pick the rows of the inner early-stopping validation slice (the "watchlist") of a boosting model.
+#'
+#' A plain random draw of a small slice can miss a rare class: a one-class validation set has no AUC
+#' (NaN), which makes the early-stopping callback of xgboost fail ("missing value where TRUE/FALSE
+#' needed"), and for lightgbm / catboost it silently makes the validation metric meaningless. So the
+#' slice is the plain random draw (`size` rows, as before) whenever both the slice and the remainder
+#' still hold at least two distinct values of y. Otherwise it is redrawn so that every value of y with
+#' two or more rows puts one row into the slice (and a value with exactly two rows keeps the other one
+#' in the remainder), the rest of the slice being random. When even that cannot give two values on both
+#' sides (the other values have a single row each), it is NULL, meaning "train without a validation slice".
+#' @param y Target values (no NA) of the training rows.
+#' @param rate Ratio of the validation slice, 0 < rate < 1.
+#' @param size Rows in the plain random draw; ceiling(n * rate) by default (catboost has always used floor).
+#' @return Integer row indices of the validation slice, or NULL when no usable slice exists.
+#' @noRd
+watchlist_validation_index <- function(y, rate, size = ceiling(length(y) * rate)) {
+  n <- length(y)
+  needed <- min(2L, dplyr::n_distinct(y))
+  usable <- function(index) {
+    length(index) > 0 && length(index) < n &&
+      dplyr::n_distinct(y[index]) >= needed && dplyr::n_distinct(y[-index]) >= needed
+  }
+  index <- sample(seq(n), size)
+  if (usable(index)) {
+    return(index)
+  }
+  key <- match(as.character(y), unique(as.character(y)))
+  key_sizes <- tabulate(key)
+  # Pick `k` of the values of `x` at random (sample(x, k) would treat a single number as 1:x).
+  pick <- function(x, k) x[sample.int(length(x), min(k, length(x)))]
+  seeds <- pick(which(key_sizes >= 2), size)
+  index <- vapply(seeds, function(k) pick(which(key == k), 1L), integer(1))
+  spare <- setdiff(which(key_sizes[key] >= 3), index)
+  index <- c(index, pick(spare, size - length(index)))
+  if (usable(index)) index else NULL
+}
+
 #' Allowed values of split$method for resolve_test_index().
 SPLIT_METHODS <- c("random", "stratified", "ordered", "group", "column", "row_ids")
 

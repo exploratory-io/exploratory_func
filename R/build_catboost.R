@@ -421,13 +421,16 @@ fml_catboost <- function(data,
       validation_data <- valid_data[[1]]
     }
   } else if (watchlist_rate > 0 && nrow(df_for_model) > 1) {
-    validation_index <- sample_df_index(df_for_model, rate = watchlist_rate, ordered = FALSE)
-    validation_data <- safe_slice(df_for_model, validation_index, remove = FALSE)
-    validation_weight <- if (!is.null(weight)) weight[validation_index] else NULL
-    df_for_model <- safe_slice(df_for_model, validation_index, remove = TRUE)
-    weight <- if (!is.null(weight)) weight[-validation_index] else NULL
-    y <- df_for_model[[y_name]]
-    prepared <- catboost_prepare_predictor_frame(df_for_model, predictor_cols)
+    # The validation slice keeps both classes (NULL: no usable slice, train without one; tam#41427 F2).
+    validation_index <- watchlist_validation_index(y, watchlist_rate, size = floor(length(y) * watchlist_rate))
+    if (!is.null(validation_index)) {
+      validation_data <- safe_slice(df_for_model, validation_index, remove = FALSE)
+      validation_weight <- if (!is.null(weight)) weight[validation_index] else NULL
+      df_for_model <- safe_slice(df_for_model, validation_index, remove = TRUE)
+      weight <- if (!is.null(weight)) weight[-validation_index] else NULL
+      y <- df_for_model[[y_name]]
+      prepared <- catboost_prepare_predictor_frame(df_for_model, predictor_cols)
+    }
   }
 
   learn_pool <- catboost_load_pool(

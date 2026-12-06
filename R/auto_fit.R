@@ -175,6 +175,7 @@ exp_auto_fit <- function(df,
                    time_limit = time_limit, trials_per_model = trials_per_model,
                    automatic_features = automatic_features, feature_selection = feature_selection,
                    seed = seed, max_nrow = max_nrow, rows_total = nrow(df), rows_used = nrow(prepared),
+                   rows_missing_target = min(nrow(df), max_nrow) - nrow(prepared), # Rows left after sampling that had no target.
                    rows_with_missing_numeric = auto_fit_rows_with_missing_numeric(train_data, predictor_cols),
                    date_predictors = auto_fit_date_predictors(df, predictor_cols))
   if (nrow(leaderboard) > 0) {
@@ -196,7 +197,7 @@ exp_auto_fit <- function(df,
     seed = seed,
     holdout_row_ids = holdout_ids,
     fold_row_ids = lapply(folds, `[[`, "test_row_ids"),
-    sampled = nrow(prepared) < nrow(df),
+    sampled = auto_fit_is_sampled(df, max_nrow), # Rows dropped for a missing target are not sampling (tam#41427 F3).
     elapsed_seconds = as.numeric(difftime(Sys.time(), started, units = "secs")),
     cancelled = !is.null(cancel_callback) && isTRUE(cancel_callback()),
     # What tidy_auto_fit reads besides the above (tam#41427 R-8).
@@ -219,6 +220,9 @@ validate_auto_fit_args <- function(df, target_col, predictor_cols, models, eval_
                                    trials_per_model, automatic_features, feature_selection) {
   if (!is.data.frame(df) || nrow(df) < 2) stop("df must contain at least two rows.")
   if (length(target_col) != 1 || !target_col %in% names(df)) stop("target must name one column in df.")
+  if (!(is.numeric(df[[target_col]]) || is.logical(df[[target_col]]) || is.character(df[[target_col]]) || is.factor(df[[target_col]]))) {
+    stop("target must be a numeric, logical, character or factor column, not a Date or datetime.")
+  }
   if (length(predictor_cols) == 0) stop("at least one predictor is required.")
   if (any(predictor_cols == ROW_ID_COL)) stop(".row_id is reserved by Auto Fit and cannot be a predictor.")
   if (!is.character(models) || length(models) == 0 || any(!models %in% AUTO_FIT_MODELS)) {

@@ -3309,3 +3309,35 @@ test_that("add_response", {
   expect_equal(nrow(result3), 0)
   expect_true("predicted_response" %in% names(result3))
 })
+
+# The inner early-stopping validation slice of xgboost / lightgbm / catboost (tam#41427 F2).
+test_that("watchlist_validation_index keeps both classes in the slice and the remainder", {
+  targets <- list(c(rep(1, 8), rep(0, 182)), c(rep(1, 2), rep(0, 188)), c(rep("a", 3), rep("b", 4), rep("c", 183)))
+  for (y in targets) {
+    for (seed in 1:40) {
+      set.seed(seed)
+      index <- exploratory:::watchlist_validation_index(y, 0.1)
+      expect_false(is.null(index))
+      expect_gte(length(unique(y[index])), 2)
+      expect_gte(length(unique(y[-index])), 2)
+    }
+  }
+})
+
+test_that("watchlist_validation_index keeps the plain random draw when it already holds both classes", {
+  y <- c(rep(1, 100), rep(0, 100))
+  set.seed(3)
+  expected <- sample(seq(length(y)), ceiling(length(y) * 0.1))
+  set.seed(3)
+  expect_equal(exploratory:::watchlist_validation_index(y, 0.1), expected)
+})
+
+test_that("watchlist_validation_index returns NULL when no slice can hold both classes", {
+  # A lone positive row: it cannot sit in both the slice and the remainder.
+  y <- c(1, rep(0, 99))
+  set.seed(1)
+  expect_null(exploratory:::watchlist_validation_index(y, 0.1))
+  # A single class has nothing to separate, the plain draw is fine.
+  set.seed(1)
+  expect_length(exploratory:::watchlist_validation_index(rep(0, 50), 0.1), 5)
+})

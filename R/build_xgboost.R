@@ -64,12 +64,17 @@ fml_xgboost <- function(data, formula, nrounds= 10, weights = NULL, watchlist_ra
     })
     weight <- model.weights(df_for_model_matrix)
 
-    ret <- if(watchlist_rate != 0.0) {
+    # The validation slice keeps both classes (NULL: no usable slice, train without one; tam#41427 F2).
+    watch_index <- NULL
+    if (watchlist_rate != 0.0) {
       if (watchlist_rate < 0 ||  1 <= watchlist_rate) {
         stop("watchlist_rate must be between 0 and 1")
       }
+      watch_index <- watchlist_validation_index(y, watchlist_rate)
+    }
+    ret <- if(!is.null(watch_index)) {
       # create validation data set
-      index <- sample(seq(nrow(md_mat)), ceiling(nrow(md_mat) * watchlist_rate))
+      index <- watch_index
       watch_weight <- if (!is.null(weight)) weight[index] else NULL
       train_weight <- if (!is.null(weight)) weight[-index] else NULL
       watch_mat <- xgboost::xgb.DMatrix(data = safe_slice(md_mat ,index), label = y[index], weight = watch_weight)

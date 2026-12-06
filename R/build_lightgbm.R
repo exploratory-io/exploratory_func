@@ -443,11 +443,16 @@ fml_lightgbm <- function(data, formula, nrounds = 10, weights = NULL, watchlist_
   }
   valid_data <- normalize_valid_data(valid_data)
 
-  booster <- if (watchlist_rate != 0.0) {
+  # The validation slice keeps both classes (NULL: no usable slice, train without one; tam#41427 F2).
+  watch_index <- NULL
+  if (watchlist_rate != 0.0) {
     if (watchlist_rate < 0 || 1 <= watchlist_rate) {
       stop("watchlist_rate must be between 0 and 1")
     }
-    index <- sample(seq(nrow(md_mat)), ceiling(nrow(md_mat) * watchlist_rate))
+    watch_index <- watchlist_validation_index(y, watchlist_rate)
+  }
+  booster <- if (!is.null(watch_index)) {
+    index <- watch_index
 
     watch_mat <- safe_slice(md_mat, index)
     train_mat <- safe_slice(md_mat, index, remove = TRUE)
@@ -548,7 +553,7 @@ fml_lightgbm <- function(data, formula, nrounds = 10, weights = NULL, watchlist_
     tryCatch({
       if (exists("lgb.get.eval.result", asNamespace("lightgbm"), inherits = FALSE)) {
         # Determine dataset names based on watchlist_rate
-        dataset_names <- if (watchlist_rate != 0.0) {
+        dataset_names <- if (!is.null(watch_index)) {
           c("train", "validation")
         } else {
           c("train")
