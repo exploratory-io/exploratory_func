@@ -122,16 +122,21 @@ exp_auto_fit <- function(df,
         kind <- "search"
         if (step == 1L) {
           specs <- auto_fit_model_features(feature_specs, model_name)
-          selection[[model_name]] <- list(candidates = specs, importance = NULL, output_columns = list())
+          candidates <- specs
+          fold_importance <- NULL
+          output_columns <- list()
           if (feature_selection != "none" && length(specs) > 0) {
             specs <- auto_fit_select_features(run, model_name, specs, seed)
-            selection[[model_name]]$importance <- attr(specs, "fold_importance")
-            selection[[model_name]]$output_columns <- attr(specs, "output_columns")
+            fold_importance <- attr(specs, "fold_importance")
+            output_columns <- attr(specs, "output_columns")
             attributes(specs) <- NULL
-            if (auto_fit_should_stop(started, time_limit, cancel_callback)) {
-              stopped <- TRUE
-              break
-            }
+          }
+          selection[[model_name]] <- list(candidates = candidates, kept = vapply(specs, function(s) s$name, character(1)),
+                                          importance = fold_importance, output_columns = output_columns)
+          if (feature_selection != "none" && length(candidates) > 0 &&
+              auto_fit_should_stop(started, time_limit, cancel_callback)) {
+            stopped <- TRUE
+            break
           }
           selected[[model_name]] <- specs
         }
@@ -656,11 +661,18 @@ auto_fit_evaluate_holdout <- function(data, target_col, predictor_cols, recipe, 
     params$nrounds_fixed <- max(1L, as.integer(stats::median(cv_rounds)))
   }
   # score_only = FALSE: the winner's permutation importance on its training rows comes from this
-  # one fit (tidy_auto_fit "winner_importance"). The test score is the same as with TRUE.
-  model_df <- auto_fit_call_model(data, target_col, predictor_cols, recipe$model, params,
-                                  recipe$features, split, recipe$seed, score_only = FALSE)
+  # one fit (tidy_auto_fit "winner_importance"). The test score is the same as with TRUE. If the
+  # importance or partial dependence step fails, the score-only fit still gives the run its score.
+  model_df <- tryCatch(
+    auto_fit_call_model(data, target_col, predictor_cols, recipe$model, params,
+                        recipe$features, split, recipe$seed, score_only = FALSE),
+    error = function(e) NULL)
+  importance <- if (is.null(model_df)) NULL else tryCatch(as.data.frame(rf_importance(model_df)), error = function(e) NULL)
+  if (is.null(model_df)) {
+    model_df <- auto_fit_call_model(data, target_col, predictor_cols, recipe$model, params,
+                                    recipe$features, split, recipe$seed, score_only = TRUE)
+  }
   test_row <- auto_fit_test_evaluation(model_df, metric)
-  importance <- tryCatch(as.data.frame(rf_importance(model_df)), error = function(e) NULL)
   list(score = test_row[[metric$column]][[1]], metrics = test_row, importance = importance)
 }
 

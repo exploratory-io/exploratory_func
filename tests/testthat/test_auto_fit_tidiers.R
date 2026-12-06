@@ -130,7 +130,8 @@ test_that("leaderboard: keys, ranks and hidden JSON fields for three target type
       original <- x$recipes[[lb$candidate_index[[search]]]]$params
       for (key in names(params)) expect_equal(params[[key]], original[[key]], tolerance = 1e-12, info = key)
     }
-    expect_true(all(is.na(lb$recipe)), info = info) # No auto_fit_recipe_args in this build.
+    testthat::local_mocked_bindings(auto_fit_recipe_fn = function() NULL)
+    expect_true(all(is.na(tidy_auto_fit(x, type = "leaderboard")$recipe)), info = info) # Without auto_fit_recipe_args.
     top <- tidy_auto_fit(x, type = "leaderboard", top_n = 2)
     expect_equal(top$rank, 1:2, info = info)
   }
@@ -166,15 +167,17 @@ test_that("leaderboard: error rows are listed unranked, incomplete rows are not 
 
 test_that("recipe: delegates to auto_fit_recipe_args, and stops without it", {
   x <- TIDIER_RESULTS$logical
-  expect_false(exists("auto_fit_recipe_args", mode = "function"))
-  expect_error(tidy_auto_fit(x, type = "recipe"), "auto_fit_recipe_args")
+  local({
+    testthat::local_mocked_bindings(auto_fit_recipe_fn = function() NULL)
+    expect_error(tidy_auto_fit(x, type = "recipe"), "auto_fit_recipe_args")
+  })
   seen <- new.env()
-  assign("auto_fit_recipe_args", function(x, candidate) {
+  stub <- function(x, candidate) {
     seen$x <- x
     seen$candidate <- candidate
     list(`function` = "exp_xgboost", args = list(eta = 0.123456789), expected = list(holdout_score = NULL))
-  }, envir = globalenv())
-  on.exit(rm("auto_fit_recipe_args", envir = globalenv()), add = TRUE)
+  }
+  testthat::local_mocked_bindings(auto_fit_recipe_fn = function() stub)
   winner <- x$leaderboard$candidate_index[x$leaderboard$rank %in% 1L]
   out <- tidy_auto_fit(x, type = "recipe", pretty.name = TRUE)
   expect_identical(names(out), c("candidate_index", "recipe"))
@@ -186,11 +189,15 @@ test_that("recipe: delegates to auto_fit_recipe_args, and stops without it", {
   expect_null(recipe$expected$holdout_score)
   expect_identical(tidy_auto_fit(x, type = "recipe", candidate = 2L)$candidate_index, 2L)
   # JSON text from auto_fit_recipe_args passes through as is.
-  assign("auto_fit_recipe_args", function(x, candidate) "{\"function\":\"exp_rf\"}", envir = globalenv())
+  stub <- function(x, candidate) "{\"function\":\"exp_rf\"}"
   expect_identical(tidy_auto_fit(x, type = "recipe")$recipe, "{\"function\":\"exp_rf\"}")
   # The leaderboard's hidden recipe column comes from the same function.
   lb <- tidy_auto_fit(x, type = "leaderboard")
   expect_true(all(lb$recipe == "{\"function\":\"exp_rf\"}"))
+})
+
+test_that("auto_fit_recipe_fn finds auto_fit_recipe_args only when it exists", {
+  expect_identical(is.null(auto_fit_recipe_fn()), !exists("auto_fit_recipe_args", mode = "function"))
 })
 
 test_that("model_best: the best row per model and kind, search first", {
@@ -248,9 +255,21 @@ test_that("features: original and automatic features with status and importance"
     expect_true(is.numeric(out$importance_mean) && is.numeric(out$importance_sd))
     expect_true(any(is.finite(out$importance_mean)), info = info)
     automatic <- out[out$kind != "Original", ]
-    kept <- vapply(x$winner_recipe$features, function(f) f$name, character(1))
-    expect_setequal(automatic$feature[automatic$status == "Kept"], kept)
+    expect_setequal(automatic$feature[automatic$status == "Kept"], x$selection[[x$winner_recipe$model]]$kept)
     expect_true(all(nzchar(out$description)))
+  }
+  # Status comes from the winner model's selection, also when its baseline (no features) wins.
+  for (target_type in names(TIDIER_RESULTS)) {
+    x <- TIDIER_RESULTS[[target_type]]
+    model_name <- x$winner_recipe$model
+    selection <- x$selection[[model_name]]
+    baseline <- x$leaderboard$candidate_index[x$leaderboard$model == model_name & x$leaderboard$kind == "baseline"]
+    x$winner_recipe <- x$recipes[[baseline]]
+    expect_length(x$winner_recipe$features, 0)
+    out <- tidy_auto_fit(x, type = "features")
+    automatic <- out[out$kind != "Original", ]
+    expect_setequal(automatic$feature, vapply(selection$candidates, function(f) f$name, character(1)))
+    expect_setequal(automatic$feature[automatic$status == "Kept"], selection$kept)
   }
   # The stress-named predictor with missing values gets a missing flag candidate.
   out <- tidy_auto_fit(TIDIER_RESULTS$logical, type = "features")
@@ -284,20 +303,35 @@ test_that("winner_importance: the refit winner's permutation importance, scaled 
   }
 })
 
-test_that("the winner's holdout score is the same with the importance refit", {
-  x <- TIDIER_RESULTS$numeric
+test_that("the importance refit does not change the test score (xgboost and random forest)", {
   dat <- tidier_data()
-  dat[[STRESS]] <- NULL
-  names(dat)[names(dat) == "y"] <- STRESS
-  prepared <- auto_fit_prepare_data(dat, !!rlang::sym(STRESS), seed = 5)
-  recipe <- x$winner_recipe
-  params <- recipe$params
-  if (recipe$model %in% c("xgboost", "lightgbm", "catboost")) params$nrounds_fixed <- max(1L, as.integer(stats::median(recipe$cv_rounds)))
-  model_df <- suppressWarnings(auto_fit_call_model(prepared, STRESS, c("a", "b", "city"), recipe$model, params,
-                                                   recipe$features, list(method = "row_ids", test_row_ids = x$holdout_row_ids),
-                                                   recipe$seed, score_only = TRUE))
+  prepared <- auto_fit_prepare_data(dat, y, seed = 5)
+  split <- list(method = "row_ids", test_row_ids = prepared$.row_id[1:40])
   metric <- list(name = "rmse", column = "root_mean_square_error")
-  expect_equal(auto_fit_test_evaluation(model_df, metric)$root_mean_square_error, x$winner$score)
+  for (model_name in c("xgboost", "random_forest")) {
+    params <- if (model_name == "xgboost") list(nrounds_fixed = 15L) else list()
+    fit <- function(score_only) {
+      suppressWarnings(auto_fit_call_model(prepared, "y", c("a", "b", "city", STRESS), model_name, params,
+                                           NULL, split, 5, score_only = score_only))
+    }
+    expect_equal(auto_fit_test_evaluation(fit(FALSE), metric)$root_mean_square_error,
+                 auto_fit_test_evaluation(fit(TRUE), metric)$root_mean_square_error, info = model_name)
+  }
+})
+
+test_that("a failing importance refit falls back to the score-only fit", {
+  dat <- tidier_data()
+  prepared <- auto_fit_prepare_data(dat, y, seed = 5)
+  recipe <- list(model = "xgboost", params = list(), features = NULL, seed = 5, cv_rounds = c(10, 12))
+  metric <- list(name = "rmse", column = "root_mean_square_error")
+  original <- auto_fit_call_model
+  testthat::local_mocked_bindings(auto_fit_call_model = function(..., score_only = TRUE) {
+    if (!score_only) stop("partial dependence failed")
+    original(..., score_only = score_only)
+  })
+  out <- suppressWarnings(auto_fit_evaluate_holdout(prepared, "y", c("a", "b"), recipe, prepared$.row_id[1:40], metric))
+  expect_true(is.finite(out$score))
+  expect_null(out$importance)
 })
 
 test_that("winner_params: the winner's settings and rounds as text", {
@@ -363,16 +397,25 @@ test_that("checks: pass, warn or info for each check", {
     expect_true(all(out$result %in% c("pass", "warn", "info")))
     expect_true(all(nzchar(out$message)))
   }
-  out <- tidy_auto_fit(TIDIER_RESULTS$logical, type = "checks")
-  expect_identical(out$result[out$check == "Missing values"], "warn") # b and the stress column have NAs.
-  expect_identical(out$result[out$check == "Sampling"], "pass")
   x <- TIDIER_RESULTS$logical
+  expect_identical(tidy_auto_fit(x, type = "checks")$result[[2]], "pass") # Not sampled.
+  # b and the stress column have NAs: a missing-flag candidate is scored on more rows than the baseline.
+  x$recipes[[1]]$features <- list(list(name = "auto_b_missing", kind = "missing_flag", source = "b", params = list()))
+  out <- tidy_auto_fit(x, type = "checks")
+  expect_identical(out$result[[3]], "warn")
+  expect_match(out$message[[3]], paste(x$settings$rows_with_missing_numeric, "fewer rows"), fixed = TRUE)
   x$sampled <- TRUE
   x$settings$rows_total <- 312400
-  x$winner$score <- x$winner$score * 2
+  winner_cv <- x$leaderboard$cv_score[x$leaderboard$rank %in% 1L]
+  x$winner$score <- winner_cv * 0.5 # AUC: a lower test score is worse.
   x$leaderboard$status[nrow(x$leaderboard)] <- "error"
   out <- tidy_auto_fit(x, type = "checks")
   expect_identical(out$result, c("warn", "info", "warn", "warn", "pass"))
+  x$winner$score <- min(1, winner_cv * 1.5) # A better test score is no warning.
+  expect_identical(tidy_auto_fit(x, type = "checks")$result[[1]], "pass")
+  # Without a missing-flag candidate every candidate drops the same rows.
+  x$recipes <- lapply(x$recipes, function(r) { r$features <- list(); r })
+  expect_identical(tidy_auto_fit(x, type = "checks")$result[[3]], "pass")
   expect_match(out$message[[2]], "312,400 in total", fixed = TRUE)
 })
 

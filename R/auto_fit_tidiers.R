@@ -190,13 +190,19 @@ auto_fit_json_features <- function(specs) {
   as.character(jsonlite::toJSON(items, auto_unbox = TRUE, null = "null", na = "null", digits = NA))
 }
 
-#' The recipe JSON of a candidate from auto_fit_recipe_args (R-5), or NA when that function is
+#' auto_fit_recipe_args (R-5, a separate change), or NULL when this build does not have it yet.
+#' @noRd
+auto_fit_recipe_fn <- function() {
+  if (exists("auto_fit_recipe_args", mode = "function")) get("auto_fit_recipe_args", mode = "function") else NULL
+}
+
+#' The recipe JSON of a candidate from auto_fit_recipe_args, or NA when that function is
 #' not in this build or fails for the candidate.
 #' @noRd
 auto_fit_recipe_json <- function(x, candidate_index) {
-  if (!exists("auto_fit_recipe_args", mode = "function")) return(NA_character_)
-  tryCatch(auto_fit_recipe_as_json(get("auto_fit_recipe_args", mode = "function")(x, candidate_index)),
-           error = function(e) NA_character_)
+  fn <- auto_fit_recipe_fn()
+  if (is.null(fn)) return(NA_character_)
+  tryCatch(auto_fit_recipe_as_json(fn(x, candidate_index)), error = function(e) NA_character_)
 }
 
 #' auto_fit_recipe_args may return JSON text or a list; the table holds JSON text.
@@ -239,7 +245,8 @@ auto_fit_tidy_leaderboard <- function(x, top_n) {
 #' type = "recipe": delegates to auto_fit_recipe_args (R-5), which owns the recipe shape.
 #' @noRd
 auto_fit_tidy_recipe <- function(x, candidate) {
-  if (!exists("auto_fit_recipe_args", mode = "function")) {
+  fn <- auto_fit_recipe_fn()
+  if (is.null(fn)) {
     stop("tidy_auto_fit(type = \"recipe\") needs auto_fit_recipe_args(), which this version of the exploratory package does not have.")
   }
   if (is.null(candidate)) {
@@ -247,7 +254,7 @@ auto_fit_tidy_recipe <- function(x, candidate) {
     if (is.null(winner)) stop("This Auto Fit run has no winner. Pass candidate to get a candidate's recipe.")
     candidate <- winner$candidate_index
   }
-  recipe <- get("auto_fit_recipe_args", mode = "function")(x, candidate)
+  recipe <- fn(x, candidate)
   data.frame(candidate_index = as.integer(candidate), recipe = auto_fit_recipe_as_json(recipe),
              stringsAsFactors = FALSE)
 }
@@ -320,7 +327,8 @@ auto_fit_tidy_features <- function(x) {
   if (is.null(winner) || is.null(x$settings)) return(empty)
   selection <- x$selection[[winner$model]]
   candidates <- if (is.null(selection)) winner$features else selection$candidates
-  kept_names <- vapply(winner$features, function(spec) spec$name, character(1))
+  # Kept or dropped by the winner model's feature selection, also when its baseline won.
+  kept_names <- if (!is.null(selection$kept)) selection$kept else vapply(winner$features, function(spec) spec$name, character(1))
   fitted <- if (is.null(winner$feature_state)) list() else winner$feature_state$features
   fitted_names <- vapply(fitted, function(f) f$name, character(1))
   described <- if (length(fitted) == 0) NULL else describe_feature_spec(winner$feature_state)
@@ -469,9 +477,11 @@ auto_fit_tidy_checks <- function(x) {
   } else if (is.null(holdout) || !is.finite(holdout)) {
     check("Overfitting", "info", "There are no test rows, so the CV score was not checked against a test score.")
   } else {
-    gap <- abs(holdout - winner$cv_score) / max(abs(winner$cv_score), .Machine$double.eps)
-    if (gap > AUTO_FIT_OVERFIT_TOLERANCE) {
-      check("Overfitting", "warn", paste0("The test score (", signif(holdout, 4), ") differs from the CV score (",
+    # Only a test score worse than the CV score is a warning.
+    worse_by <- (if (auto_fit_tidy_higher_is_better(x)) winner$cv_score - holdout else holdout - winner$cv_score) /
+      max(abs(winner$cv_score), .Machine$double.eps)
+    if (worse_by > AUTO_FIT_OVERFIT_TOLERANCE) {
+      check("Overfitting", "warn", paste0("The test score (", signif(holdout, 4), ") is worse than the CV score (",
                                           signif(winner$cv_score, 4), ") by more than ", AUTO_FIT_OVERFIT_TOLERANCE * 100, "%."))
     } else {
       check("Overfitting", "pass", "CV and test scores are close.")
@@ -485,11 +495,13 @@ auto_fit_tidy_checks <- function(x) {
     } else {
       check("Sampling", "pass", paste0("All ", format(s$rows_used, big.mark = ","), " rows were used."))
     }
+    # The rows differ only when a listed candidate keeps them with a missing flag (design C8).
     missing <- s$rows_with_missing_numeric
-    rows[[length(rows) + 1L]] <- if (!is.null(missing) && missing > 0) {
+    flagged <- any(vapply(x$recipes, function(r) any(vapply(r$features, function(f) f$kind == "missing_flag", logical(1))), logical(1)))
+    rows[[length(rows) + 1L]] <- if (!is.null(missing) && missing > 0 && flagged) {
       check("Missing values", "warn", paste0("The baseline was scored on ", format(missing, big.mark = ","), " fewer rows."))
     } else {
-      check("Missing values", "pass", "No numeric predictor has missing values in the training rows.")
+      check("Missing values", "pass", "Every candidate was scored on the same rows.")
     }
   }
   lb <- x$leaderboard
