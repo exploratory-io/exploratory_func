@@ -16,17 +16,26 @@ AUTO_FIT_EARLY_STOPPING_ROUNDS <- 20L
 
 # The single source of truth for eval_metric: the rf_evaluation_training_and_test column
 # it reads, the target types it applies to (PRD 7) and which way is better (PRD 8.4).
+# report = TRUE: the column only exists when the evaluation is asked for report_metrics (mae,
+# pr_auc, balanced_accuracy); macro_auc is added by auto_fit_test_evaluation itself, since the
+# package computes a multiclass macro AUC for no learner Auto Fit uses.
 AUTO_FIT_METRICS <- list(
   rmse = list(column = "root_mean_square_error", target_types = "regression", higher_is_better = FALSE),
-  mae = list(column = "mean_absolute_error", target_types = "regression", higher_is_better = FALSE),
+  mae = list(column = "mean_absolute_error", target_types = "regression", higher_is_better = FALSE, report = TRUE),
   r2 = list(column = "r_squared", target_types = "regression", higher_is_better = TRUE),
   auc = list(column = "auc", target_types = "binary", higher_is_better = TRUE),
   f1 = list(column = "f_score", target_types = "binary", higher_is_better = TRUE),
   accuracy = list(column = "accuracy_rate", target_types = c("binary", "multiclass"), higher_is_better = TRUE),
-  aucpr = list(column = "pr_auc", target_types = "binary", higher_is_better = TRUE),
-  balanced_accuracy = list(column = "balanced_accuracy", target_types = "binary", higher_is_better = TRUE),
-  macro_auc = list(column = "macro_auc", target_types = "multiclass", higher_is_better = TRUE)
+  aucpr = list(column = "pr_auc", target_types = "binary", higher_is_better = TRUE, report = TRUE),
+  balanced_accuracy = list(column = "balanced_accuracy", target_types = "binary", higher_is_better = TRUE, report = TRUE),
+  macro_auc = list(column = "macro_auc", target_types = "multiclass", higher_is_better = TRUE, report = TRUE)
 )
+# What a report_metrics evaluation adds to the default columns (renames aside): auto_fit_test_evaluation
+# drops all of them but the run's own column, so every run keeps the same winner_metrics rows.
+AUTO_FIT_REPORT_ONLY_COLUMNS <- c("mean_absolute_error", "mean_error", "pr_auc", "average_precision",
+                                  "balanced_accuracy", "specificity", "macro_roc_auc", "macro_pr_auc")
+# The report_metrics evaluation names these differently from the default one; the default name is kept.
+AUTO_FIT_REPORT_RENAMES <- c(roc_auc = "auc")
 AUTO_FIT_DEFAULT_METRICS <- c(regression = "rmse", binary = "auc", multiclass = "accuracy")
 
 #' Run a reproducible Auto Fit search over the existing tree models
@@ -275,7 +284,9 @@ auto_fit_resolve_metric <- function(target, eval_metric) {
 }
 
 #' Sort the leaderboard and number the ok rows (PRD 8.4): the better mean cv_score
-#' first, ties to the smaller cv_sd, then the shorter time, then the earlier candidate.
+#' first, ties to the smaller cv_sd, then the earlier candidate. The wall-clock time is
+#' not a key: it differs between two runs of the same seed, so a tie on score and SD
+#' (two identically underfit trials) would take a different rank each time (tam#41427).
 #' error and incomplete rows follow in candidate order and get no rank.
 #' @noRd
 auto_fit_rank_leaderboard <- function(leaderboard, higher_is_better) {
@@ -283,7 +294,7 @@ auto_fit_rank_leaderboard <- function(leaderboard, higher_is_better) {
   ranked_key <- function(x) ifelse(ok, x, 0)
   direction <- if (higher_is_better) -1 else 1
   ord <- order(!ok, ranked_key(direction * leaderboard$cv_score), ranked_key(leaderboard$cv_sd),
-               ranked_key(leaderboard$elapsed_seconds), leaderboard$candidate_index)
+               leaderboard$candidate_index)
   ranked <- leaderboard[ord, , drop = FALSE]
   rownames(ranked) <- NULL
   ranked$rank <- ifelse(ranked$status == "ok", cumsum(ranked$status == "ok"), NA_integer_)
@@ -507,11 +518,60 @@ auto_fit_catboost_trained_iterations <- function(model_df, params) {
 }
 
 #' The test-row evaluation of a fitted model (one row of rf_evaluation_training_and_test).
+#'
+#' mean_absolute_error, pr_auc and balanced_accuracy only exist when the evaluation is asked for
+#' report_metrics, which also calls the AUC column roc_auc; the run's metric is taken from that
+#' evaluation and the rest of the report columns are dropped, so a run of any metric has the
+#' default columns plus its own. An F1 that is undefined only because no row was predicted
+#' positive is 0 (see auto_fit_fill_undefined_f1).
 #' @noRd
 auto_fit_test_evaluation <- function(model_df, metric) {
-  evaluation <- suppressWarnings(rf_evaluation_training_and_test(model_df))
+  needs_report <- isTRUE(AUTO_FIT_METRICS[[metric$name]]$report)
+  evaluation <- suppressWarnings(rf_evaluation_training_and_test(model_df, report_metrics = needs_report))
+  evaluation <- evaluation %>% dplyr::filter(.data$is_test_data %in% TRUE)
+  if (needs_report) {
+    for (report_name in names(AUTO_FIT_REPORT_RENAMES)) {
+      if (report_name %in% names(evaluation)) names(evaluation)[names(evaluation) == report_name] <- AUTO_FIT_REPORT_RENAMES[[report_name]]
+    }
+    if (metric$name == "macro_auc" && nrow(evaluation) > 0) {
+      test_prediction <- model_df %>% prediction(data = "test")
+      target <- test_prediction[[model_df$model[[1]]$orig_target_col]]
+      evaluation$macro_auc <- auto_fit_macro_auc(target, test_prediction)
+    }
+    evaluation <- evaluation[, !names(evaluation) %in% setdiff(AUTO_FIT_REPORT_ONLY_COLUMNS, metric$column), drop = FALSE]
+  }
   if (!metric$column %in% names(evaluation)) stop("The selected metric is not available for this target type: ", metric$name)
-  evaluation %>% dplyr::filter(.data$is_test_data %in% TRUE)
+  auto_fit_fill_undefined_f1(evaluation)
+}
+
+#' The F1 of a fold whose model predicted no positive row is 0, not undefined.
+#'
+#' The evaluation gives NaN (0 / 0) there, and a mean over the folds that skips the NaN fold
+#' overstates the model and leaves the SD undefined. F1 stays undefined when the fold has no
+#' positive row at all (recall is undefined too).
+#' @noRd
+auto_fit_fill_undefined_f1 <- function(evaluation) {
+  if (!all(c("f_score", "n_true") %in% names(evaluation))) return(evaluation)
+  undefined <- is.na(evaluation$f_score) & evaluation$n_true %in% seq_len(max(evaluation$n_true, 0L, na.rm = TRUE))
+  evaluation$f_score[undefined] <- 0
+  evaluation
+}
+
+#' Macro AUC: the mean of the one-vs-rest ROC AUC of every class, the unweighted mean the
+#' Decision Tree report calls Macro ROC AUC (multiclass_auc_by_class). A class with no test
+#' row, or only that class, has no AUC and is left out of the mean.
+#' @param target The test rows' actual classes.
+#' @param test_prediction prediction(data = "test"): one predicted_probability_<class> column per class.
+#' @noRd
+auto_fit_macro_auc <- function(target, test_prediction) {
+  prefix <- "predicted_probability_"
+  columns <- grep(paste0("^", prefix), names(test_prediction), value = TRUE)
+  columns <- columns[columns != "predicted_probability"]
+  if (length(columns) == 0) return(NA_real_)
+  probabilities <- as.matrix(test_prediction[, columns, drop = FALSE])
+  colnames(probabilities) <- substring(columns, nchar(prefix) + 1L)
+  by_class <- multiclass_auc_by_class(target, probabilities)
+  if (nrow(by_class) == 0) NA_real_ else mean(by_class$roc_auc, na.rm = TRUE)
 }
 
 #' Cross-validate one candidate on run$data (the training rows only).
@@ -567,7 +627,7 @@ auto_fit_evaluate_candidate <- function(run, model_name, params, feature_specs, 
   row <- data.frame(candidate_index = candidate_index, model = model_name, kind = kind,
                     metric = run$metric$name, higher_is_better = run$metric$higher_is_better,
                     cv_score = if (status == "error" || length(scores) == 0) NA_real_ else mean(scores, na.rm = TRUE),
-                    cv_sd = if (status == "error") NA_real_ else stats::sd(scores),
+                    cv_sd = if (status == "error") NA_real_ else stats::sd(scores, na.rm = TRUE), # The mean skips an undefined fold too.
                     folds = length(scores),
                     elapsed_seconds = as.numeric(difftime(Sys.time(), candidate_started, units = "secs")),
                     finished_seconds = as.numeric(difftime(Sys.time(), run$started, units = "secs")),

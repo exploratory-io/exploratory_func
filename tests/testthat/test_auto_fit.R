@@ -167,7 +167,7 @@ test_that("a lower-is-better metric ranks the lowest cv_score first", {
   expect_false(result$metric$higher_is_better)
 })
 
-test_that("ranking breaks ties by sd, then time, and ranks only ok rows", {
+test_that("ranking breaks ties by sd, then the earlier candidate, and ranks only ok rows", {
   lb <- data.frame(candidate_index = 1:6, model = "xgboost", kind = "search",
                    cv_score = c(0.80, 0.90, 0.90, 0.90, NA, 0.99),
                    cv_sd = c(0.01, 0.02, 0.01, 0.01, NA, 0.01),
@@ -175,10 +175,25 @@ test_that("ranking breaks ties by sd, then time, and ranks only ok rows", {
                    status = c("ok", "ok", "ok", "ok", "error", "incomplete"),
                    stringsAsFactors = FALSE)
   higher <- auto_fit_rank_leaderboard(lb, higher_is_better = TRUE)
-  expect_equal(higher$candidate_index, c(4, 3, 2, 1, 5, 6))
+  expect_equal(higher$candidate_index, c(3, 4, 2, 1, 5, 6))
   expect_equal(higher$rank, c(1, 2, 3, 4, NA, NA))
   lower <- auto_fit_rank_leaderboard(lb, higher_is_better = FALSE)
-  expect_equal(lower$candidate_index, c(1, 4, 3, 2, 5, 6))
+  expect_equal(lower$candidate_index, c(1, 3, 4, 2, 5, 6))
+})
+
+test_that("ranks that tie on the CV score and SD do not depend on the wall-clock time", {
+  lb <- data.frame(candidate_index = c(4L, 2L, 7L, 3L), model = "lightgbm", kind = "search",
+                   cv_score = 0.5, cv_sd = 0.02, elapsed_seconds = 1,
+                   status = "ok", stringsAsFactors = FALSE)
+  by_index <- c(2, 3, 4, 7)
+  for (higher_is_better in c(TRUE, FALSE)) {
+    for (elapsed in list(c(1, 2, 3, 4), c(4, 3, 2, 1), c(2, 4, 1, 3), c(0.5, 0.5, 0.5, 0.5))) {
+      lb$elapsed_seconds <- elapsed
+      ranked <- auto_fit_rank_leaderboard(lb, higher_is_better)
+      expect_equal(ranked$candidate_index, by_index)
+      expect_equal(ranked$rank, 1:4)
+    }
+  }
 })
 
 test_that("no CV, selection or target-encoding fit sees a holdout row (AC3, random split)", {
