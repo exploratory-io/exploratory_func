@@ -696,7 +696,9 @@ test_that("summary_numbers: the five main numbers of the report", {
     expect_true(is.na(out$value[[1]]))
     expect_match(out$value_text[[1]], paste0("^", AUTO_FIT_MODEL_LABELS[[win$model]], " \\((Original columns|With automatic features)\\)$"))
     expect_equal(out$value[[2]], win$cv_score, info = target_type)
-    expect_identical(out$value_text[[2]], paste0(signif(win$cv_score, 3), " +/- ", signif(win$cv_sd, 3)))
+    # Fixed 3 decimals (PRD 12.1: "0.858 +/- 0.006"), not 3 significant digits ("0.0306").
+    expect_identical(out$value_text[[2]], paste0(format(base::round(win$cv_score, 3), nsmall = 3, trim = TRUE), " +/- ", format(base::round(win$cv_sd, 3), nsmall = 3, trim = TRUE)))
+    expect_match(out$value_text[[2]], "^-?[0-9]+\\.[0-9]{3} \\+/- [0-9]+\\.[0-9]{3}$", info = target_type)
     expect_equal(out$value[[3]], x$winner$score, info = target_type)
     base <- x$leaderboard[x$leaderboard$kind == "baseline" & x$leaderboard$status == "ok", ]
     best_base <- (if (x$metric$higher_is_better) max else min)(base$cv_score)

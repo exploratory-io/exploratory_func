@@ -88,8 +88,8 @@ AUTO_FIT_CHECK_ERROR_CHARS <- 200
 # CV and test scores further apart than this share of the CV score, in either direction, say the
 # test rows may differ from the training rows (PRD 17).
 AUTO_FIT_GAP_TOLERANCE <- 0.1
-# Digits of the numbers in the summary_numbers text, and of the winner_metrics "mean +/- SD" text.
-AUTO_FIT_SUMMARY_DIGITS <- 3
+# Decimals of the numbers in the summary_numbers text, and of the winner_metrics "mean +/- SD" text.
+AUTO_FIT_SUMMARY_DECIMALS <- 3
 AUTO_FIT_MEAN_SD_DECIMALS <- 2
 
 #' Report tables of an Auto Fit run
@@ -753,7 +753,8 @@ auto_fit_checks_model_failures <- function(x, language = "en") {
 auto_fit_tidy_summary_numbers <- function(x, language = "en") {
   tr <- function(text, ...) auto_fit_tr(text, language, ...)
   winner <- auto_fit_tidy_winner_row(x)
-  digits <- function(v) as.character(signif(v, AUTO_FIT_SUMMARY_DIGITS))
+  # Fixed decimals, so "0.858 +/- 0.006" (PRD 12.1), never 3 significant digits ("0.0306").
+  digits <- function(v) format(base::round(v, AUTO_FIT_SUMMARY_DECIMALS), nsmall = AUTO_FIT_SUMMARY_DECIMALS, trim = TRUE)
   winner_text <- NA_character_
   cv_value <- NA_real_
   cv_text <- NA_character_
