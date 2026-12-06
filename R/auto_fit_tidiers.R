@@ -77,7 +77,7 @@ AUTO_FIT_SECONDS_PER_MINUTE <- 60
 #' @param ... Not used.
 #' @return A data frame with the type's columns in the report's order.
 #' @export
-tidy_auto_fit <- function(x, type = "leaderboard", pretty.name = FALSE, top_n = NULL, candidate = NULL, ...) {
+tidy_auto_fit <- function(x, type = "leaderboard", pretty.name = TRUE, top_n = NULL, candidate = NULL, ...) {
   type <- match.arg(type, AUTO_FIT_TIDY_TYPES)
   x <- auto_fit_tidy_unwrap(x)
   out <- switch(type,
