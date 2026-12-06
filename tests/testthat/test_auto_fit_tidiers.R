@@ -71,7 +71,7 @@ RUN_METRIC_LABELS <- c(numeric = "RMSE", logical = "AUC", multiclass = "Accuracy
 expect_report_columns <- function(x, type, ...) {
   pretty <- tidy_auto_fit(x, type = type, pretty.name = TRUE, ...)
   expect_identical(names(pretty), AUTO_FIT_REPORT_COLUMNS[[type]], info = type)
-  raw <- tidy_auto_fit(x, type = type, ...)
+  raw <- tidy_auto_fit(x, type = type, pretty.name = FALSE, ...)
   expect_identical(names(raw), names(AUTO_FIT_TIDY_COLUMNS[[type]]), info = type)
   expect_equal(nrow(raw), nrow(pretty))
   raw
@@ -95,6 +95,10 @@ test_that("every report type has the fixture's pretty names", {
     expect_identical(unname(AUTO_FIT_TIDY_COLUMNS[[type]]), AUTO_FIT_REPORT_COLUMNS[[type]], info = type)
   }
   expect_identical(names(AUTO_FIT_TIDY_COLUMNS$leaderboard), AUTO_FIT_LEADERBOARD_RAW)
+})
+
+test_that("pretty report names are the default", {
+  expect_identical(names(tidy_auto_fit(TIDIER_RESULTS$numeric)), AUTO_FIT_REPORT_COLUMNS$leaderboard)
 })
 
 test_that("leaderboard: keys, ranks and hidden JSON fields for three target types", {
@@ -131,8 +135,8 @@ test_that("leaderboard: keys, ranks and hidden JSON fields for three target type
       for (key in names(params)) expect_equal(params[[key]], original[[key]], tolerance = 1e-12, info = key)
     }
     testthat::local_mocked_bindings(auto_fit_recipe_fn = function() NULL)
-    expect_true(all(is.na(tidy_auto_fit(x, type = "leaderboard")$recipe)), info = info) # Without auto_fit_recipe_args.
-    top <- tidy_auto_fit(x, type = "leaderboard", top_n = 2)
+    expect_true(all(is.na(tidy_auto_fit(x, type = "leaderboard", pretty.name = FALSE)$recipe)), info = info) # Without auto_fit_recipe_args.
+    top <- tidy_auto_fit(x, type = "leaderboard", pretty.name = FALSE, top_n = 2)
     expect_equal(top$rank, 1:2, info = info)
   }
 })
@@ -144,7 +148,7 @@ test_that("leaderboard: the stress-named feature and target round-trip through J
   parsed <- jsonlite::fromJSON(auto_fit_json_features(candidates), simplifyVector = FALSE)
   expect_identical(vapply(parsed, function(f) f$source, character(1)), vapply(candidates, function(f) f$source, character(1)))
   expect_identical(vapply(parsed, function(f) f$name, character(1)), vapply(candidates, function(f) f$name, character(1)))
-  expect_identical(tidy_auto_fit(TIDIER_RESULTS$numeric, type = "settings")$value[[1]], STRESS)
+  expect_identical(tidy_auto_fit(TIDIER_RESULTS$numeric, type = "settings", pretty.name = FALSE)$value[[1]], STRESS)
 })
 
 test_that("leaderboard: error rows are listed unranked, incomplete rows are not listed", {
@@ -158,7 +162,7 @@ test_that("leaderboard: error rows are listed unranked, incomplete rows are not 
   extra$status <- "incomplete"
   extra$rank <- NA
   x$leaderboard <- rbind(lb, extra)
-  out <- tidy_auto_fit(x, type = "leaderboard")
+  out <- tidy_auto_fit(x, type = "leaderboard", pretty.name = FALSE)
   expect_equal(nrow(out), nrow(lb))
   expect_true(is.na(out$rank[out$status == "error"]))
   expect_identical(out$error[out$status == "error"], "boom")
@@ -169,7 +173,7 @@ test_that("recipe: delegates to auto_fit_recipe_args, and stops without it", {
   x <- TIDIER_RESULTS$logical
   local({
     testthat::local_mocked_bindings(auto_fit_recipe_fn = function() NULL)
-    expect_error(tidy_auto_fit(x, type = "recipe"), "auto_fit_recipe_args")
+    expect_error(tidy_auto_fit(x, type = "recipe", pretty.name = FALSE), "auto_fit_recipe_args")
   })
   seen <- new.env()
   stub <- function(x, candidate) {
@@ -187,12 +191,12 @@ test_that("recipe: delegates to auto_fit_recipe_args, and stops without it", {
   expect_identical(recipe$`function`, "exp_xgboost")
   expect_equal(recipe$args$eta, 0.123456789)
   expect_null(recipe$expected$holdout_score)
-  expect_identical(tidy_auto_fit(x, type = "recipe", candidate = 2L)$candidate_index, 2L)
+  expect_identical(tidy_auto_fit(x, type = "recipe", candidate = 2L, pretty.name = FALSE)$candidate_index, 2L)
   # JSON text from auto_fit_recipe_args passes through as is.
   stub <- function(x, candidate) "{\"function\":\"exp_rf\"}"
-  expect_identical(tidy_auto_fit(x, type = "recipe")$recipe, "{\"function\":\"exp_rf\"}")
+  expect_identical(tidy_auto_fit(x, type = "recipe", pretty.name = FALSE)$recipe, "{\"function\":\"exp_rf\"}")
   # The leaderboard's hidden recipe column comes from the same function.
-  lb <- tidy_auto_fit(x, type = "leaderboard")
+  lb <- tidy_auto_fit(x, type = "leaderboard", pretty.name = FALSE)
   expect_true(all(lb$recipe == "{\"function\":\"exp_rf\"}"))
 })
 
@@ -237,7 +241,7 @@ test_that("fold_scores: every fold of the top 5 ranked candidates", {
     expect_equal(nrow(out), sum(ranked$folds), info = target_type)
     expect_true(all(out$fold %in% 1:3))
     expect_identical(out$candidate[[1]], paste(1, ranked$model[ranked$rank == 1]))
-    two <- tidy_auto_fit(x, type = "fold_scores", top_n = 1)
+    two <- tidy_auto_fit(x, type = "fold_scores", pretty.name = FALSE, top_n = 1)
     expect_equal(nrow(two), 3)
   }
 })
@@ -265,18 +269,18 @@ test_that("features: automatic features only, with status and importance", {
     baseline <- x$leaderboard$candidate_index[x$leaderboard$model == model_name & x$leaderboard$kind == "baseline"]
     x$winner_recipe <- x$recipes[[baseline]]
     expect_length(x$winner_recipe$features, 0)
-    out <- tidy_auto_fit(x, type = "features")
+    out <- tidy_auto_fit(x, type = "features", pretty.name = FALSE)
     expect_setequal(out$feature, vapply(selection$candidates, function(f) f$name, character(1)))
     expect_setequal(out$feature[out$status == "Kept"], selection$kept)
   }
   # The stress-named predictor with missing values gets a missing flag candidate.
-  out <- tidy_auto_fit(TIDIER_RESULTS$logical, type = "features")
+  out <- tidy_auto_fit(TIDIER_RESULTS$logical, type = "features", pretty.name = FALSE)
   expect_true(paste0("auto_", STRESS, "_missing") %in% out$feature)
   # A run without a candidate automatic feature has an empty table with the columns.
   x <- TIDIER_RESULTS$logical
   x$selection <- list()
   x$winner_recipe$features <- list()
-  expect_equal(nrow(tidy_auto_fit(x, type = "features")), 0)
+  expect_equal(nrow(tidy_auto_fit(x, type = "features", pretty.name = FALSE)), 0)
 })
 
 test_that("feature_effect: per model, default settings with and without the selected features", {
@@ -304,13 +308,13 @@ test_that("feature_effect: per model, default settings with and without the sele
   # No selected feature: the first search trial draws random settings, so only the original columns show.
   x <- TIDIER_RESULTS$numeric
   x$leaderboard$feature_set_size <- 0L
-  out <- tidy_auto_fit(x, type = "feature_effect")
+  out <- tidy_auto_fit(x, type = "feature_effect", pretty.name = FALSE)
   expect_true(all(out$feature_set == "Original columns"))
   expect_setequal(out$model, x$settings$models)
   # A failed baseline leaves its model out.
   x <- TIDIER_RESULTS$numeric
   x$leaderboard$status[x$leaderboard$model == "xgboost" & x$leaderboard$kind == "baseline"] <- "error"
-  expect_false("xgboost" %in% tidy_auto_fit(x, type = "feature_effect")$model)
+  expect_false("xgboost" %in% tidy_auto_fit(x, type = "feature_effect", pretty.name = FALSE)$model)
 })
 
 test_that("winner_importance: the refit winner's permutation importance, scaled to 100", {
@@ -378,9 +382,9 @@ test_that("winner_params: the winner's settings and rounds as text", {
 test_that("winner_params: the rounds row names how the count was chosen", {
   x <- TIDIER_RESULTS$numeric
   x$leaderboard$rounds <- NA_integer_
-  expect_false(any(grepl("^rounds", tidy_auto_fit(x, type = "winner_params")$setting))) # No early stopping: no row.
+  expect_false(any(grepl("^rounds", tidy_auto_fit(x, type = "winner_params", pretty.name = FALSE)$setting))) # No early stopping: no row.
   x$leaderboard$rounds[x$leaderboard$rank %in% 1L] <- 41L
-  out <- tidy_auto_fit(x, type = "winner_params")
+  out <- tidy_auto_fit(x, type = "winner_params", pretty.name = FALSE)
   expect_identical(out$value[out$setting == "rounds (median of each fold early stop)"], "41")
 })
 
@@ -427,12 +431,12 @@ test_that("settings: the run's settings in report order", {
   x$sampled <- TRUE
   x$settings$rows_total <- 312400
   x$elapsed_seconds <- 90
-  out <- tidy_auto_fit(x, type = "settings")
+  out <- tidy_auto_fit(x, type = "settings", pretty.name = FALSE)
   expect_identical(out$value[[12]], "Yes (150 of 312,400)")
   expect_identical(out$value[[14]], "1.5")
   # A run with no time at all still gives the decimal.
   x$elapsed_seconds <- 0
-  expect_identical(tidy_auto_fit(x, type = "settings")$value[[14]], "0.0")
+  expect_identical(tidy_auto_fit(x, type = "settings", pretty.name = FALSE)$value[[14]], "0.0")
 })
 
 test_that("target_distribution: categorical targets only, ratio within each data type", {
@@ -453,7 +457,7 @@ test_that("target_distribution: categorical targets only, ratio within each data
 AUTO_FIT_CORE_CHECKS <- c("Overfitting", "Sampling", "Missing values", "Failed candidates", "Time limit")
 
 # The leaderboard of a run with chosen rows, for the PRD 17 checks.
-checks_of <- function(x) tidy_auto_fit(x, type = "checks")
+checks_of <- function(x) tidy_auto_fit(x, type = "checks", pretty.name = FALSE)
 check_row <- function(x, name) {
   out <- checks_of(x)
   out[out$check == name, , drop = FALSE]
@@ -590,10 +594,10 @@ test_that("checks: pass, warn or info for each check", {
     expect_true(all(nzchar(out$message)))
   }
   x <- TIDIER_RESULTS$logical
-  expect_identical(tidy_auto_fit(x, type = "checks")$result[[2]], "pass") # Not sampled.
+  expect_identical(tidy_auto_fit(x, type = "checks", pretty.name = FALSE)$result[[2]], "pass") # Not sampled.
   # b and the stress column have NAs: a missing-flag candidate is scored on more rows than the baseline.
   x$recipes[[1]]$features <- list(list(name = "auto_b_missing", kind = "missing_flag", source = "b", params = list()))
-  out <- tidy_auto_fit(x, type = "checks")
+  out <- tidy_auto_fit(x, type = "checks", pretty.name = FALSE)
   expect_identical(out$result[[3]], "warn")
   expect_match(out$message[[3]], paste(x$settings$rows_with_missing_numeric, "fewer rows"), fixed = TRUE)
   x$sampled <- TRUE
@@ -601,13 +605,13 @@ test_that("checks: pass, warn or info for each check", {
   winner_cv <- x$leaderboard$cv_score[x$leaderboard$rank %in% 1L]
   x$winner$score <- winner_cv * 0.5 # AUC: a lower test score is worse.
   x$leaderboard$status[nrow(x$leaderboard)] <- "error"
-  out <- tidy_auto_fit(x, type = "checks")
+  out <- tidy_auto_fit(x, type = "checks", pretty.name = FALSE)
   expect_identical(out$result[out$check %in% AUTO_FIT_CORE_CHECKS], c("warn", "info", "warn", "warn", "pass"))
   x$winner$score <- min(1, winner_cv * 1.5) # A better test score is no warning.
-  expect_identical(tidy_auto_fit(x, type = "checks")$result[[1]], "pass")
+  expect_identical(tidy_auto_fit(x, type = "checks", pretty.name = FALSE)$result[[1]], "pass")
   # Without a missing-flag candidate every candidate drops the same rows.
   x$recipes <- lapply(x$recipes, function(r) { r$features <- list(); r })
-  expect_identical(tidy_auto_fit(x, type = "checks")$result[[3]], "pass")
+  expect_identical(tidy_auto_fit(x, type = "checks", pretty.name = FALSE)$result[[3]], "pass")
   expect_match(out$message[[2]], "312,400 in total", fixed = TRUE)
 })
 
@@ -628,10 +632,10 @@ test_that("every type keeps its columns for a partial, empty or wrapped result",
       expect_identical(names(out), AUTO_FIT_REPORT_COLUMNS[[type]], info = type)
     }
   }
-  lb <- tidy_auto_fit(partial, type = "leaderboard")
+  lb <- tidy_auto_fit(partial, type = "leaderboard", pretty.name = FALSE)
   expect_equal(nrow(lb), 1)
   expect_true(is.na(lb$params_json))
   wrapped <- tibble::tibble(model = list(TIDIER_RESULTS$numeric))
-  expect_identical(tidy_auto_fit(wrapped, type = "leaderboard"), tidy_auto_fit(TIDIER_RESULTS$numeric, type = "leaderboard"))
+  expect_identical(tidy_auto_fit(wrapped, type = "leaderboard", pretty.name = FALSE), tidy_auto_fit(TIDIER_RESULTS$numeric, type = "leaderboard", pretty.name = FALSE))
   expect_error(tidy_auto_fit(data.frame(a = 1)), "exp_auto_fit")
 })
