@@ -26,10 +26,14 @@ AUTO_FIT_REPORT_COLUMNS <- list(
 # What the tam leaderboard viz blocks hold: the tidier's columns plus the two their preprocessor
 # derives (`Kind` from `kind`, `feature_set_size` from the numeric `Feature Set`, which it turns into
 # text), in the order of its select(). The fixture's leaderboard blocks list these.
-AUTO_FIT_VIZ_LEADERBOARD_COLUMNS <- c("Rank", "Model", "Kind", "Feature Set", "Main Settings", "CV Score", "CV SD",
-                                      "Seconds per Fold", "candidate_index", "kind", "feature_set_size", "status",
-                                      "holdout_score", "error", "recipe", "params_json", "fold_scores", "features_json")
-AUTO_FIT_VIZ_DERIVED_COLUMNS <- c("Kind", "feature_set_size")
+# The tam preprocessor turns the score and its SD into ONE text column ("CV Score"), the seconds into a text column
+# with its unit ("Training Time per Fold"), and keeps the raw numbers as cv_score, cv_sd and seconds_per_fold.
+AUTO_FIT_VIZ_LEADERBOARD_COLUMNS <- c("Rank", "Model", "Kind", "Feature Set", "CV Score", "Training Time per Fold",
+                                      "Main Settings", "candidate_index", "kind", "feature_set_size", "status",
+                                      "holdout_score", "error", "recipe", "params_json", "fold_scores", "features_json",
+                                      "cv_score", "cv_sd", "seconds_per_fold")
+AUTO_FIT_VIZ_DERIVED_COLUMNS <- c("Kind", "feature_set_size", "Training Time per Fold", "cv_score", "cv_sd", "seconds_per_fold")
+AUTO_FIT_VIZ_REPLACED_COLUMNS <- c("CV SD", "Seconds per Fold") # in the tidier output, folded into the text columns
 
 # The raw leaderboard field names (tam src/js/jobs/AutoFitLeaderboardColumns.js `field`, design 3.2).
 AUTO_FIT_LEADERBOARD_RAW <- c("candidate_index", "rank", "model", "feature_set_size", "params_summary",
@@ -105,7 +109,7 @@ test_that("the copied column names match tam's AutoFitReport.fixture.json", {
 test_that("the leaderboard viz columns are the tidier's columns plus the two the tam preprocessor derives", {
   tidier <- AUTO_FIT_REPORT_COLUMNS$leaderboard
   expect_identical(sort(setdiff(AUTO_FIT_VIZ_LEADERBOARD_COLUMNS, tidier)), sort(AUTO_FIT_VIZ_DERIVED_COLUMNS))
-  expect_true(all(tidier %in% AUTO_FIT_VIZ_LEADERBOARD_COLUMNS))
+  expect_true(all(setdiff(tidier, AUTO_FIT_VIZ_REPLACED_COLUMNS) %in% AUTO_FIT_VIZ_LEADERBOARD_COLUMNS))
 })
 
 test_that("every report type has the fixture's pretty names", {
@@ -916,6 +920,8 @@ test_that("settings: a data frame name is the first row, row counts are thousand
   expect_identical(named$item[[1]], "Data frame")
   expect_identical(named$value[[1]], STRESS)
   expect_identical(named$value[-1], plain$value)
+  # The tam binding passes "" when it does not know the name: the same table as without it.
+  expect_identical(tidy_auto_fit(x, type = "settings", pretty.name = FALSE, data_frame = ""), plain)
   expect_identical(tidy_auto_fit(x, type = "settings", pretty.name = FALSE, language = "ja", data_frame = "df")$item[[1]],
                    "\u30c7\u30fc\u30bf\u30d5\u30ec\u30fc\u30e0")
   x$settings$rows_used <- 12000

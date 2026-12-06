@@ -597,7 +597,8 @@ auto_fit_tidy_settings <- function(x, language = "en", data_frame = NULL) {
               auto_fit_number_text(x$elapsed_seconds / AUTO_FIT_SECONDS_PER_MINUTE, AUTO_FIT_MINUTES_DECIMALS), format(s$seed)),
     stringsAsFactors = FALSE
   )
-  if (is.null(data_frame)) return(out)
+  # An absent or empty name (a caller that does not know it) leaves the table without the row.
+  if (is.null(data_frame) || length(data_frame) == 0 || is.na(data_frame[[1]]) || !nzchar(as.character(data_frame[[1]]))) return(out)
   # The data frame name comes from the caller; it is the first row (PRD 12.1).
   rbind(data.frame(item = auto_fit_tr("Data frame", language), value = as.character(data_frame)[[1]], stringsAsFactors = FALSE), out)
 }
