@@ -11,6 +11,18 @@
 # entry here is shown as it is.
 
 AUTO_FIT_JA <- c(
+  # Metric names, as the property dialog words them (MAE, AUC and PR AUC read the same in Japanese).
+  "RMSE" = "\u4e8c\u4e57\u5e73\u5747\u5e73\u65b9\u6839\u8aa4\u5dee",
+  "R Squared" = "R2\u4e57",
+  "F1 Score" = "F1\u30b9\u30b3\u30a2",
+  "Accuracy" = "\u6b63\u89e3\u7387",
+  "Balanced Accuracy" = "\u5747\u8861\u6b63\u89e3\u7387",
+  "Macro AUC" = "\u30de\u30af\u30ed AUC",
+  "Micro F1 Score" = "\u30de\u30a4\u30af\u30edF1\u30b9\u30b3\u30a2",
+  "Macro F1 Score" = "\u30de\u30af\u30edF1\u30b9\u30b3\u30a2",
+  "Misclassification Rate" = "\u8aa4\u5206\u985e\u7387",
+  "Precision" = "\u9069\u5408\u7387",
+  "Recall" = "\u518d\u73fe\u7387",
   "Overfitting" = "\u904e\u5b66\u7fd2",
   "Sampling" = "\u30b5\u30f3\u30d7\u30ea\u30f3\u30b0",
   "Missing values" = "\u6b20\u640d\u5024",
@@ -42,7 +54,7 @@ AUTO_FIT_JA <- c(
   "No candidate finished, so there is nothing to check." = "\u5b8c\u4e86\u3057\u305f\u5019\u88dc\u304c\u306a\u3044\u305f\u3081\u3001\u78ba\u8a8d\u3059\u308b\u5bfe\u8c61\u304c\u3042\u308a\u307e\u305b\u3093\u3002",
   "No column looks like it leaks the answer." = "\u7b54\u3048\u3092\u6f0f\u3089\u3057\u3066\u3044\u305d\u3046\u306a\u5217\u306f\u898b\u3064\u304b\u308a\u307e\u305b\u3093\u3067\u3057\u305f\u3002",
   "The {metric} is {score}, which is close to perfect" = "{metric}\u304c{score}\u3068\u3001\u307b\u307c\u5b8c\u74a7\u306a\u5024\u3067\u3059",
-  "`{column}` has {pct}% of the total importance" = "\u300c{column}\u300d\u304c\u91cd\u8981\u5ea6\u5168\u4f53\u306e{pct}%\u3092\u5360\u3081\u3066\u3044\u307e\u3059",
+  "'{column}' has {pct}% of the total importance" = "\u300c{column}\u300d\u304c\u91cd\u8981\u5ea6\u5168\u4f53\u306e{pct}%\u3092\u5360\u3081\u3066\u3044\u307e\u3059",
   "; " = "\uff1b",
   "{reasons}. Check that {suspect} is not a value that is only known after the outcome." = "{reasons}\u3002{suspect}\u304c\u3001\u7d50\u679c\u304c\u5206\u304b\u3063\u305f\u5f8c\u306b\u3057\u304b\u5f97\u3089\u308c\u306a\u3044\u5024\u306b\u306a\u3063\u3066\u3044\u306a\u3044\u304b\u78ba\u8a8d\u3057\u3066\u304f\u3060\u3055\u3044\u3002",
   "no column" = "\u8a72\u5f53\u3059\u308b\u5217",

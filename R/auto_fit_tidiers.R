@@ -105,7 +105,8 @@ AUTO_FIT_MEAN_SD_DECIMALS <- 2
 #'   fold_scores shows 5 when NULL; the leaderboard shows every listed row.
 #' @param candidate recipe: the candidate_index (1-based). NULL means the winner.
 #' @param language "en" (default) or "ja". "ja" makes the text cells of checks (Check, Message),
-#'   settings (Item, and the Value of Split and Rows sampled), features (Kind, Description,
+#'   settings (Item, and the Value of Metric, Split and Rows sampled), winner_metrics (Metric),
+#'   features (Kind, Description,
 #'   Status), winner_params (the rounds Setting and the none / default texts) and
 #'   summary_numbers (label, value_text) Japanese. Numbers keep their format, and the codes
 #'   other readers test (the checks Result, the model_best Kind) stay English.
@@ -127,7 +128,7 @@ tidy_auto_fit <- function(x, type = "leaderboard", pretty.name = TRUE, top_n = N
     feature_effect = auto_fit_tidy_feature_effect(x),
     winner_importance = auto_fit_tidy_winner_importance(x),
     winner_params = auto_fit_tidy_winner_params(x, language),
-    winner_metrics = auto_fit_tidy_winner_metrics(x, pretty.name),
+    winner_metrics = auto_fit_tidy_winner_metrics(x, pretty.name, language),
     settings = auto_fit_tidy_settings(x, language),
     target_distribution = auto_fit_tidy_target_distribution(x),
     checks = auto_fit_tidy_checks(x, language),
@@ -475,7 +476,7 @@ auto_fit_tidy_winner_params <- function(x, language = "en") {
   rows
 }
 
-auto_fit_tidy_winner_metrics <- function(x, pretty.name) {
+auto_fit_tidy_winner_metrics <- function(x, pretty.name, language = "en") {
   empty <- auto_fit_tidy_empty("winner_metrics", c("cv_mean", "cv_sd", "test"))
   test <- x$winner$metrics
   cv <- x$winner_recipe$cv_metrics
@@ -486,7 +487,7 @@ auto_fit_tidy_winner_metrics <- function(x, pretty.name) {
   run_col <- AUTO_FIT_METRICS[[x$metric$name]]$column
   cols <- c(intersect(run_col, cols), setdiff(cols, run_col)) # The run's metric first.
   value_of <- function(df, col, f) if (is.null(df) || nrow(df) == 0 || !col %in% names(df)) NA_real_ else f(df[[col]])
-  label <- function(col) if (pretty.name && col %in% names(AUTO_FIT_EVALUATION_LABELS)) AUTO_FIT_EVALUATION_LABELS[[col]] else col
+  label <- function(col) if (pretty.name && col %in% names(AUTO_FIT_EVALUATION_LABELS)) auto_fit_tr(AUTO_FIT_EVALUATION_LABELS[[col]], language) else col
   cv_mean <- vapply(cols, function(col) value_of(cv, col, function(v) mean(v, na.rm = TRUE)), numeric(1), USE.NAMES = FALSE)
   cv_sd <- vapply(cols, function(col) value_of(cv, col, function(v) if (sum(!is.na(v)) > 1) stats::sd(v, na.rm = TRUE) else NA_real_), numeric(1), USE.NAMES = FALSE)
   data.frame(metric = vapply(cols, label, character(1), USE.NAMES = FALSE),
@@ -522,7 +523,7 @@ auto_fit_tidy_settings <- function(x, language = "en") {
   s <- x$settings
   if (is.null(s)) return(auto_fit_tidy_empty("settings"))
   listed <- auto_fit_tidy_listed(x)
-  metric_label <- if (s$metric %in% names(AUTO_FIT_METRIC_LABELS)) AUTO_FIT_METRIC_LABELS[[s$metric]] else s$metric
+  metric_label <- if (s$metric %in% names(AUTO_FIT_METRIC_LABELS)) auto_fit_tr(AUTO_FIT_METRIC_LABELS[[s$metric]], language) else s$metric
   test_rows <- length(x$holdout_row_ids)
   # The data frame name is not known here. The rows after "Candidates evaluated" were added for
   # the PRD 12.1 table; the first eight keep their order for the report's earlier readers.
@@ -704,11 +705,12 @@ auto_fit_check_leak <- function(x, winner, language = "en") {
   dominant <- !is.na(share) && share > AUTO_FIT_LEAK_IMPORTANCE_SHARE
   if (!perfect && !dominant) return(auto_fit_check_row(name, "pass", tr("No column looks like it leaks the answer.")))
   reasons <- c(
-    if (perfect) tr("The {metric} is {score}, which is close to perfect", metric = AUTO_FIT_METRIC_LABELS[[x$metric$name]],
+    if (perfect) tr("The {metric} is {score}, which is close to perfect", metric = tr(AUTO_FIT_METRIC_LABELS[[x$metric$name]]),
                     score = signif(max(scores), AUTO_FIT_CHECK_DIGITS)),
-    if (dominant) tr("`{column}` has {pct}% of the total importance", column = top, pct = base::round(share * 100))
+    if (dominant) tr("'{column}' has {pct}% of the total importance", column = top, pct = base::round(share * 100))
   )
-  suspect <- if (is.null(top)) tr("no column") else paste0("`", top, "`")
+  # Quoted with the language's own marks: a backtick shows as a stray mark in a table cell.
+  suspect <- if (is.null(top)) tr("no column") else if (identical(language, "ja")) paste0("\u300c", top, "\u300d") else paste0("'", top, "'")
   auto_fit_check_row(name, "warn", tr("{reasons}. Check that {suspect} is not a value that is only known after the outcome.",
                                       reasons = paste(reasons, collapse = tr("; ")), suspect = suspect))
 }

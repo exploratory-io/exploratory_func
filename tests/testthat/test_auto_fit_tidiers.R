@@ -555,7 +555,13 @@ test_that("checks: leak suspicion from a near perfect score or one dominant feat
   x$winner$importance <- data.frame(variable = c("a", "b", "city"), importance = c(70, 20, 10))
   row <- check_row(x, "Leak suspicion")
   expect_identical(row$result, "warn")
-  expect_match(row$message, "`a` has 70% of the total importance", fixed = TRUE)
+  expect_match(row$message, "'a' has 70% of the total importance", fixed = TRUE)
+  expect_match(row$message, "Check that 'a' is not a value", fixed = TRUE)
+  expect_false(grepl("`", row$message, fixed = TRUE)) # A backtick in a table cell shows as a stray mark.
+  ja_row <- tidy_auto_fit(x, type = "checks", pretty.name = FALSE, language = "ja")
+  ja_message <- ja_row$message[ja_row$result == "warn"][[1]]
+  expect_false(grepl("`", ja_message, fixed = TRUE))
+  expect_equal(lengths(regmatches(ja_message, gregexpr("\u300ca\u300d", ja_message))), 2L) # Both mentions of the column.
   # A near perfect holdout score.
   x$winner$importance <- data.frame(variable = c("a", "b", "city"), importance = c(40, 35, 25))
   x$winner$score <- 0.995
@@ -767,11 +773,27 @@ test_that("language: ja is Japanese in the text cells, with the same numbers and
     settings_en <- tidy_auto_fit(x, type = "settings", pretty.name = FALSE)
     expect_false(any(settings_ja$item %in% settings_en$item))
     # Values that are numbers or names stay identical.
-    expect_identical(settings_ja$value[c(1:3, 5:11, 13:15)], settings_en$value[c(1:3, 5:11, 13:15)])
+    expect_identical(settings_ja$value[c(1:2, 5:11, 13:15)], settings_en$value[c(1:2, 5:11, 13:15)])
+    # The metric is a word of the UI (the property dialog shows it in Japanese): it follows the language.
+    expect_identical(settings_ja$value[[3]], auto_fit_tr(settings_en$value[[3]], "ja"), info = target_type)
     expect_identical(settings_ja$value[[12]], "\u3044\u3044\u3048") # No.
     expect_match(settings_ja$value[[4]], "\u30e9\u30f3\u30c0\u30e0\u3001\u30c6\u30b9\u30c8\u5272\u5408 0.3", fixed = TRUE)
     # model_best's Kind is read by tam (Baseline / Search): language does not apply.
     expect_identical(tidy_auto_fit(x, type = "model_best", language = "ja"), tidy_auto_fit(x, type = "model_best"))
+  }
+})
+
+test_that("language: ja words the metric names of winner_metrics, with the same numbers", {
+  for (target_type in names(TIDIER_RESULTS)) {
+    x <- TIDIER_RESULTS[[target_type]]
+    en <- tidy_auto_fit(x, type = "winner_metrics", pretty.name = TRUE)
+    ja <- tidy_auto_fit(x, type = "winner_metrics", pretty.name = TRUE, language = "ja")
+    expect_identical(en, tidy_auto_fit(x, type = "winner_metrics", pretty.name = TRUE, language = "en"))
+    expect_identical(names(ja), names(en))
+    expect_identical(ja[setdiff(names(ja), "Metric")], en[setdiff(names(en), "Metric")])
+    expect_identical(ja$Metric, vapply(en$Metric, auto_fit_tr, character(1), language = "ja", USE.NAMES = FALSE), info = target_type)
+    if (target_type == "numeric") expect_identical(ja$Metric[[1]], "\u4e8c\u4e57\u5e73\u5747\u5e73\u65b9\u6839\u8aa4\u5dee") # RMSE
+    if (target_type == "multiclass") expect_true(any(grepl("^\u30de\u30af\u30ed", ja$Metric))) # Macro F1 Score
   }
 })
 
