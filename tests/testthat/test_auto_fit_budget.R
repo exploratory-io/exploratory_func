@@ -25,7 +25,7 @@ run_budget_test <- function(dat, model_name, time_limit) {
 }
 
 expect_cut_search <- function(run, time_limit, model_name) {
-  expect_lt(run$seconds, time_limit + BUDGET_TEST_SLACK)
+  expect_lt(run$seconds, time_limit + BUDGET_TEST_SLACK, label = paste(model_name, "seconds"))
   lb <- run$result$leaderboard
   search <- lb[lb$kind == "search", ]
   # CatBoost's cut comes from an iteration cap that can end a fit before the limit, so a
@@ -73,9 +73,9 @@ test_that("the time limit stops a long native fit of each model (AC8)", {
   for (model_name in names(slow_params)) {
     # ranger's baseline uses 200 trees and cannot be interrupted safely while it
     # is running. Keep that baseline comfortably inside the budget on shared CI
-    # workers; the 20,000-tree search candidate remains large enough to exercise
+    # workers (the 5000-row version took 25-29 s there, twice); the 20,000-tree search candidate remains large enough to exercise
     # the tree cap and budget transition.
-    dat <- budget_test_data(if (model_name == "random_forest") 5000 else 15000)
+    dat <- budget_test_data(if (model_name == "random_forest") 2000 else 15000)
     run <- run_budget_test(dat, model_name, time_limit)
     expect_cut_search(run, time_limit, model_name)
   }
