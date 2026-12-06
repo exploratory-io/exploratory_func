@@ -485,7 +485,7 @@ auto_fit_tidy_settings <- function(x) {
               format(s$rows_used, scientific = FALSE), format(if (is.null(listed)) 0L else nrow(listed)),
               format(length(s$predictors)), format(s$rows_used - test_rows, scientific = FALSE),
               format(test_rows, scientific = FALSE), rows_sampled, format(s$trials_per_model),
-              format(round(x$elapsed_seconds / AUTO_FIT_SECONDS_PER_MINUTE, 1), nsmall = 1), format(s$seed)),
+              format(base::round(x$elapsed_seconds / AUTO_FIT_SECONDS_PER_MINUTE, 1), nsmall = 1), format(s$seed)),
     stringsAsFactors = FALSE
   )
 }
@@ -626,7 +626,7 @@ auto_fit_check_leak <- function(x, winner) {
   reasons <- c(
     if (perfect) paste0("The ", AUTO_FIT_METRIC_LABELS[[x$metric$name]], " is ", signif(max(scores), AUTO_FIT_CHECK_DIGITS),
                         ", which is close to perfect"),
-    if (dominant) paste0("`", top, "` has ", round(share * 100), "% of the total importance")
+    if (dominant) paste0("`", top, "` has ", base::round(share * 100), "% of the total importance")
   )
   suspect <- if (is.null(top)) "no column" else paste0("`", top, "`")
   auto_fit_check_row(name, "warn", paste0(paste(reasons, collapse = "; "), ". Check that ", suspect,
