@@ -83,14 +83,16 @@ AUTO_FIT_LEAK_SCORE <- 0.99
 AUTO_FIT_LEAK_IMPORTANCE_SHARE <- 0.5
 # The test splits that mix dates (PRD 17 date column check).
 AUTO_FIT_RANDOM_SPLITS <- c("random", "stratified")
-AUTO_FIT_CHECK_DIGITS <- 3
+# Decimals of a number quoted inside a check message (user decision 2026-12-06: 2, even though scores are
+# shown with 3 decimals everywhere else).
+AUTO_FIT_CHECK_DECIMALS <- 2
 AUTO_FIT_CHECK_ERROR_CHARS <- 200
 # CV and test scores further apart than this share of the CV score, in either direction, say the
 # test rows may differ from the training rows (PRD 17).
 AUTO_FIT_GAP_TOLERANCE <- 0.1
 # Decimals of the numbers in the summary_numbers text, and of the winner_metrics "mean +/- SD" text.
 AUTO_FIT_SUMMARY_DECIMALS <- 3
-AUTO_FIT_MEAN_SD_DECIMALS <- 2
+AUTO_FIT_MEAN_SD_DECIMALS <- 3
 
 #' Report tables of an Auto Fit run
 #'
@@ -498,7 +500,7 @@ auto_fit_tidy_winner_metrics <- function(x, pretty.name, language = "en") {
              stringsAsFactors = FALSE)
 }
 
-#' "mean +/- SD" with two decimals; the mean alone when the SD is missing, NA without a mean.
+#' "mean +/- SD" with three decimals (PRD 12.1: 0.858 +/- 0.006); the mean alone when the SD is missing, NA without a mean.
 #' @noRd
 auto_fit_mean_sd_text <- function(mean_value, sd_value) {
   as_text <- function(v) format(base::round(v, AUTO_FIT_MEAN_SD_DECIMALS), nsmall = AUTO_FIT_MEAN_SD_DECIMALS, trim = TRUE)
@@ -570,7 +572,7 @@ auto_fit_tidy_checks <- function(x, language = "en") {
       max(abs(winner$cv_score), .Machine$double.eps)
     if (worse_by > AUTO_FIT_OVERFIT_TOLERANCE) {
       check(name, "warn", tr("The test score ({test}) is worse than the CV score ({cv}) by more than {pct}%.",
-                             test = signif(holdout, 4), cv = signif(winner$cv_score, 4), pct = AUTO_FIT_OVERFIT_TOLERANCE * 100))
+                             test = base::round(holdout, AUTO_FIT_CHECK_DECIMALS), cv = base::round(winner$cv_score, AUTO_FIT_CHECK_DECIMALS), pct = AUTO_FIT_OVERFIT_TOLERANCE * 100))
     } else {
       check(name, "pass", tr("CV and test scores are close."))
     }
@@ -670,8 +672,8 @@ auto_fit_check_improvement <- function(x, winner, language = "en") {
   if (!is.finite(improvement) || !is.finite(noise)) {
     return(auto_fit_check_row(name, "info", tr("The spread between folds is not available, so the improvement could not be compared.")))
   }
-  improvement_text <- signif(improvement, AUTO_FIT_CHECK_DIGITS)
-  noise_text <- signif(noise, AUTO_FIT_CHECK_DIGITS)
+  improvement_text <- base::round(improvement, AUTO_FIT_CHECK_DECIMALS)
+  noise_text <- base::round(noise, AUTO_FIT_CHECK_DECIMALS)
   if (improvement > noise) {
     auto_fit_check_row(name, "pass", tr("The improvement over the default settings is larger than the variation between folds (improvement {improvement}, SD between folds {sd})",
                                         improvement = improvement_text, sd = noise_text))
@@ -706,7 +708,7 @@ auto_fit_check_leak <- function(x, winner, language = "en") {
   if (!perfect && !dominant) return(auto_fit_check_row(name, "pass", tr("No column looks like it leaks the answer.")))
   reasons <- c(
     if (perfect) tr("The {metric} is {score}, which is close to perfect", metric = tr(AUTO_FIT_METRIC_LABELS[[x$metric$name]]),
-                    score = signif(max(scores), AUTO_FIT_CHECK_DIGITS)),
+                    score = base::round(max(scores), AUTO_FIT_CHECK_DECIMALS)),
     if (dominant) tr("'{column}' has {pct}% of the total importance", column = top, pct = base::round(share * 100))
   )
   # Quoted with the language's own marks: a backtick shows as a stray mark in a table cell.

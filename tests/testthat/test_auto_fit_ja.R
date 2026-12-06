@@ -85,6 +85,22 @@ test_that("auto_fit_tr fills placeholders in one pass and falls back to the Engl
   # Numbers are written the way as.character() (and so paste0) writes them.
   expect_identical(auto_fit_tr("{n} candidates failed and are not ranked.", "en", n = 3L), "3 candidates failed and are not ranked.")
   expect_identical(auto_fit_tr("The test score ({test}) is worse than the CV score ({cv}) by more than {pct}%.", "en",
-                               test = signif(0.123456, 4), cv = signif(0.2, 4), pct = 0.1 * 100),
-                   "The test score (0.1235) is worse than the CV score (0.2) by more than 10%.")
+                               test = base::round(0.123456, 2), cv = base::round(0.2, 2), pct = 0.1 * 100),
+                   "The test score (0.12) is worse than the CV score (0.2) by more than 10%.")
+})
+
+test_that("the Japanese text keeps the agreed words: a CV fold is a fold, a missing flag is a flag, the target is the objective variable", {
+  # User decision 2026-12-06 (tam#41427): the fold of a cross validation is "フォールド", never
+  # "分割" (that word stays for the train / test split); the target is "目的変数", never "ターゲット".
+  fold <- "フォールド"
+  expect_match(AUTO_FIT_JA[["Cross validation folds"]], fold, fixed = TRUE)
+  expect_false(grepl("分割", AUTO_FIT_JA[["Cross validation folds"]], fixed = TRUE))
+  expect_identical(AUTO_FIT_JA[["Missing Flag"]], "欠損フラグ")
+  expect_match(AUTO_FIT_JA[["Target Encoding"]], "^目的変数", perl = TRUE)
+  expect_false(any(grepl("ターゲット", AUTO_FIT_JA, fixed = TRUE)))
+  expect_false(any(grepl("欠損の印", AUTO_FIT_JA, fixed = TRUE)))
+  # Every sentence that mentions a fold uses the katakana word, not the split word.
+  folds <- AUTO_FIT_JA[grepl("fold", names(AUTO_FIT_JA), ignore.case = TRUE)]
+  expect_true(length(folds) > 0)
+  expect_false(any(grepl("分割", folds, fixed = TRUE)))
 })

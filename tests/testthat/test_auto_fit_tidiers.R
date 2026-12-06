@@ -23,6 +23,14 @@ AUTO_FIT_REPORT_COLUMNS <- list(
   summary_numbers = c("Key", "Label", "Value", "Value Text")
 )
 
+# What the tam leaderboard viz blocks hold: the tidier's columns plus the two their preprocessor
+# derives (`Kind` from `kind`, `feature_set_size` from the numeric `Feature Set`, which it turns into
+# text), in the order of its select(). The fixture's leaderboard blocks list these.
+AUTO_FIT_VIZ_LEADERBOARD_COLUMNS <- c("Rank", "Model", "Kind", "Feature Set", "Main Settings", "CV Score", "CV SD",
+                                      "Seconds per Fold", "candidate_index", "kind", "feature_set_size", "status",
+                                      "holdout_score", "error", "recipe", "params_json", "fold_scores", "features_json")
+AUTO_FIT_VIZ_DERIVED_COLUMNS <- c("Kind", "feature_set_size")
+
 # The raw leaderboard field names (tam src/js/jobs/AutoFitLeaderboardColumns.js `field`, design 3.2).
 AUTO_FIT_LEADERBOARD_RAW <- c("candidate_index", "rank", "model", "feature_set_size", "params_summary",
                               "cv_score", "cv_sd", "seconds_per_fold", "kind", "status", "holdout_score",
@@ -83,12 +91,21 @@ test_that("the copied column names match tam's AutoFitReport.fixture.json", {
   skip_if(path == "" || !file.exists(path), "AUTO_FIT_REPORT_FIXTURE is not set to the tam fixture")
   fixture <- jsonlite::fromJSON(path, simplifyVector = FALSE)$blocks
   for (id in names(fixture)) {
-    expect_identical(unlist(fixture[[id]]$columns), AUTO_FIT_REPORT_COLUMNS[[fixture[[id]]$type]], info = id)
+    type <- fixture[[id]]$type
+    # A leaderboard block is what the tam preprocessor makes of the tidier output (see AUTO_FIT_VIZ_LEADERBOARD_COLUMNS).
+    expected <- if (type == "leaderboard") AUTO_FIT_VIZ_LEADERBOARD_COLUMNS else AUTO_FIT_REPORT_COLUMNS[[type]]
+    expect_identical(unlist(fixture[[id]]$columns), expected, info = id)
   }
   # Every block type the fixture uses is a tidier type with those columns.
   types <- unique(vapply(fixture, function(block) block$type, character(1)))
   expect_true(all(types %in% AUTO_FIT_TIDY_TYPES))
   for (type in types) expect_identical(unname(AUTO_FIT_TIDY_COLUMNS[[type]]), AUTO_FIT_REPORT_COLUMNS[[type]], info = type)
+})
+
+test_that("the leaderboard viz columns are the tidier's columns plus the two the tam preprocessor derives", {
+  tidier <- AUTO_FIT_REPORT_COLUMNS$leaderboard
+  expect_identical(sort(setdiff(AUTO_FIT_VIZ_LEADERBOARD_COLUMNS, tidier)), sort(AUTO_FIT_VIZ_DERIVED_COLUMNS))
+  expect_true(all(tidier %in% AUTO_FIT_VIZ_LEADERBOARD_COLUMNS))
 })
 
 test_that("every report type has the fixture's pretty names", {
@@ -434,12 +451,12 @@ test_that("winner_metrics: the run's metric first, CV mean and sd against the te
     expect_equal(out$cv_mean[[1]], mean(x$winner_recipe$cv_scores), info = target_type)
     expect_equal(out$cv_sd[[1]], stats::sd(x$winner_recipe$cv_scores), info = target_type)
     expect_false(any(out$metric %in% c("n", "is_test_data")))
-    # "mean +/- SD" with two decimals next to the test score.
-    two <- function(v) format(base::round(v, 2), nsmall = 2, trim = TRUE)
-    expect_identical(out$cv_mean_sd[[1]], paste0(two(out$cv_mean[[1]]), " +/- ", two(out$cv_sd[[1]])), info = target_type)
+    # "mean +/- SD" with three decimals next to the test score (PRD 12.1: "0.858 +/- 0.006").
+    three <- function(v) format(base::round(v, 3), nsmall = 3, trim = TRUE)
+    expect_identical(out$cv_mean_sd[[1]], paste0(three(out$cv_mean[[1]]), " +/- ", three(out$cv_sd[[1]])), info = target_type)
     expect_true(is.character(out$cv_mean_sd))
   }
-  expect_identical(auto_fit_mean_sd_text(c(0.5, 12.3456, NA), c(0.04, NA, 1)), c("0.50 +/- 0.04", "12.35", NA))
+  expect_identical(auto_fit_mean_sd_text(c(0.5, 12.3456, NA), c(0.04, NA, 1)), c("0.500 +/- 0.040", "12.346", NA))
 })
 
 test_that("settings: the run's settings in report order", {
@@ -523,6 +540,12 @@ test_that("checks: improvement over the best baseline against the winner's CV SD
   row <- check_row(x, "Improvement vs noise")
   expect_identical(row$result, "warn")
   expect_match(row$message, "within the noise", fixed = TRUE)
+  # The numbers quoted in a check message have 2 decimals (user decision 2026-12-06), not 3 and not 4 significant digits.
+  lb$cv_score[win] <- 1.2345; lb$cv_sd[win] <- 0.4567
+  lb$cv_score[base] <- 1.5
+  x$leaderboard <- lb
+  row <- check_row(x, "Improvement vs noise")
+  expect_match(row$message, "(improvement 0.27, SD between folds 0.46)", fixed = TRUE)
   # The baseline won: nothing to compare.
   lb$kind[win] <- "baseline"
   x$leaderboard <- lb
@@ -809,7 +832,7 @@ test_that("language: ja keeps the numbers of a message exactly as the English me
   for (i in seq_len(nrow(en))) {
     expect_true(all(unlist(numbers(en$message[[i]])) %in% unlist(numbers(ja$message[[i]]))), info = en$check[[i]])
   }
-  expect_match(ja$message[[1]], as.character(signif(cv * 0.5, 4)), fixed = TRUE)
+  expect_match(ja$message[[1]], as.character(base::round(cv * 0.5, 2)), fixed = TRUE)
   expect_match(ja$message[ja$check == tidy_auto_fit(x, type = "checks", language = "ja", pretty.name = FALSE)$check[[2]]], "312,400", fixed = TRUE)
 })
 
