@@ -474,7 +474,8 @@ test_that("settings: the run's settings in report order", {
                                  "Training rows", "Test rows", "Rows sampled", "Trials per model",
                                  "Time used (minutes)", "Seed"))
     expect_true(is.character(out$value))
-    expect_identical(out$value[[2]], "xgboost, random_forest")
+    expect_identical(out$value[[2]], "XGBoost, Random Forest") # Model names, not engine ids.
+    expect_identical(tidy_auto_fit(x, type = "settings", pretty.name = FALSE, language = "ja")$value[[2]], "XGBoost, \u30e9\u30f3\u30c0\u30e0\u30d5\u30a9\u30ec\u30b9\u30c8")
     expect_identical(out$value[[3]], RUN_METRIC_LABELS[[target_type]])
     expect_identical(out$value[[4]], "random, test rate 0.3")
     expect_identical(out$value[[5]], "3")
@@ -803,7 +804,7 @@ test_that("language: ja is Japanese in the text cells, with the same numbers and
     settings_en <- tidy_auto_fit(x, type = "settings", pretty.name = FALSE)
     expect_false(any(settings_ja$item %in% settings_en$item))
     # Values that are numbers or names stay identical.
-    expect_identical(settings_ja$value[c(1:2, 5:11, 13:15)], settings_en$value[c(1:2, 5:11, 13:15)])
+    expect_identical(settings_ja$value[c(1, 5:11, 13:15)], settings_en$value[c(1, 5:11, 13:15)])
     # The metric is a word of the UI (the property dialog shows it in Japanese): it follows the language.
     expect_identical(settings_ja$value[[3]], auto_fit_tr(settings_en$value[[3]], "ja"), info = target_type)
     expect_identical(settings_ja$value[[12]], "\u3044\u3044\u3048") # No.

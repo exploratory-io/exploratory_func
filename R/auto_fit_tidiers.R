@@ -589,7 +589,7 @@ auto_fit_tidy_settings <- function(x, language = "en", data_frame = NULL) {
   count <- function(n) auto_fit_number_text(as.numeric(n), 0)
   out <- data.frame(
     item = vapply(AUTO_FIT_SETTINGS_ITEMS, auto_fit_tr, character(1), language = language, USE.NAMES = FALSE),
-    value = c(s$target, paste(s$models, collapse = ", "), metric_label, auto_fit_split_text(s, language),
+    value = c(s$target, paste(vapply(s$models, auto_fit_model_label, character(1), language = language, USE.NAMES = FALSE), collapse = ", "), metric_label, auto_fit_split_text(s, language),
               format(s$cv_folds), format(s$time_limit / AUTO_FIT_SECONDS_PER_MINUTE),
               count(s$rows_used), count(if (is.null(listed)) 0L else nrow(listed)),
               format(length(s$predictors)), count(s$rows_used - test_rows),
