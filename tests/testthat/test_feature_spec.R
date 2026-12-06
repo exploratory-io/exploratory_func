@@ -272,6 +272,17 @@ test_that("describe_feature_spec returns one readable row per feature", {
   expect_false(any(is.na(desc$description)))
 })
 
+test_that("feature descriptions expose date-part output columns", {
+  state <- fit_feature_spec(
+    list(list(name = "signup_parts", kind = "date_parts", source = "signup")),
+    data.frame(signup = as.Date("2020-01-01") + 0:2)
+  )
+  description <- get_feature_spec_description(list(feature_spec_state = state))
+  expect_equal(description$name, "signup_parts")
+  expect_equal(description$output_columns[[1]], feature_importance_columns(state$features[[1]]))
+  expect_true(length(description$output_columns[[1]]) > 0)
+})
+
 test_that("column names with special characters work as source and target", {
   weird <- "航空 会社 !\"#$%&'()*+, -./:;<=>?@[]^_'{|}~ 表"
   weird_target <- paste0(weird, " target")

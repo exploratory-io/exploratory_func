@@ -1101,17 +1101,21 @@ split_test_mode <- function(split, test_rate) {
   if (is.null(split)) test_rate > 0 else TRUE
 }
 
-#' Drop the columns that must never be model predictors from the selected columns: .row_id always,
-#' and the column-split marker column. predictor_funs is paired with the selected columns by
-#' position (see mutate_predictors), so the same entries are dropped from it.
+#' Drop .row_id from the selected predictor columns, and stop when the column-split marker column is
+#' a predictor: it is constant in the training rows and marks the test rows exactly. predictor_funs is
+#' paired with the selected columns by position (see mutate_predictors), so the same entries are
+#' dropped from it.
 #' @param cols Selected predictor columns.
 #' @param predictor_funs NULL, or the list of predictor functions, one per column of cols.
 #' @param split Validated split spec, or NULL.
 #' @return list(cols, predictor_funs).
 #' @noRd
 exclude_split_predictors <- function(cols, predictor_funs, split) {
-  excluded <- c(ROW_ID_COL, if (!is.null(split) && split$method == "column") split$split_col)
-  keep <- !(cols %in% excluded)
+  if (!is.null(split) && split$method == "column" && split$split_col %in% cols) {
+    stop(paste0("The split column `", split$split_col, "` marks the test rows, so it cannot also be a predictor. ",
+                "Remove it from the predictors."))
+  }
+  keep <- cols != ROW_ID_COL
   if (all(keep)) {
     return(list(cols = cols, predictor_funs = predictor_funs)) # Leave the inputs untouched, attributes included.
   }
@@ -1145,11 +1149,51 @@ attach_split_key <- function(clean_df, key_values) {
   list(clean_df = clean_df, key_col = key_col)
 }
 
-#' Drop the split key column added by attach_split_key.
+#' Drop a column added by attach_split_key or mark_split_test_rows.
 #' @noRd
 drop_split_key <- function(df, key_col) {
   if (!is.null(key_col)) df[[key_col]] <- NULL
   df
+}
+
+#' Base name of the temporary column that marks a model's test rows through its cleanup.
+SPLIT_TEST_COL <- ".split_test"
+
+#' Mark the test rows of a split spec on the rows a model function received, before its cleanup
+#' drops rows (NA or Inf predictors, NA target, sampling). A random, stratified, ordered or group
+#' split depends on the number of rows it draws from, so resolving it after the cleanup would pick
+#' other rows than exp_auto_fit picked on the same data (tam#41427 AC4).
+#' @param df The model's data before cleanup_df_per_group, with the split key column if any.
+#' @param split Split spec, or NULL. NULL leaves the split to marked_test_index (test_rate draw after
+#'   the cleanup, on the model's RNG stream, as before).
+#' @param key_col Split key column added by attach_split_key, or NULL. It is dropped here.
+#' @return list(df, flag_col); flag_col is NULL when split is NULL.
+#' @noRd
+mark_split_test_rows <- function(df, split, test_rate, seed, target_col, key_col) {
+  if (is.null(split)) {
+    return(list(df = df, flag_col = NULL))
+  }
+  test_index <- resolve_test_index(df, split, test_rate = test_rate, seed = seed, target_col = target_col,
+                                   key_col = key_col, require_all_row_ids = FALSE)
+  df <- drop_split_key(df, key_col)
+  flag_col <- avoid_conflict(colnames(df), SPLIT_TEST_COL)
+  df[[flag_col]] <- seq_len(nrow(df)) %in% test_index
+  list(df = df, flag_col = flag_col)
+}
+
+#' Test row indices of the model's data after its cleanup: the rows mark_split_test_rows marked, or,
+#' without a split, the test_rate / test_split_type draw on the rows that are left.
+#' @noRd
+marked_test_index <- function(source_data, flag_col, test_rate, test_split_type, target_col) {
+  if (is.null(flag_col)) {
+    return(resolve_test_index(source_data, NULL, test_rate = test_rate, test_split_type = test_split_type,
+                              target_col = target_col))
+  }
+  is_test <- source_data[[flag_col]]
+  if (length(is_test) > 0 && all(is_test)) {
+    stop("Only test rows are left after removing rows with NA or Inf values, so there are no training rows.")
+  }
+  which(is_test)
 }
 
 #' Check the score_only argument of the model functions.
@@ -3146,6 +3190,31 @@ get_unknown_category_rows_index_vector <- function(df, training_df) {
   ret
 }
 
+#' Stop with a clear message when cleanup_df_for_test left no test rows, because every test row has
+#' a missing predictor value or a category value the training rows lack. Without this the model
+#' library fails on the empty test set with its own error.
+#' @param df_test_clean Output of cleanup_df_for_test.
+#' @param df_test Test rows before cleanup_df_for_test.
+#' @param df_train Training rows.
+#' @param c_cols Cleaned predictor column names.
+#' @param name_map Named vector (original name -> cleaned name) used to report the original names.
+#' @noRd
+stop_if_no_test_rows <- function(df_test_clean, df_test, df_train, c_cols, name_map) {
+  if (nrow(df_test_clean) > 0) return(invisible(NULL))
+  unseen <- Filter(function(col) {
+    x <- df_train[[col]]
+    (is.character(x) || is.factor(x) || is.logical(x)) && any(df_test[[col]] %nin% unique(x))
+  }, unname(c_cols))
+  orig <- names(name_map)[match(unseen, name_map)]
+  orig[is.na(orig)] <- unseen[is.na(orig)]
+  if (length(orig) == 0) {
+    stop("No test rows are left to evaluate: every test row has a missing predictor value.")
+  }
+  stop(paste0("No test rows are left to evaluate: every test row has a missing predictor value or a category ",
+              "value that is not in the training rows (", paste0("`", orig, "`", collapse = ", "), "). ",
+              "Use a split that puts each category in the training rows, or remove the column from the predictors."))
+}
+
 # Converts logical vector such as the output from get_unknown_category_rows_index_vector into
 # vector of index integer of TRUE rows.
 get_row_numbers_from_index_vector <- function(index_vector) {
@@ -4608,4 +4677,14 @@ exp_multiple_answers_to_longer <- function(df, ...,
   }
 
   result
+}
+
+#' Returns the target values that mmpf::permutationImportance passes to loss.fun as y.
+#' It passes data[, target]: a one-column tibble when data is a tibble, but the bare column
+#' when data is a plain data.frame, where y[[1]] would be only the first row's value (#41427).
+#' @param y The y argument of a loss.fun.
+#' @return The target column as a vector.
+#' @noRd
+permutation_importance_target <- function(y) {
+  if (is.data.frame(y)) y[[1]] else y
 }

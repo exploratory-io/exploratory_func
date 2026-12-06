@@ -156,11 +156,26 @@ run_split_contract_tests <- function(label, fit) {
     expect_true("gnum" %in% colnames(sd))
   })
 
-  test_that(paste(label, "column split uses the marked rows and drops the split column"), {
+  test_that(paste(label, "column split uses the marked rows"), {
     d2 <- d
     d2$is_test <- d2$uid %in% test_uids
-    m <- fit(d2, y, uid, x1, x2, is_test, seed = 7, split = list(method = "column", split_col = "is_test"))
+    m <- fit(d2, y, uid, x1, x2, seed = 7, split = list(method = "column", split_col = "is_test"))
     expect_equal(split_test_fingerprint(m), paste(test_uids, collapse = " "))
     expect_false("is_test" %in% colnames(m$source.data[[1]]))
+  })
+
+  test_that(paste(label, "column split rejects the split column as a predictor"), {
+    d2 <- d
+    d2$is_test <- d2$uid %in% test_uids
+    expect_error(fit(d2, y, uid, x1, x2, is_test, seed = 7, split = list(method = "column", split_col = "is_test")),
+                 "split column `is_test` .* cannot also be a predictor")
+  })
+
+  test_that(paste(label, "a test set whose every category is unseen in training gives a clear error"), {
+    # The group column is a categorical predictor, so every test row has a level the training rows lack.
+    split <- list(method = "group", group_col = SPLIT_STRESS_COL, test_rate = 0.3, seed = 3)
+    err <- expect_error(fit(d, y, uid, x1, !!rlang::sym(SPLIT_STRESS_COL), seed = 7, split = split),
+                        "No test rows are left")
+    expect_match(conditionMessage(err), paste0("`", SPLIT_STRESS_COL, "`"), fixed = TRUE)
   })
 }

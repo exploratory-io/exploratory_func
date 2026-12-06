@@ -705,7 +705,7 @@ augment_catboost_newdata <- function(x, newdata, type = c("regression", "binary"
   }
 
   original_data <- newdata
-  cleaned_data <- original_data %>% dplyr::select(predictor_variables_orig)
+  cleaned_data <- apply_model_feature_spec(x, original_data) %>% dplyr::select(predictor_variables_orig)
   colnames(cleaned_data) <- predictor_variables
 
   if (!is.null(x$df)) {
@@ -889,7 +889,7 @@ calc_permutation_importance_catboost_binary <- function(fit, target, vars, data)
     mmpf::permutationImportance(
       data, var, target, fit, nperm = 1,
       predict.fun = function(object, newdata) { predict_catboost(object, newdata) },
-      loss.fun = function(x, y) { -sum(log(1 - abs(x - y[[1]])), na.rm = TRUE) }
+      loss.fun = function(x, y) { -sum(log(1 - abs(x - permutation_importance_target(y))), na.rm = TRUE) }
     )
   })
   importances <- purrr::flatten_dbl(importances)
@@ -906,7 +906,7 @@ calc_permutation_importance_catboost_multiclass <- function(fit, target, vars, d
       data, var, target, fit, nperm = 1,
       predict.fun = function(object, newdata) { predict_catboost(object, newdata) },
       loss.fun = function(x, y) {
-        sum(-log(x[match(y[[1]][row(x)], colnames(x)) == col(x)]), na.rm = TRUE)
+        sum(-log(x[match(permutation_importance_target(y)[row(x)], colnames(x)) == col(x)]), na.rm = TRUE)
       }
     )
   })
@@ -983,6 +983,10 @@ partial_dependence.catboost <- function(fit, vars = colnames(data),
 #'   Predictions and the test score are the same as with FALSE. The model stores the flag as model$score_only.
 #' @param nrounds_fixed NULL, or a whole number of at least 1. When set, train exactly this many iterations with
 #'   early stopping (od_type / od_wait, use_best_model) and the watchlist hold-out turned off.
+#' @param features NULL, or a feature spec (a list of feature definitions, see fit_feature_spec;
+#'   no target_encoding, since CatBoost encodes categories itself). The spec is
+#'   fit on the training rows only, its columns are added as predictors, and the state is stored as
+#'   model$feature_spec_state so that augment / add_prediction rebuild the same columns on new data.
 #' @export
 exp_catboost <- function(df,
                          target,
@@ -1031,7 +1035,8 @@ exp_catboost <- function(df,
                          watchlist_rate = 0,
                          split = NULL, # Split spec for resolve_test_index(). NULL uses test_rate / test_split_type.
                          score_only = FALSE, # TRUE skips variable importance and partial dependence (Auto Fit CV folds). The test score is unchanged.
-                         nrounds_fixed = NULL # When set, train exactly this many rounds: early stopping and the watchlist are off (Auto Fit retrain).
+                         nrounds_fixed = NULL, # When set, train exactly this many rounds: early stopping and the watchlist are off (Auto Fit retrain).
+                         features = NULL # Feature spec, fit on the training rows only (Auto Fit). NULL adds no features.
                          ) {
   validate_test_split_type(test_split_type)
   validate_score_only(score_only)
@@ -1072,6 +1077,7 @@ exp_catboost <- function(df,
   } else {
     selected_cols <- orig_selected_cols
   }
+  feature_sources <- capture_feature_sources(df, features, target_col, allow_target_encoding = FALSE)
 
   grouped_cols <- grouped_by(df)
   selected_cols <- stringr::str_sort(selected_cols)
@@ -1093,6 +1099,9 @@ exp_catboost <- function(df,
   clean_cols <- clean_ret$clean_cols
   split_key <- attach_split_key(clean_df, split_key_vals)
   clean_df <- split_key$clean_df
+  feature_rows <- attach_feature_rows(clean_df, feature_sources)
+  clean_df <- feature_rows$clean_df
+  feature_na_cols <- feature_keep_na_cols(feature_sources, name_map)
   classification_type <- get_classification_type(clean_df[[clean_target_col]])
 
   each_func <- function(df) {
@@ -1117,9 +1126,13 @@ exp_catboost <- function(df,
         stop("All rows were removed due to Inf values in predictors. Please check your data.")
       }
 
+      # Mark a given split's test rows before the cleanup drops rows (NA / Inf predictors, sampling),
+      # so the split picks the rows it picks on the data this function received.
+      marked <- mark_split_test_rows(df, split, test_rate, seed, clean_target_col, split_key$key_col)
+      df <- marked$df
       clean_df_ret <- cleanup_df_per_group(
         df, clean_target_col, sample_size, clean_cols, name_map, predictor_n,
-        filter_numeric_na = FALSE, convert_logical = FALSE
+        filter_numeric_na = FALSE, convert_logical = FALSE, keep_na_cols = feature_na_cols
       )
       if (is.null(clean_df_ret)) {
         return(NULL)
@@ -1138,10 +1151,13 @@ exp_catboost <- function(df,
       }
 
       source_data <- df
-      test_index <- resolve_test_index(source_data, split, test_rate = test_rate, test_split_type = test_split_type,
-                                       seed = seed, target_col = clean_target_col,
-                                       key_col = split_key$key_col, require_all_row_ids = FALSE)
-      source_data <- drop_split_key(source_data, split_key$key_col)
+      test_index <- marked_test_index(source_data, marked$flag_col, test_rate, test_split_type, clean_target_col)
+      source_data <- drop_split_key(source_data, marked$flag_col)
+      # Fit the feature spec on the training rows only, before SMOTE and training.
+      feature_ret <- add_feature_columns(feature_sources, source_data, test_index, feature_rows$row_col, c_cols, name_map, seed)
+      source_data <- feature_ret$source_data
+      c_cols <- feature_ret$c_cols
+      name_map <- feature_ret$name_map
       df <- safe_slice(source_data, test_index, remove = TRUE)
 
       df_test_temp <- NULL
@@ -1179,6 +1195,7 @@ exp_catboost <- function(df,
       if (test_mode) {
         df_test <- safe_slice(source_data, test_index, remove = FALSE)
         df_test_clean <- cleanup_df_for_test(df_test, df, c_cols)
+        stop_if_no_test_rows(df_test_clean, df_test, df, c_cols, name_map)
         na_row_numbers_test <- attr(df_test_clean, "na_row_numbers")
         unknown_category_rows_index <- attr(df_test_clean, "unknown_category_rows_index")
         if (watchlist_rate == 0 && !is.null(df_test_clean) && nrow(df_test_clean) > 0) {
@@ -1367,6 +1384,7 @@ exp_catboost <- function(df,
       }
 
       model$score_only <- score_only # Tells the tidiers that importance and partial dependence were skipped.
+      model$feature_spec_state <- feature_ret$state # NULL without features. Re-applied by augment on new data.
       model$classification_type <- classification_type
       model$orig_levels <- orig_levels
       model$terms_mapping <- names(name_map)
