@@ -364,22 +364,34 @@ auto_fit_seconds_left <- function(run) {
 #' auto_fit_call_model, stopped when the search budget runs out during the fit (RG4, AC8).
 #'
 #' setTimeLimit interrupts R code and the native loops that check for interrupts: xgboost
-#' and LightGBM between rounds, ranger between trees. CatBoost's native fit never checks,
-#' so its iterations are capped to what the remaining budget allows at the speed of the
-#' run's earlier CatBoost fits. A fit that the limit stopped or the cap cut short is
-#' timed out, so its candidate becomes incomplete. setTimeLimit replaces any elapsed
-#' limit the caller set; it is cleared on exit.
+#' and LightGBM between rounds. CatBoost's native fit never checks, so its iterations are
+#' capped to what the remaining budget allows at the speed of the run's earlier CatBoost
+#' fits. ranger does not safely unwind from an elapsed limit on all supported platforms,
+#' so its tree count is capped using the measured speed of the baseline fit instead.
+#' A fit that the limit stopped or a cap cut short is timed out, so its candidate becomes
+#' incomplete. setTimeLimit replaces any elapsed limit the caller set; it is cleared on exit.
 #' @return list(model_df, timed_out). Errors other than the time limit propagate.
 #' @noRd
 auto_fit_call_within_budget <- function(run, model_name, params, feature_specs, split, seed, score_only = TRUE) {
   left <- auto_fit_seconds_left(run)
   if (left <= 0) return(list(model_df = NULL, timed_out = TRUE))
+  requested <- if (model_name == "random_forest") {
+    if (is.null(params$ntree)) 200 else params$ntree
+  } else NULL
   cap <- if (model_name == "catboost") auto_fit_catboost_iteration_cap(run, params, left) else NULL
-  if (!is.null(cap)) params$iterations <- cap
+  if (model_name == "random_forest") {
+    cap <- auto_fit_random_forest_tree_cap(run, params, left)
+  }
+  if (model_name == "catboost" && !is.null(cap)) params$iterations <- cap
+  if (model_name == "random_forest" && !is.null(cap)) params$ntree <- cap
   fit_started <- Sys.time()
   model_df <- tryCatch({
-    setTimeLimit(elapsed = left, transient = TRUE)
-    on.exit(setTimeLimit(elapsed = Inf), add = TRUE)
+    # ranger can segfault while unwinding a native fit interrupted by setTimeLimit().
+    # Its tree cap above provides the same budget guarantee without interrupting C++.
+    if (model_name != "random_forest") {
+      setTimeLimit(elapsed = left, transient = TRUE)
+      on.exit(setTimeLimit(elapsed = Inf), add = TRUE)
+    }
     auto_fit_call_model(run$data, run$target_col, run$predictor_cols, model_name, params,
                         feature_specs, split, seed, score_only = score_only)
   }, error = function(e) {
@@ -399,6 +411,14 @@ auto_fit_call_within_budget <- function(run, model_name, params, feature_specs, 
                                depth = auto_fit_catboost_depth(params))
     # Training ran to the cap instead of stopping early: the budget cut it short.
     if (!is.null(cap) && trained >= cap) return(list(model_df = NULL, timed_out = TRUE))
+  }
+  if (model_name == "random_forest") {
+    trained <- model_df$model[[1]]$num.trees
+    seconds <- as.numeric(difftime(Sys.time(), fit_started, units = "secs"))
+    run$speed$random_forest <- list(seconds_per_tree = seconds / max(1, trained))
+    if (!is.null(cap) && trained >= cap && cap < requested) {
+      return(list(model_df = NULL, timed_out = TRUE))
+    }
   }
   list(model_df = model_df, timed_out = FALSE)
 }
@@ -421,6 +441,19 @@ auto_fit_catboost_iteration_cap <- function(run, params, left) {
   requested <- if (is.null(params$iterations)) AUTO_FIT_CATBOOST_DEFAULT_ITERATIONS else params$iterations
   per_iteration <- speed$seconds_per_iteration * 2^max(0, auto_fit_catboost_depth(params) - speed$depth)
   cap <- floor(left / per_iteration)
+  if (cap >= requested) NULL else max(1L, as.integer(cap))
+}
+
+#' The tree count that fits in `left` seconds, or NULL when no baseline speed is known
+#' or the requested count fits. A safety factor leaves room for model setup and prediction.
+#' @noRd
+auto_fit_random_forest_tree_cap <- function(run, params, left) {
+  speed <- run$speed$random_forest
+  if (is.null(speed) || !is.finite(speed$seconds_per_tree) || speed$seconds_per_tree <= 0) {
+    return(NULL)
+  }
+  requested <- if (is.null(params$ntree)) 200 else params$ntree
+  cap <- floor(left / (speed$seconds_per_tree * 2))
   if (cap >= requested) NULL else max(1L, as.integer(cap))
 }
 

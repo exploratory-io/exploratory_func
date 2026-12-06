@@ -47,7 +47,10 @@ test_that("a model built from the winner recipe on the replayed data reproduces 
   expect_true(result$sampled)
   expect_true(is.finite(result$winner$score))
   recipe <- result$winner_recipe
-  expect_gt(length(recipe$features), 0)
+  # The baseline is allowed to win when the generated feature does not improve CV.
+  # Still require that the automatic feature candidate was built so this test covers
+  # its training-row-only state and the winner replay path.
+  expect_true(any(vapply(result$recipes, function(x) length(x$features) > 0, logical(1))))
 
   prepared <- auto_fit_prepare_data(dat, y, max_nrow = max_nrow, seed = seed)
   replay <- function(split) {
