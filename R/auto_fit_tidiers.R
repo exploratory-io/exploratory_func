@@ -28,7 +28,7 @@ AUTO_FIT_TIDY_COLUMNS <- list(
   features = c(feature = "Feature", kind = "Kind", description = "Description", status = "Status",
                importance_mean = "Importance Mean", importance_sd = "Importance SD"),
   feature_effect = c(feature_set = "Feature Set", cv_score = "CV Score",
-                     change_from_baseline = "Change from Baseline"),
+                     change_from_baseline = "Change from Baseline", model = "Model"),
   winner_importance = c(feature = "Feature", importance = "Importance", origin = "Origin"),
   winner_params = c(setting = "Setting", value = "Value"),
   winner_metrics = c(metric = "Metric", cv_mean = "CV Mean", cv_sd = "CV SD", test = "Test"),
@@ -61,6 +61,8 @@ AUTO_FIT_FOLD_SCORES_TOP_N <- 5L
 # CV and test scores further apart than this share of the CV score are an overfitting warning.
 AUTO_FIT_OVERFIT_TOLERANCE <- 0.1
 AUTO_FIT_SECONDS_PER_MINUTE <- 60
+# The winner_params row of the boosting round count: how it was chosen (PRD 12.1).
+AUTO_FIT_ROUNDS_SETTING <- "rounds (median of each fold early stop)"
 # Report names of the models, for the messages of the checks.
 AUTO_FIT_MODEL_LABELS <- c(xgboost = "XGBoost", lightgbm = "LightGBM", catboost = "CatBoost",
                            random_forest = "Random Forest")
@@ -359,11 +361,6 @@ auto_fit_tidy_features <- function(x) {
     c(if (length(values) == 0) NA_real_ else mean(values, na.rm = TRUE), NA_real_)
   }
 
-  original <- lapply(x$settings$predictors, function(col) {
-    imp <- importance_of(col)
-    data.frame(feature = col, kind = AUTO_FIT_FEATURE_KIND_LABELS[["original"]], description = "Original column",
-               status = "Kept", importance_mean = imp[[1]], importance_sd = imp[[2]], stringsAsFactors = FALSE)
-  })
   automatic <- lapply(candidates, function(spec) {
     at <- match(spec$name, fitted_names)
     cols <- if (!is.na(at)) feature_importance_columns(fitted[[at]])
@@ -376,27 +373,36 @@ auto_fit_tidy_features <- function(x) {
                status = if (spec$name %in% kept_names) "Kept" else "Dropped",
                importance_mean = imp[[1]], importance_sd = imp[[2]], stringsAsFactors = FALSE)
   })
-  do.call(rbind, c(original, automatic))
+  if (length(automatic) == 0) return(empty)
+  do.call(rbind, automatic)
 }
 
 auto_fit_tidy_feature_effect <- function(x) {
   empty <- auto_fit_tidy_empty("feature_effect", c("cv_score", "change_from_baseline"))
-  winner <- auto_fit_tidy_winner_row(x)
-  if (is.null(winner)) return(empty)
   ranked <- auto_fit_tidy_ranked(x)
-  same_model <- ranked[ranked$model == winner$model, , drop = FALSE]
-  baseline <- same_model[same_model$kind == "baseline", , drop = FALSE]
-  with_features <- same_model[same_model$kind == "search" & auto_fit_tidy_col(same_model, "feature_set_size", 0L) > 0, , drop = FALSE]
-  if (nrow(baseline) == 0) return(empty)
-  base_score <- baseline$cv_score[[1]] # Ranked rows: the first is the best.
-  rows <- data.frame(feature_set = "Original columns", cv_score = base_score, change_from_baseline = 0,
-                     stringsAsFactors = FALSE)
-  if (nrow(with_features) > 0) {
-    rows <- rbind(rows, data.frame(feature_set = "With automatic features", cv_score = with_features$cv_score[[1]],
-                                   change_from_baseline = with_features$cv_score[[1]] - base_score,
-                                   stringsAsFactors = FALSE))
-  }
-  rows
+  if (is.null(ranked)) return(empty)
+  models <- unique(c(x$settings$models, ranked$model))
+  rows <- lapply(models, function(model_name) {
+    same_model <- ranked[ranked$model == model_name, , drop = FALSE]
+    baseline <- same_model[same_model$kind == "baseline", , drop = FALSE]
+    if (nrow(baseline) == 0) return(NULL)
+    base_score <- baseline$cv_score[[1]]
+    out <- data.frame(feature_set = "Original columns", cv_score = base_score, change_from_baseline = 0,
+                      model = model_name, stringsAsFactors = FALSE)
+    # The model's first search trial is the default settings with the selected features; it
+    # is that trial only when a feature was selected (otherwise it draws random settings).
+    first_search <- x$leaderboard[x$leaderboard$model == model_name & x$leaderboard$kind == "search", , drop = FALSE]
+    first_search <- first_search[order(first_search$candidate_index), , drop = FALSE][1, , drop = FALSE]
+    trial <- same_model[same_model$candidate_index %in% first_search$candidate_index &
+                          auto_fit_tidy_col(same_model, "feature_set_size", 0L) > 0, , drop = FALSE]
+    if (nrow(trial) == 0) return(out)
+    rbind(out, data.frame(feature_set = "With automatic features", cv_score = trial$cv_score[[1]],
+                          change_from_baseline = trial$cv_score[[1]] - base_score, model = model_name,
+                          stringsAsFactors = FALSE))
+  })
+  rows <- Filter(Negate(is.null), rows)
+  if (length(rows) == 0) return(empty)
+  do.call(rbind, rows)
 }
 
 auto_fit_tidy_winner_importance <- function(x) {
@@ -422,7 +428,7 @@ auto_fit_tidy_winner_params <- function(x) {
   rows <- data.frame(setting = as.character(names(params)), value = vapply(params, text, character(1), USE.NAMES = FALSE),
                      stringsAsFactors = FALSE)
   rounds <- auto_fit_tidy_col(winner, "rounds", NA_integer_)
-  if (!is.na(rounds[[1]])) rows <- rbind(rows, data.frame(setting = "rounds", value = format(rounds[[1]]), stringsAsFactors = FALSE))
+  if (!is.na(rounds[[1]])) rows <- rbind(rows, data.frame(setting = AUTO_FIT_ROUNDS_SETTING, value = format(rounds[[1]]), stringsAsFactors = FALSE))
   if (nrow(rows) == 0) rows <- data.frame(setting = "settings", value = "default", stringsAsFactors = FALSE)
   rows
 }
@@ -461,12 +467,25 @@ auto_fit_tidy_settings <- function(x) {
   if (is.null(s)) return(auto_fit_tidy_empty("settings"))
   listed <- auto_fit_tidy_listed(x)
   metric_label <- if (s$metric %in% names(AUTO_FIT_METRIC_LABELS)) AUTO_FIT_METRIC_LABELS[[s$metric]] else s$metric
+  test_rows <- length(x$holdout_row_ids)
+  # The data frame name is not known here. The rows after "Candidates evaluated" were added for
+  # the PRD 12.1 table; the first eight keep their order for the report's earlier readers.
+  rows_sampled <- if (isTRUE(x$sampled)) {
+    paste0("Yes (", format(s$rows_used, big.mark = ",", scientific = FALSE), " of ",
+           format(s$rows_total, big.mark = ",", scientific = FALSE), ")")
+  } else {
+    "No"
+  }
   data.frame(
     item = c("Target", "Models", "Metric", "Split", "Cross validation folds", "Time limit (minutes)",
-             "Rows used", "Candidates evaluated"),
+             "Rows used", "Candidates evaluated", "Predictors", "Training rows", "Test rows", "Rows sampled",
+             "Trials per model", "Time used (minutes)", "Seed"),
     value = c(s$target, paste(s$models, collapse = ", "), metric_label, auto_fit_split_text(s),
               format(s$cv_folds), format(s$time_limit / AUTO_FIT_SECONDS_PER_MINUTE),
-              format(s$rows_used, scientific = FALSE), format(if (is.null(listed)) 0L else nrow(listed))),
+              format(s$rows_used, scientific = FALSE), format(if (is.null(listed)) 0L else nrow(listed)),
+              format(length(s$predictors)), format(s$rows_used - test_rows, scientific = FALSE),
+              format(test_rows, scientific = FALSE), rows_sampled, format(s$trials_per_model),
+              format(round(x$elapsed_seconds / AUTO_FIT_SECONDS_PER_MINUTE, 1), nsmall = 1), format(s$seed)),
     stringsAsFactors = FALSE
   )
 }

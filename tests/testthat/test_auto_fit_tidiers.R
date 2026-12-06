@@ -15,7 +15,7 @@ AUTO_FIT_REPORT_COLUMNS <- list(
   history = c("Elapsed Seconds", "Model", "Best CV Score"),
   fold_scores = c("Candidate", "Model", "Fold", "Fold Score"),
   features = c("Feature", "Kind", "Description", "Status", "Importance Mean", "Importance SD"),
-  feature_effect = c("Feature Set", "CV Score", "Change from Baseline"),
+  feature_effect = c("Feature Set", "CV Score", "Change from Baseline", "Model"),
   winner_importance = c("Feature", "Importance", "Origin"),
   winner_params = c("Setting", "Value"),
   winner_metrics = c("Metric", "CV Mean", "CV SD", "Test"),
@@ -242,20 +242,19 @@ test_that("fold_scores: every fold of the top 5 ranked candidates", {
   }
 })
 
-test_that("features: original and automatic features with status and importance", {
+test_that("features: automatic features only, with status and importance", {
   for (target_type in names(TIDIER_RESULTS)) {
     x <- TIDIER_RESULTS[[target_type]]
     out <- expect_report_columns(x, "features")
     info <- target_type
-    originals <- out[out$kind == "Original", ]
-    expect_identical(originals$feature, x$settings$predictors, info = info)
-    expect_true(all(originals$status == "Kept"))
+    expect_gt(nrow(out), 0)
+    expect_false(any(out$feature %in% x$settings$predictors), info = info) # No original column rows.
+    expect_false("Original" %in% out$kind, info = info)
     expect_true(all(out$status %in% c("Kept", "Dropped")))
     expect_true(all(out$kind %in% AUTO_FIT_FEATURE_KIND_LABELS))
     expect_true(is.numeric(out$importance_mean) && is.numeric(out$importance_sd))
     expect_true(any(is.finite(out$importance_mean)), info = info)
-    automatic <- out[out$kind != "Original", ]
-    expect_setequal(automatic$feature[automatic$status == "Kept"], x$selection[[x$winner_recipe$model]]$kept)
+    expect_setequal(out$feature[out$status == "Kept"], x$selection[[x$winner_recipe$model]]$kept)
     expect_true(all(nzchar(out$description)))
   }
   # Status comes from the winner model's selection, also when its baseline (no features) wins.
@@ -267,25 +266,51 @@ test_that("features: original and automatic features with status and importance"
     x$winner_recipe <- x$recipes[[baseline]]
     expect_length(x$winner_recipe$features, 0)
     out <- tidy_auto_fit(x, type = "features")
-    automatic <- out[out$kind != "Original", ]
-    expect_setequal(automatic$feature, vapply(selection$candidates, function(f) f$name, character(1)))
-    expect_setequal(automatic$feature[automatic$status == "Kept"], selection$kept)
+    expect_setequal(out$feature, vapply(selection$candidates, function(f) f$name, character(1)))
+    expect_setequal(out$feature[out$status == "Kept"], selection$kept)
   }
   # The stress-named predictor with missing values gets a missing flag candidate.
   out <- tidy_auto_fit(TIDIER_RESULTS$logical, type = "features")
   expect_true(paste0("auto_", STRESS, "_missing") %in% out$feature)
+  # A run without a candidate automatic feature has an empty table with the columns.
+  x <- TIDIER_RESULTS$logical
+  x$selection <- list()
+  x$winner_recipe$features <- list()
+  expect_equal(nrow(tidy_auto_fit(x, type = "features")), 0)
 })
 
-test_that("feature_effect: the winner model's baseline against its automatic features", {
+test_that("feature_effect: per model, default settings with and without the selected features", {
   for (target_type in names(TIDIER_RESULTS)) {
     x <- TIDIER_RESULTS[[target_type]]
     out <- expect_report_columns(x, "feature_effect")
-    expect_identical(out$feature_set[[1]], "Original columns")
-    expect_equal(out$change_from_baseline[[1]], 0)
-    if (nrow(out) == 2) {
-      expect_equal(out$change_from_baseline[[2]], out$cv_score[[2]] - out$cv_score[[1]])
+    expect_setequal(unique(out$model), x$settings$models)
+    for (model_name in unique(out$model)) {
+      m <- out[out$model == model_name, ]
+      lb <- x$leaderboard[x$leaderboard$model == model_name, ]
+      expect_identical(m$feature_set[[1]], "Original columns")
+      expect_equal(m$cv_score[[1]], lb$cv_score[lb$kind == "baseline"], info = model_name)
+      expect_equal(m$change_from_baseline[[1]], 0)
+      if (nrow(m) == 2) {
+        expect_identical(m$feature_set[[2]], "With automatic features")
+        # The model's first search trial: the default settings with the selected features.
+        first <- lb[lb$kind == "search", ]
+        first <- first[which.min(first$candidate_index), ]
+        expect_gt(first$feature_set_size, 0)
+        expect_equal(m$cv_score[[2]], first$cv_score, info = model_name)
+        expect_equal(m$change_from_baseline[[2]], m$cv_score[[2]] - m$cv_score[[1]])
+      }
     }
   }
+  # No selected feature: the first search trial draws random settings, so only the original columns show.
+  x <- TIDIER_RESULTS$numeric
+  x$leaderboard$feature_set_size <- 0L
+  out <- tidy_auto_fit(x, type = "feature_effect")
+  expect_true(all(out$feature_set == "Original columns"))
+  expect_setequal(out$model, x$settings$models)
+  # A failed baseline leaves its model out.
+  x <- TIDIER_RESULTS$numeric
+  x$leaderboard$status[x$leaderboard$model == "xgboost" & x$leaderboard$kind == "baseline"] <- "error"
+  expect_false("xgboost" %in% tidy_auto_fit(x, type = "feature_effect")$model)
 })
 
 test_that("winner_importance: the refit winner's permutation importance, scaled to 100", {
@@ -342,7 +367,21 @@ test_that("winner_params: the winner's settings and rounds as text", {
     expect_true(is.character(out$value))
     params <- x$winner_recipe$params
     if (length(params) > 0) expect_true(all(names(params) %in% out$setting))
+    # A boosting winner's round count says how it was chosen.
+    if (x$winner_recipe$model == "xgboost") {
+      expect_true("rounds (median of each fold early stop)" %in% out$setting, info = target_type)
+      expect_false("rounds" %in% out$setting, info = target_type)
+    }
   }
+})
+
+test_that("winner_params: the rounds row names how the count was chosen", {
+  x <- TIDIER_RESULTS$numeric
+  x$leaderboard$rounds <- NA_integer_
+  expect_false(any(grepl("^rounds", tidy_auto_fit(x, type = "winner_params")$setting))) # No early stopping: no row.
+  x$leaderboard$rounds[x$leaderboard$rank %in% 1L] <- 41L
+  out <- tidy_auto_fit(x, type = "winner_params")
+  expect_identical(out$value[out$setting == "rounds (median of each fold early stop)"], "41")
 })
 
 test_that("winner_metrics: the run's metric first, CV mean and sd against the test score", {
@@ -363,7 +402,9 @@ test_that("settings: the run's settings in report order", {
     x <- TIDIER_RESULTS[[target_type]]
     out <- expect_report_columns(x, "settings")
     expect_identical(out$item, c("Target", "Models", "Metric", "Split", "Cross validation folds",
-                                 "Time limit (minutes)", "Rows used", "Candidates evaluated"))
+                                 "Time limit (minutes)", "Rows used", "Candidates evaluated", "Predictors",
+                                 "Training rows", "Test rows", "Rows sampled", "Trials per model",
+                                 "Time used (minutes)", "Seed"))
     expect_true(is.character(out$value))
     expect_identical(out$value[[2]], "xgboost, random_forest")
     expect_identical(out$value[[3]], RUN_METRIC_LABELS[[target_type]])
@@ -371,7 +412,27 @@ test_that("settings: the run's settings in report order", {
     expect_identical(out$value[[5]], "3")
     expect_identical(out$value[[6]], "2") # 120 seconds.
     expect_identical(out$value[[7]], "150")
+    n_test <- length(x$holdout_row_ids)
+    expect_identical(out$value[[9]], as.character(length(x$settings$predictors)))
+    expect_identical(out$value[[10]], as.character(150 - n_test))
+    expect_identical(out$value[[11]], as.character(n_test))
+    expect_gt(n_test, 0)
+    expect_identical(out$value[[12]], "No")
+    expect_identical(out$value[[13]], "1")
+    expect_match(out$value[[14]], "^[0-9]+\\.[0-9]$") # Minutes with one decimal.
+    expect_identical(out$value[[15]], "5")
   }
+  # A sampled run says how many rows of how many.
+  x <- TIDIER_RESULTS$numeric
+  x$sampled <- TRUE
+  x$settings$rows_total <- 312400
+  x$elapsed_seconds <- 90
+  out <- tidy_auto_fit(x, type = "settings")
+  expect_identical(out$value[[12]], "Yes (150 of 312,400)")
+  expect_identical(out$value[[14]], "1.5")
+  # A run with no time at all still gives the decimal.
+  x$elapsed_seconds <- 0
+  expect_identical(tidy_auto_fit(x, type = "settings")$value[[14]], "0.0")
 })
 
 test_that("target_distribution: categorical targets only, ratio within each data type", {
