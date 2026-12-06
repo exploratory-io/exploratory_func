@@ -11,15 +11,16 @@ AUTO_FIT_REPORT_COLUMNS <- list(
                   "fold_scores", "features_json"),
   settings = c("Item", "Value"),
   target_distribution = c("Category", "Data Type", "Rows", "Ratio"),
-  model_best = c("Model", "Kind", "CV Score", "CV SD", "Folds"),
-  history = c("Elapsed Seconds", "Model", "Best CV Score"),
+  model_best = c("Model", "Kind", "CV Score", "CV SD", "Folds", "Baseline CV Score"),
+  history = c("Elapsed Seconds", "Model", "Best CV Score", "Last Improvement"),
   fold_scores = c("Candidate", "Model", "Fold", "Fold Score"),
   features = c("Feature", "Kind", "Description", "Status", "Importance Mean", "Importance SD"),
   feature_effect = c("Feature Set", "CV Score", "Change from Baseline", "Model"),
   winner_importance = c("Feature", "Importance", "Origin"),
   winner_params = c("Setting", "Value"),
-  winner_metrics = c("Metric", "CV Mean", "CV SD", "Test"),
-  checks = c("Check", "Result", "Message")
+  winner_metrics = c("Metric", "CV Mean", "CV SD", "Test", "CV Mean +/- SD"),
+  checks = c("Check", "Result", "Message"),
+  summary_numbers = c("Key", "Label", "Value", "Value Text")
 )
 
 # The raw leaderboard field names (tam src/js/jobs/AutoFitLeaderboardColumns.js `field`, design 3.2).
@@ -220,6 +221,41 @@ test_that("model_best: the best row per model and kind, search first", {
   }
 })
 
+test_that("model_best: each Search row carries its model's own baseline score for the chart's grey line", {
+  for (target_type in names(TIDIER_RESULTS)) {
+    x <- TIDIER_RESULTS[[target_type]]
+    out <- expect_report_columns(x, "model_best")
+    expect_true(is.numeric(out$baseline_cv_score))
+    expect_true(all(is.na(out$baseline_cv_score[out$kind == "Baseline"])), info = target_type)
+    for (i in which(out$kind == "Search")) {
+      expect_equal(out$baseline_cv_score[[i]], out$cv_score[out$kind == "Baseline" & out$model == out$model[[i]]], info = target_type)
+    }
+  }
+  # A model with no ok baseline has NA, not another model's score.
+  x <- TIDIER_RESULTS$numeric
+  x$leaderboard$status[x$leaderboard$kind == "baseline" & x$leaderboard$model == "xgboost"] <- "error"
+  out <- tidy_auto_fit(x, type = "model_best", pretty.name = FALSE)
+  expect_true(all(is.na(out$baseline_cv_score[out$model == "xgboost"])))
+  expect_false(anyNA(out$baseline_cv_score[out$model == "random_forest" & out$kind == "Search"]))
+})
+
+test_that("history: exactly one row is the last improvement, the latest elapsed time", {
+  for (target_type in names(TIDIER_RESULTS)) {
+    out <- expect_report_columns(TIDIER_RESULTS[[target_type]], "history")
+    expect_true(is.logical(out$last_improvement))
+    expect_equal(sum(out$last_improvement), 1, info = target_type)
+    expect_equal(out$elapsed_seconds[out$last_improvement], max(out$elapsed_seconds), info = target_type)
+  }
+  empty <- tidy_auto_fit(structure(list(leaderboard = data.frame(), metric = list(higher_is_better = FALSE)), class = c("auto_fit_result", "list")),
+                         type = "history", pretty.name = FALSE)
+  expect_equal(nrow(empty), 0)
+  expect_true(is.logical(empty$last_improvement))
+  # Ties on the latest time mark the first row only.
+  x <- TIDIER_RESULTS$numeric
+  x$leaderboard$finished_seconds <- 10
+  expect_equal(sum(tidy_auto_fit(x, type = "history", pretty.name = FALSE)$last_improvement), 1)
+})
+
 test_that("history: best score so far per model, one row per improvement", {
   for (target_type in names(TIDIER_RESULTS)) {
     x <- TIDIER_RESULTS[[target_type]]
@@ -398,7 +434,12 @@ test_that("winner_metrics: the run's metric first, CV mean and sd against the te
     expect_equal(out$cv_mean[[1]], mean(x$winner_recipe$cv_scores), info = target_type)
     expect_equal(out$cv_sd[[1]], stats::sd(x$winner_recipe$cv_scores), info = target_type)
     expect_false(any(out$metric %in% c("n", "is_test_data")))
+    # "mean +/- SD" with two decimals next to the test score.
+    two <- function(v) format(base::round(v, 2), nsmall = 2, trim = TRUE)
+    expect_identical(out$cv_mean_sd[[1]], paste0(two(out$cv_mean[[1]]), " +/- ", two(out$cv_sd[[1]])), info = target_type)
+    expect_true(is.character(out$cv_mean_sd))
   }
+  expect_identical(auto_fit_mean_sd_text(c(0.5, 12.3456, NA), c(0.04, NA, 1)), c("0.50 +/- 0.04", "12.35", NA))
 })
 
 test_that("settings: the run's settings in report order", {
@@ -589,7 +630,10 @@ test_that("checks: pass, warn or info for each check", {
   for (target_type in names(TIDIER_RESULTS)) {
     x <- TIDIER_RESULTS[[target_type]]
     out <- expect_report_columns(x, "checks")
-    expect_identical(out$check, c(AUTO_FIT_CORE_CHECKS, "Improvement vs noise", "Leak suspicion"))
+    # The gap check is present only when the test score is far from the CV score (its own test below).
+    expect_identical(setdiff(out$check, "Test vs CV gap"), c(AUTO_FIT_CORE_CHECKS, "Improvement vs noise", "Leak suspicion"))
+    cv <- x$leaderboard$cv_score[x$leaderboard$rank %in% 1L]
+    expect_identical(any(out$check == "Test vs CV gap"), abs(x$winner$score - cv) / abs(cv) > 0.1)
     expect_true(all(out$result %in% c("pass", "warn", "info")))
     expect_true(all(nzchar(out$message)))
   }
@@ -615,6 +659,167 @@ test_that("checks: pass, warn or info for each check", {
   expect_match(out$message[[2]], "312,400 in total", fixed = TRUE)
 })
 
+test_that("checks: Test vs CV gap warns in either direction beyond 10% and never repeats the pass text", {
+  x <- TIDIER_RESULTS$logical # AUC, higher is better.
+  cv <- x$leaderboard$cv_score[x$leaderboard$rank %in% 1L]
+  gap_message <- "The test rows may differ from the training rows (for example a change over time). Try an order or group split."
+  for (factor in c(0.8, 1.2)) { # Worse and better than the CV score.
+    x$winner$score <- cv * factor
+    row <- check_row(x, "Test vs CV gap")
+    expect_equal(nrow(row), 1, info = factor)
+    expect_identical(row$result, "warn")
+    expect_identical(row$message, gap_message)
+  }
+  # Close scores: no gap row, and the pass text stays on the one Overfitting row.
+  x$winner$score <- cv * 1.05
+  out <- checks_of(x)
+  expect_false("Test vs CV gap" %in% out$check)
+  expect_equal(sum(out$message == "CV and test scores are close."), 1)
+  # A better test score is no overfitting warning but still a gap.
+  x$winner$score <- cv * 1.5
+  out <- checks_of(x)
+  expect_identical(out$result[out$check == "Overfitting"], "pass")
+  expect_true("Test vs CV gap" %in% out$check)
+  # No test score: no gap row.
+  x$winner$score <- NA_real_
+  expect_false("Test vs CV gap" %in% checks_of(x)$check)
+})
+
+test_that("summary_numbers: the five main numbers of the report", {
+  for (target_type in names(TIDIER_RESULTS)) {
+    x <- TIDIER_RESULTS[[target_type]]
+    out <- expect_report_columns(x, "summary_numbers")
+    expect_identical(out$key, c("winner", "cv_score", "test_score", "improvement", "candidates_and_time"))
+    expect_true(is.numeric(out$value))
+    expect_true(is.character(out$label) && is.character(out$value_text))
+    win <- x$leaderboard[x$leaderboard$rank %in% 1L, ]
+    expect_true(is.na(out$value[[1]]))
+    expect_match(out$value_text[[1]], paste0("^", AUTO_FIT_MODEL_LABELS[[win$model]], " \\((Original columns|With automatic features)\\)$"))
+    expect_equal(out$value[[2]], win$cv_score, info = target_type)
+    expect_identical(out$value_text[[2]], paste0(signif(win$cv_score, 3), " +/- ", signif(win$cv_sd, 3)))
+    expect_equal(out$value[[3]], x$winner$score, info = target_type)
+    base <- x$leaderboard[x$leaderboard$kind == "baseline" & x$leaderboard$status == "ok", ]
+    best_base <- (if (x$metric$higher_is_better) max else min)(base$cv_score)
+    expect_equal(out$value[[4]], if (x$metric$higher_is_better) win$cv_score - best_base else best_base - win$cv_score, info = target_type)
+    expect_gte(out$value[[4]], 0) # The winner is at least as good as the best baseline.
+    expect_equal(out$value[[5]], sum(x$leaderboard$status != "incomplete"))
+    expect_match(out$value_text[[5]], paste0("^", out$value[[5]], " candidates, [0-9]+\\.[0-9] minutes$"))
+  }
+  # A winner on the original columns is 0 improvement over itself.
+  x <- TIDIER_RESULTS$numeric
+  x$leaderboard$kind[x$leaderboard$rank %in% 1L] <- "baseline"
+  expect_equal(tidy_auto_fit(x, type = "summary_numbers", pretty.name = FALSE)$value[[4]], 0)
+  # Higher is better: the improvement is the winner's CV score above the baseline.
+  y <- TIDIER_RESULTS$logical
+  lb <- y$leaderboard
+  win <- which(lb$rank %in% 1L)
+  lb$kind[win] <- "search"
+  lb$cv_score[lb$status == "ok"] <- 0.6
+  lb$cv_score[lb$kind == "baseline"] <- 0.7
+  lb$cv_score[win] <- 0.9
+  ok <- which(lb$status == "ok")
+  lb$rank[ok[order(-lb$cv_score[ok])]] <- seq_along(ok)
+  y$leaderboard <- lb
+  expect_equal(tidy_auto_fit(y, type = "summary_numbers", pretty.name = FALSE)$value[[4]], 0.2)
+})
+
+test_that("summary_numbers: a run with no winner keeps the five keys with NA numbers", {
+  cancelled <- TIDIER_RESULTS$numeric
+  cancelled$leaderboard <- data.frame()
+  cancelled$winner <- list(score = NA_real_, metrics = data.frame())
+  cancelled$winner_recipe <- NULL
+  cancelled$recipes <- list()
+  out <- tidy_auto_fit(cancelled, type = "summary_numbers", pretty.name = FALSE)
+  expect_identical(out$key, c("winner", "cv_score", "test_score", "improvement", "candidates_and_time"))
+  expect_true(all(is.na(out$value[1:4])))
+  expect_true(all(is.na(out$value_text[1:4])))
+  expect_equal(out$value[[5]], 0)
+  partial <- auto_fit_partial_result(list(
+    list(candidate_index = 1L, model = "xgboost", kind = "baseline", metric = "rmse", higher_is_better = FALSE,
+         cv_score = 1.2, cv_sd = 0.1, folds = 3L, elapsed_seconds = 3, finished_seconds = 3, status = "ok",
+         error = NULL, params_summary = "", feature_set_size = 0L, rounds = 10L)))
+  expect_identical(tidy_auto_fit(partial, type = "summary_numbers", pretty.name = FALSE)$key[[1]], "winner")
+})
+
+test_that("language: ja is Japanese in the text cells, with the same numbers and codes", {
+  expect_error(tidy_auto_fit(TIDIER_RESULTS$numeric, type = "checks", language = "fr"))
+  for (target_type in names(TIDIER_RESULTS)) {
+    x <- TIDIER_RESULTS[[target_type]]
+    for (type in c("checks", "settings", "features", "winner_params", "summary_numbers")) {
+      en <- tidy_auto_fit(x, type = type, pretty.name = FALSE)
+      ja <- tidy_auto_fit(x, type = type, pretty.name = FALSE, language = "ja")
+      expect_identical(en, tidy_auto_fit(x, type = type, pretty.name = FALSE, language = "en"))
+      expect_identical(names(ja), names(en))
+      expect_identical(dim(ja), dim(en))
+      expect_identical(as.data.frame(lapply(ja, class)), as.data.frame(lapply(en, class)))
+      # The numeric cells and the machine-read cells are not touched.
+      for (col in names(en)[vapply(en, is.numeric, logical(1))]) expect_identical(ja[[col]], en[[col]], info = paste(type, col))
+    }
+    en <- tidy_auto_fit(x, type = "checks", pretty.name = FALSE)
+    ja <- tidy_auto_fit(x, type = "checks", pretty.name = FALSE, language = "ja")
+    expect_identical(ja$result, en$result) # tam counts the "warn" rows.
+    expect_false(any(ja$check %in% en$check))
+    expect_false(any(ja$message %in% en$message))
+    expect_true(all(vapply(ja$message, function(m) grepl("[^ -~]", m), logical(1))))
+    settings_ja <- tidy_auto_fit(x, type = "settings", pretty.name = FALSE, language = "ja")
+    settings_en <- tidy_auto_fit(x, type = "settings", pretty.name = FALSE)
+    expect_false(any(settings_ja$item %in% settings_en$item))
+    # Values that are numbers or names stay identical.
+    expect_identical(settings_ja$value[c(1:3, 5:11, 13:15)], settings_en$value[c(1:3, 5:11, 13:15)])
+    expect_identical(settings_ja$value[[12]], "\u3044\u3044\u3048") # No.
+    expect_match(settings_ja$value[[4]], "\u30e9\u30f3\u30c0\u30e0\u3001\u30c6\u30b9\u30c8\u5272\u5408 0.3", fixed = TRUE)
+    # model_best's Kind is read by tam (Baseline / Search): language does not apply.
+    expect_identical(tidy_auto_fit(x, type = "model_best", language = "ja"), tidy_auto_fit(x, type = "model_best"))
+  }
+})
+
+test_that("language: ja keeps the numbers of a message exactly as the English message formats them", {
+  x <- TIDIER_RESULTS$logical
+  cv <- x$leaderboard$cv_score[x$leaderboard$rank %in% 1L]
+  x$winner$score <- cv * 0.5
+  x$sampled <- TRUE
+  x$settings$rows_total <- 312400
+  en <- checks_of(x)
+  ja <- tidy_auto_fit(x, type = "checks", pretty.name = FALSE, language = "ja")
+  numbers <- function(text) regmatches(text, gregexpr("[0-9][0-9,.]*[0-9]|[0-9]", text))
+  for (i in seq_len(nrow(en))) {
+    expect_true(all(unlist(numbers(en$message[[i]])) %in% unlist(numbers(ja$message[[i]]))), info = en$check[[i]])
+  }
+  expect_match(ja$message[[1]], as.character(signif(cv * 0.5, 4)), fixed = TRUE)
+  expect_match(ja$message[ja$check == tidy_auto_fit(x, type = "checks", language = "ja", pretty.name = FALSE)$check[[2]]], "312,400", fixed = TRUE)
+})
+
+test_that("language: ja features and winner_params", {
+  x <- TIDIER_RESULTS$numeric
+  ja <- tidy_auto_fit(x, type = "features", pretty.name = FALSE, language = "ja")
+  en <- tidy_auto_fit(x, type = "features", pretty.name = FALSE)
+  expect_gt(nrow(en), 0)
+  expect_false(any(ja$kind %in% en$kind))
+  expect_false(any(ja$status %in% c("Kept", "Dropped")))
+  expect_identical(ja$feature, en$feature)
+  expect_true(all(grepl("[^ -~]", ja$description)))
+  # The source column name (here with braces and punctuation) is written as it is.
+  y <- TIDIER_RESULTS$logical
+  ja_logical <- tidy_auto_fit(y, type = "features", pretty.name = FALSE, language = "ja")
+  expect_true(any(grepl(STRESS, ja_logical$description, fixed = TRUE)) || !any(grepl(STRESS, tidy_auto_fit(y, type = "features", pretty.name = FALSE)$description, fixed = TRUE)))
+  params <- tidy_auto_fit(x, type = "winner_params", pretty.name = FALSE, language = "ja")
+  expect_identical(params$value, tidy_auto_fit(x, type = "winner_params", pretty.name = FALSE)$value)
+  x$leaderboard$rounds[x$leaderboard$rank %in% 1L] <- 41L
+  rounds <- tidy_auto_fit(x, type = "winner_params", pretty.name = FALSE, language = "ja")
+  expect_false("rounds (median of each fold early stop)" %in% rounds$setting)
+  expect_true("41" %in% rounds$value)
+})
+
+test_that("language: ja summary_numbers labels and texts", {
+  x <- TIDIER_RESULTS$numeric
+  en <- tidy_auto_fit(x, type = "summary_numbers", pretty.name = FALSE)
+  ja <- tidy_auto_fit(x, type = "summary_numbers", pretty.name = FALSE, language = "ja")
+  expect_identical(ja$key, en$key)
+  expect_identical(ja$value, en$value)
+  expect_false(any(ja$label %in% en$label))
+  expect_match(ja$value_text[[5]], "^[0-9]+\u5019\u88dc\u3001[0-9]+\\.[0-9]\u5206$")
+})
+
 test_that("every type keeps its columns for a partial, empty or wrapped result", {
   partial <- auto_fit_partial_result(list(
     list(candidate_index = 1L, model = "xgboost", kind = "baseline", metric = "rmse", higher_is_better = FALSE,
@@ -630,6 +835,7 @@ test_that("every type keeps its columns for a partial, empty or wrapped result",
     for (type in names(AUTO_FIT_REPORT_COLUMNS)) {
       out <- tidy_auto_fit(x, type = type, pretty.name = TRUE)
       expect_identical(names(out), AUTO_FIT_REPORT_COLUMNS[[type]], info = type)
+      expect_identical(names(tidy_auto_fit(x, type = type, pretty.name = TRUE, language = "ja")), AUTO_FIT_REPORT_COLUMNS[[type]], info = type)
     }
   }
   lb <- tidy_auto_fit(partial, type = "leaderboard", pretty.name = FALSE)

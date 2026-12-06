@@ -11,7 +11,8 @@
 
 AUTO_FIT_TIDY_TYPES <- c("leaderboard", "recipe", "model_best", "history", "fold_scores",
                          "features", "feature_effect", "winner_importance", "winner_params",
-                         "winner_metrics", "settings", "target_distribution", "checks")
+                         "winner_metrics", "settings", "target_distribution", "checks", "summary_numbers")
+AUTO_FIT_LANGUAGES <- c("en", "ja")
 
 # Raw name -> pretty name, in output order, per type.
 AUTO_FIT_TIDY_COLUMNS <- list(
@@ -22,8 +23,10 @@ AUTO_FIT_TIDY_COLUMNS <- list(
                   recipe = "recipe", params_json = "params_json", fold_scores = "fold_scores",
                   features_json = "features_json"),
   recipe = c(candidate_index = "candidate_index", recipe = "recipe"),
-  model_best = c(model = "Model", kind = "Kind", cv_score = "CV Score", cv_sd = "CV SD", folds = "Folds"),
-  history = c(elapsed_seconds = "Elapsed Seconds", model = "Model", best_cv_score = "Best CV Score"),
+  model_best = c(model = "Model", kind = "Kind", cv_score = "CV Score", cv_sd = "CV SD", folds = "Folds",
+                 baseline_cv_score = "Baseline CV Score"),
+  history = c(elapsed_seconds = "Elapsed Seconds", model = "Model", best_cv_score = "Best CV Score",
+              last_improvement = "Last Improvement"),
   fold_scores = c(candidate = "Candidate", model = "Model", fold = "Fold", fold_score = "Fold Score"),
   features = c(feature = "Feature", kind = "Kind", description = "Description", status = "Status",
                importance_mean = "Importance Mean", importance_sd = "Importance SD"),
@@ -31,10 +34,12 @@ AUTO_FIT_TIDY_COLUMNS <- list(
                      change_from_baseline = "Change from Baseline", model = "Model"),
   winner_importance = c(feature = "Feature", importance = "Importance", origin = "Origin"),
   winner_params = c(setting = "Setting", value = "Value"),
-  winner_metrics = c(metric = "Metric", cv_mean = "CV Mean", cv_sd = "CV SD", test = "Test"),
+  winner_metrics = c(metric = "Metric", cv_mean = "CV Mean", cv_sd = "CV SD", test = "Test",
+                     cv_mean_sd = "CV Mean +/- SD"),
   settings = c(item = "Item", value = "Value"),
   target_distribution = c(category = "Category", data_type = "Data Type", rows = "Rows", ratio = "Ratio"),
-  checks = c(check = "Check", result = "Result", message = "Message")
+  checks = c(check = "Check", result = "Result", message = "Message"),
+  summary_numbers = c(key = "Key", label = "Label", value = "Value", value_text = "Value Text")
 )
 
 AUTO_FIT_FEATURE_KIND_LABELS <- c(original = "Original", missing_flag = "Missing Flag",
@@ -56,6 +61,11 @@ AUTO_FIT_EVALUATION_LABELS <- c(root_mean_square_error = "RMSE", mean_absolute_e
 # Evaluation columns that are counts or flags, not metrics.
 AUTO_FIT_EVALUATION_SKIP <- c("n", "n_true", "n_false", "is_test_data")
 
+# The Item column of the settings table, in order.
+AUTO_FIT_SETTINGS_ITEMS <- c("Target", "Models", "Metric", "Split", "Cross validation folds", "Time limit (minutes)",
+                             "Rows used", "Candidates evaluated", "Predictors", "Training rows", "Test rows",
+                             "Rows sampled", "Trials per model", "Time used (minutes)", "Seed")
+
 # The default number of candidates fold_scores shows.
 AUTO_FIT_FOLD_SCORES_TOP_N <- 5L
 # CV and test scores further apart than this share of the CV score are an overfitting warning.
@@ -75,6 +85,12 @@ AUTO_FIT_LEAK_IMPORTANCE_SHARE <- 0.5
 AUTO_FIT_RANDOM_SPLITS <- c("random", "stratified")
 AUTO_FIT_CHECK_DIGITS <- 3
 AUTO_FIT_CHECK_ERROR_CHARS <- 200
+# CV and test scores further apart than this share of the CV score, in either direction, say the
+# test rows may differ from the training rows (PRD 17).
+AUTO_FIT_GAP_TOLERANCE <- 0.1
+# Digits of the numbers in the summary_numbers text, and of the winner_metrics "mean +/- SD" text.
+AUTO_FIT_SUMMARY_DIGITS <- 3
+AUTO_FIT_MEAN_SD_DECIMALS <- 2
 
 #' Report tables of an Auto Fit run
 #'
@@ -82,17 +98,24 @@ AUTO_FIT_CHECK_ERROR_CHARS <- 200
 #'   one-row model data frame whose model column holds one.
 #' @param type One of leaderboard, recipe, model_best, history, fold_scores, features,
 #'   feature_effect, winner_importance, winner_params, winner_metrics, settings,
-#'   target_distribution, checks.
+#'   target_distribution, checks, summary_numbers.
 #' @param pretty.name TRUE gives the report column names ("CV Score"); FALSE the raw field
 #'   names ("cv_score"). The leaderboard's hidden columns keep their raw names either way.
 #' @param top_n leaderboard and fold_scores: keep the candidates ranked 1 to top_n.
 #'   fold_scores shows 5 when NULL; the leaderboard shows every listed row.
 #' @param candidate recipe: the candidate_index (1-based). NULL means the winner.
+#' @param language "en" (default) or "ja". "ja" makes the text cells of checks (Check, Message),
+#'   settings (Item, and the Value of Split and Rows sampled), features (Kind, Description,
+#'   Status), winner_params (the rounds Setting and the none / default texts) and
+#'   summary_numbers (label, value_text) Japanese. Numbers keep their format, and the codes
+#'   other readers test (the checks Result, the model_best Kind) stay English.
 #' @param ... Not used.
 #' @return A data frame with the type's columns in the report's order.
 #' @export
-tidy_auto_fit <- function(x, type = "leaderboard", pretty.name = TRUE, top_n = NULL, candidate = NULL, ...) {
+tidy_auto_fit <- function(x, type = "leaderboard", pretty.name = TRUE, top_n = NULL, candidate = NULL,
+                          language = "en", ...) {
   type <- match.arg(type, AUTO_FIT_TIDY_TYPES)
+  language <- match.arg(language, AUTO_FIT_LANGUAGES)
   x <- auto_fit_tidy_unwrap(x)
   out <- switch(type,
     leaderboard = auto_fit_tidy_leaderboard(x, top_n),
@@ -100,14 +123,15 @@ tidy_auto_fit <- function(x, type = "leaderboard", pretty.name = TRUE, top_n = N
     model_best = auto_fit_tidy_model_best(x),
     history = auto_fit_tidy_history(x),
     fold_scores = auto_fit_tidy_fold_scores(x, if (is.null(top_n)) AUTO_FIT_FOLD_SCORES_TOP_N else top_n),
-    features = auto_fit_tidy_features(x),
+    features = auto_fit_tidy_features(x, language),
     feature_effect = auto_fit_tidy_feature_effect(x),
     winner_importance = auto_fit_tidy_winner_importance(x),
-    winner_params = auto_fit_tidy_winner_params(x),
+    winner_params = auto_fit_tidy_winner_params(x, language),
     winner_metrics = auto_fit_tidy_winner_metrics(x, pretty.name),
-    settings = auto_fit_tidy_settings(x),
+    settings = auto_fit_tidy_settings(x, language),
     target_distribution = auto_fit_tidy_target_distribution(x),
-    checks = auto_fit_tidy_checks(x)
+    checks = auto_fit_tidy_checks(x, language),
+    summary_numbers = auto_fit_tidy_summary_numbers(x, language)
   )
   columns <- AUTO_FIT_TIDY_COLUMNS[[type]]
   out <- as.data.frame(out, stringsAsFactors = FALSE)[, names(columns), drop = FALSE]
@@ -126,11 +150,13 @@ auto_fit_tidy_unwrap <- function(x) {
   stop("tidy_auto_fit needs the result of exp_auto_fit.")
 }
 
-#' An empty data frame with a type's raw columns (character unless listed as numeric).
+#' An empty data frame with a type's raw columns (character unless listed as numeric or logical).
 #' @noRd
-auto_fit_tidy_empty <- function(type, numeric_cols = character(0)) {
+auto_fit_tidy_empty <- function(type, numeric_cols = character(0), logical_cols = character(0)) {
   cols <- names(AUTO_FIT_TIDY_COLUMNS[[type]])
-  out <- lapply(cols, function(col) if (col %in% numeric_cols) numeric(0) else character(0))
+  out <- lapply(cols, function(col) {
+    if (col %in% numeric_cols) numeric(0) else if (col %in% logical_cols) logical(0) else character(0)
+  })
   names(out) <- cols
   as.data.frame(out, stringsAsFactors = FALSE)
 }
@@ -275,19 +301,26 @@ auto_fit_tidy_recipe <- function(x, candidate) {
 
 auto_fit_tidy_model_best <- function(x) {
   ranked <- auto_fit_tidy_ranked(x)
-  if (is.null(ranked)) return(auto_fit_tidy_empty("model_best", c("cv_score", "cv_sd", "folds")))
+  if (is.null(ranked)) return(auto_fit_tidy_empty("model_best", c("cv_score", "cv_sd", "folds", "baseline_cv_score")))
   # Ranked rows are best first, so the first row of each model and kind is its best.
   ranked$kind_label <- ifelse(ranked$kind == "baseline", "Baseline", "Search")
   best <- ranked[!duplicated(ranked[, c("model", "kind_label")]), , drop = FALSE]
   best <- best[order(best$kind_label != "Search", best$rank), , drop = FALSE]
+  # Each model's own baseline score, repeated on its Search row (the chart's per-model reference line).
+  baseline <- best[best$kind_label == "Baseline", , drop = FALSE]
+  baseline_of <- stats::setNames(baseline$cv_score, baseline$model)
   data.frame(model = best$model, kind = best$kind_label, cv_score = best$cv_score, cv_sd = best$cv_sd,
-             folds = as.integer(best$folds), stringsAsFactors = FALSE)
+             folds = as.integer(best$folds),
+             baseline_cv_score = ifelse(best$kind_label == "Search", unname(baseline_of[best$model]), NA_real_),
+             stringsAsFactors = FALSE)
 }
 
 auto_fit_tidy_history <- function(x) {
   lb <- auto_fit_tidy_listed(x)
   if (!is.null(lb)) lb <- lb[lb$status == "ok" & is.finite(lb$cv_score), , drop = FALSE]
-  if (is.null(lb) || nrow(lb) == 0) return(auto_fit_tidy_empty("history", c("elapsed_seconds", "best_cv_score")))
+  if (is.null(lb) || nrow(lb) == 0) {
+    return(auto_fit_tidy_empty("history", c("elapsed_seconds", "best_cv_score"), "last_improvement"))
+  }
   direction <- if (auto_fit_tidy_higher_is_better(x)) -1 else 1
   rows <- lapply(unique(lb$model), function(model_name) {
     m <- lb[lb$model == model_name, , drop = FALSE]
@@ -297,7 +330,10 @@ auto_fit_tidy_history <- function(x) {
     data.frame(elapsed_seconds = m$finished_seconds[improved], model = model_name,
                best_cv_score = best[improved], stringsAsFactors = FALSE)
   })
-  do.call(rbind, rows)
+  out <- do.call(rbind, rows)
+  # The single row of the latest improvement over every model (the first one when two tie).
+  out$last_improvement <- seq_len(nrow(out)) == which.max(out$elapsed_seconds)
+  out
 }
 
 auto_fit_tidy_fold_scores <- function(x, top_n) {
@@ -325,17 +361,19 @@ auto_fit_fold_importance <- function(fold_importance, cols) {
 
 #' How a candidate automatic feature is built, when the winner did not fit it (a dropped one).
 #' @noRd
-auto_fit_feature_kind_description <- function(spec) {
+auto_fit_feature_kind_description <- function(spec, language = "en") {
+  source <- spec$source
   switch(spec$kind,
-    missing_flag = paste0("TRUE when ", spec$source, " is missing"),
-    frequency_encoding = paste0("share of rows per value of ", spec$source),
-    target_encoding = paste0("target rate or mean per value of ", spec$source, ", out-of-fold on training rows"),
-    date_parts = paste0("year, month, day, day of week, day of year and hour of ", spec$source),
+    missing_flag = auto_fit_tr("TRUE when {source} is missing", language, source = source),
+    frequency_encoding = auto_fit_tr("share of rows per value of {source}", language, source = source),
+    target_encoding = auto_fit_tr("target rate or mean per value of {source}, out-of-fold on training rows", language,
+                                  source = source),
+    date_parts = auto_fit_tr("year, month, day, day of week, day of year and hour of {source}", language, source = source),
     spec$kind
   )
 }
 
-auto_fit_tidy_features <- function(x) {
+auto_fit_tidy_features <- function(x, language = "en") {
   empty <- auto_fit_tidy_empty("features", c("importance_mean", "importance_sd"))
   winner <- x$winner_recipe
   if (is.null(winner) || is.null(x$settings)) return(empty)
@@ -368,9 +406,13 @@ auto_fit_tidy_features <- function(x) {
             else if (spec$kind == "date_parts") paste0(spec$source, DATE_PART_SUFFIXES)
             else spec$name
     imp <- importance_of(cols)
-    data.frame(feature = spec$name, kind = AUTO_FIT_FEATURE_KIND_LABELS[[spec$kind]],
-               description = if (!is.na(at)) described$description[[at]] else auto_fit_feature_kind_description(spec),
-               status = if (spec$name %in% kept_names) "Kept" else "Dropped",
+    # The fitted description (training rows, smoothing) is the engine's English text; the Japanese
+    # report shows the plain description of the kind.
+    description <- if (!is.na(at) && identical(language, "en")) described$description[[at]]
+                   else auto_fit_feature_kind_description(spec, language)
+    data.frame(feature = spec$name, kind = auto_fit_tr(AUTO_FIT_FEATURE_KIND_LABELS[[spec$kind]], language),
+               description = description,
+               status = if (spec$name %in% kept_names) auto_fit_tr("Kept", language) else auto_fit_tr("Dropped", language),
                importance_mean = imp[[1]], importance_sd = imp[[2]], stringsAsFactors = FALSE)
   })
   if (length(automatic) == 0) return(empty)
@@ -420,16 +462,16 @@ auto_fit_tidy_winner_importance <- function(x) {
              origin = ifelse(imp$variable %in% auto_cols, "Auto", "Original"), stringsAsFactors = FALSE)
 }
 
-auto_fit_tidy_winner_params <- function(x) {
+auto_fit_tidy_winner_params <- function(x, language = "en") {
   winner <- auto_fit_tidy_winner_row(x)
   if (is.null(winner)) return(auto_fit_tidy_empty("winner_params"))
   params <- x$winner_recipe$params
-  text <- function(value) if (is.null(value)) "none" else format(value, trim = TRUE)
+  text <- function(value) if (is.null(value)) auto_fit_tr("none", language) else format(value, trim = TRUE)
   rows <- data.frame(setting = as.character(names(params)), value = vapply(params, text, character(1), USE.NAMES = FALSE),
                      stringsAsFactors = FALSE)
   rounds <- auto_fit_tidy_col(winner, "rounds", NA_integer_)
-  if (!is.na(rounds[[1]])) rows <- rbind(rows, data.frame(setting = AUTO_FIT_ROUNDS_SETTING, value = format(rounds[[1]]), stringsAsFactors = FALSE))
-  if (nrow(rows) == 0) rows <- data.frame(setting = "settings", value = "default", stringsAsFactors = FALSE)
+  if (!is.na(rounds[[1]])) rows <- rbind(rows, data.frame(setting = auto_fit_tr(AUTO_FIT_ROUNDS_SETTING, language), value = format(rounds[[1]]), stringsAsFactors = FALSE))
+  if (nrow(rows) == 0) rows <- data.frame(setting = auto_fit_tr("settings", language), value = auto_fit_tr("default", language), stringsAsFactors = FALSE)
   rows
 }
 
@@ -445,24 +487,38 @@ auto_fit_tidy_winner_metrics <- function(x, pretty.name) {
   cols <- c(intersect(run_col, cols), setdiff(cols, run_col)) # The run's metric first.
   value_of <- function(df, col, f) if (is.null(df) || nrow(df) == 0 || !col %in% names(df)) NA_real_ else f(df[[col]])
   label <- function(col) if (pretty.name && col %in% names(AUTO_FIT_EVALUATION_LABELS)) AUTO_FIT_EVALUATION_LABELS[[col]] else col
+  cv_mean <- vapply(cols, function(col) value_of(cv, col, function(v) mean(v, na.rm = TRUE)), numeric(1), USE.NAMES = FALSE)
+  cv_sd <- vapply(cols, function(col) value_of(cv, col, function(v) if (sum(!is.na(v)) > 1) stats::sd(v, na.rm = TRUE) else NA_real_), numeric(1), USE.NAMES = FALSE)
   data.frame(metric = vapply(cols, label, character(1), USE.NAMES = FALSE),
-             cv_mean = vapply(cols, function(col) value_of(cv, col, function(v) mean(v, na.rm = TRUE)), numeric(1), USE.NAMES = FALSE),
-             cv_sd = vapply(cols, function(col) value_of(cv, col, function(v) if (sum(!is.na(v)) > 1) stats::sd(v, na.rm = TRUE) else NA_real_), numeric(1), USE.NAMES = FALSE),
+             cv_mean = cv_mean,
+             cv_sd = cv_sd,
              test = vapply(cols, function(col) value_of(test, col, function(v) v[[1]]), numeric(1), USE.NAMES = FALSE),
+             cv_mean_sd = auto_fit_mean_sd_text(cv_mean, cv_sd),
              stringsAsFactors = FALSE)
+}
+
+#' "mean +/- SD" with two decimals; the mean alone when the SD is missing, NA without a mean.
+#' @noRd
+auto_fit_mean_sd_text <- function(mean_value, sd_value) {
+  as_text <- function(v) format(base::round(v, AUTO_FIT_MEAN_SD_DECIMALS), nsmall = AUTO_FIT_MEAN_SD_DECIMALS, trim = TRUE)
+  vapply(seq_along(mean_value), function(i) {
+    if (!is.finite(mean_value[[i]])) return(NA_character_)
+    if (!is.finite(sd_value[[i]])) return(as_text(mean_value[[i]]))
+    paste0(as_text(mean_value[[i]]), " +/- ", as_text(sd_value[[i]]))
+  }, character(1))
 }
 
 #' The split as one line: "random, test rate 0.3".
 #' @noRd
-auto_fit_split_text <- function(s) {
+auto_fit_split_text <- function(s, language = "en") {
   switch(s$test_split_type,
-    group = paste0("group by ", s$group_col, ", test rate ", s$test_rate),
-    column = paste0("by column ", s$split_col),
-    paste0(s$test_split_type, ", test rate ", s$test_rate)
+    group = auto_fit_tr("group by {group}, test rate {rate}", language, group = s$group_col, rate = s$test_rate),
+    column = auto_fit_tr("by column {column}", language, column = s$split_col),
+    auto_fit_tr("{split}, test rate {rate}", language, split = auto_fit_tr(s$test_split_type, language), rate = s$test_rate)
   )
 }
 
-auto_fit_tidy_settings <- function(x) {
+auto_fit_tidy_settings <- function(x, language = "en") {
   s <- x$settings
   if (is.null(s)) return(auto_fit_tidy_empty("settings"))
   listed <- auto_fit_tidy_listed(x)
@@ -471,16 +527,14 @@ auto_fit_tidy_settings <- function(x) {
   # The data frame name is not known here. The rows after "Candidates evaluated" were added for
   # the PRD 12.1 table; the first eight keep their order for the report's earlier readers.
   rows_sampled <- if (isTRUE(x$sampled)) {
-    paste0("Yes (", format(s$rows_used, big.mark = ",", scientific = FALSE), " of ",
-           format(s$rows_total, big.mark = ",", scientific = FALSE), ")")
+    auto_fit_tr("Yes ({used} of {total})", language, used = format(s$rows_used, big.mark = ",", scientific = FALSE),
+                total = format(s$rows_total, big.mark = ",", scientific = FALSE))
   } else {
-    "No"
+    auto_fit_tr("No", language)
   }
   data.frame(
-    item = c("Target", "Models", "Metric", "Split", "Cross validation folds", "Time limit (minutes)",
-             "Rows used", "Candidates evaluated", "Predictors", "Training rows", "Test rows", "Rows sampled",
-             "Trials per model", "Time used (minutes)", "Seed"),
-    value = c(s$target, paste(s$models, collapse = ", "), metric_label, auto_fit_split_text(s),
+    item = vapply(AUTO_FIT_SETTINGS_ITEMS, auto_fit_tr, character(1), language = language, USE.NAMES = FALSE),
+    value = c(s$target, paste(s$models, collapse = ", "), metric_label, auto_fit_split_text(s, language),
               format(s$cv_folds), format(s$time_limit / AUTO_FIT_SECONDS_PER_MINUTE),
               format(s$rows_used, scientific = FALSE), format(if (is.null(listed)) 0L else nrow(listed)),
               format(length(s$predictors)), format(s$rows_used - test_rows, scientific = FALSE),
@@ -498,58 +552,64 @@ auto_fit_tidy_target_distribution <- function(x) {
              ratio = ifelse(totals > 0, counts$rows / totals, NA_real_), stringsAsFactors = FALSE)
 }
 
-auto_fit_tidy_checks <- function(x) {
+auto_fit_tidy_checks <- function(x, language = "en") {
+  tr <- function(text, ...) auto_fit_tr(text, language, ...)
   check <- function(name, result, message) data.frame(check = name, result = result, message = message, stringsAsFactors = FALSE)
   rows <- list()
   winner <- auto_fit_tidy_winner_row(x)
   holdout <- x$winner$score
+  name <- tr("Overfitting")
   rows[[length(rows) + 1L]] <- if (is.null(winner)) {
-    check("Overfitting", "info", "No candidate finished, so there is no winner to check.")
+    check(name, "info", tr("No candidate finished, so there is no winner to check."))
   } else if (is.null(holdout) || !is.finite(holdout)) {
-    check("Overfitting", "info", "There are no test rows, so the CV score was not checked against a test score.")
+    check(name, "info", tr("There are no test rows, so the CV score was not checked against a test score."))
   } else {
     # Only a test score worse than the CV score is a warning.
     worse_by <- (if (auto_fit_tidy_higher_is_better(x)) winner$cv_score - holdout else holdout - winner$cv_score) /
       max(abs(winner$cv_score), .Machine$double.eps)
     if (worse_by > AUTO_FIT_OVERFIT_TOLERANCE) {
-      check("Overfitting", "warn", paste0("The test score (", signif(holdout, 4), ") is worse than the CV score (",
-                                          signif(winner$cv_score, 4), ") by more than ", AUTO_FIT_OVERFIT_TOLERANCE * 100, "%."))
+      check(name, "warn", tr("The test score ({test}) is worse than the CV score ({cv}) by more than {pct}%.",
+                             test = signif(holdout, 4), cv = signif(winner$cv_score, 4), pct = AUTO_FIT_OVERFIT_TOLERANCE * 100))
     } else {
-      check("Overfitting", "pass", "CV and test scores are close.")
+      check(name, "pass", tr("CV and test scores are close."))
     }
   }
   s <- x$settings
   if (!is.null(s)) {
+    name <- tr("Sampling")
     rows[[length(rows) + 1L]] <- if (isTRUE(x$sampled)) {
-      check("Sampling", "info", paste0("Evaluated on ", format(s$rows_used, big.mark = ","), " sampled rows (",
-                                       format(s$rows_total, big.mark = ","), " in total)."))
+      check(name, "info", tr("Evaluated on {used} sampled rows ({total} in total).",
+                             used = format(s$rows_used, big.mark = ","), total = format(s$rows_total, big.mark = ",")))
     } else {
-      check("Sampling", "pass", paste0("All ", format(s$rows_used, big.mark = ","), " rows were used."))
+      check(name, "pass", tr("All {used} rows were used.", used = format(s$rows_used, big.mark = ",")))
     }
     # The rows differ only when a listed candidate keeps them with a missing flag (design C8).
     missing <- s$rows_with_missing_numeric
     flagged <- any(vapply(x$recipes, function(r) any(vapply(r$features, function(f) f$kind == "missing_flag", logical(1))), logical(1)))
+    name <- tr("Missing values")
     rows[[length(rows) + 1L]] <- if (!is.null(missing) && missing > 0 && flagged) {
-      check("Missing values", "warn", paste0("The baseline was scored on ", format(missing, big.mark = ","), " fewer rows."))
+      check(name, "warn", tr("The baseline was scored on {n} fewer rows.", n = format(missing, big.mark = ",")))
     } else {
-      check("Missing values", "pass", "Every candidate was scored on the same rows.")
+      check(name, "pass", tr("Every candidate was scored on the same rows."))
     }
   }
   lb <- x$leaderboard
   status <- if (is.null(lb) || nrow(lb) == 0 || !"status" %in% names(lb)) character(0) else lb$status
   n_error <- sum(status == "error")
+  name <- tr("Failed candidates")
   rows[[length(rows) + 1L]] <- if (n_error > 0) {
-    check("Failed candidates", "warn", paste0(n_error, " candidates failed and are not ranked."))
+    check(name, "warn", tr("{n} candidates failed and are not ranked.", n = n_error))
   } else {
-    check("Failed candidates", "pass", "No candidate failed.")
+    check(name, "pass", tr("No candidate failed."))
   }
   n_cut <- sum(status == "incomplete")
+  name <- tr("Time limit")
   rows[[length(rows) + 1L]] <- if (isTRUE(x$cancelled) || n_cut > 0) {
-    check("Time limit", "info", paste0("The run stopped before every trial ran; ", n_cut, " candidates were cut short and are not listed."))
+    check(name, "info", tr("The run stopped before every trial ran; {n} candidates were cut short and are not listed.", n = n_cut))
   } else {
-    check("Time limit", "pass", "Every trial finished within the time limit.")
+    check(name, "pass", tr("Every trial finished within the time limit."))
   }
-  rows <- c(rows, auto_fit_checks_spec17(x, winner), auto_fit_checks_model_failures(x))
+  rows <- c(rows, auto_fit_checks_spec17(x, winner, language), auto_fit_checks_model_failures(x, language))
   do.call(rbind, rows)
 }
 
@@ -560,53 +620,73 @@ auto_fit_check_row <- function(name, result, message) {
 }
 
 #' The PRD 17 checks of the winner: improvement against the noise, leak suspicion, a date
-#' column with a random split. Each is a list of check rows (the date check may be empty).
+#' column with a random split, and a test score far from the CV score. Each is a check row
+#' (the date and gap checks may be absent).
 #' @noRd
-auto_fit_checks_spec17 <- function(x, winner) {
-  rows <- list(auto_fit_check_improvement(x, winner), auto_fit_check_leak(x, winner))
+auto_fit_checks_spec17 <- function(x, winner, language = "en") {
+  rows <- list(auto_fit_check_improvement(x, winner, language), auto_fit_check_leak(x, winner, language))
   s <- x$settings
   dates <- s$date_predictors
   if (length(dates) > 0 && s$test_split_type %in% AUTO_FIT_RANDOM_SPLITS) {
     rows[[length(rows) + 1L]] <- auto_fit_check_row(
-      "Date column", "info",
-      paste0("The date column ", paste(dates, collapse = ", "), " is used with a ", s$test_split_type,
-             " split. To predict future rows, an ordered split on the date column gives a more realistic test score."))
+      auto_fit_tr("Date column", language), "info",
+      auto_fit_tr("The date column {columns} is used with a {split} split. To predict future rows, an ordered split on the date column gives a more realistic test score.",
+                  language, columns = paste(dates, collapse = ", "), split = auto_fit_tr(s$test_split_type, language)))
   }
+  gap <- auto_fit_check_gap(x, winner, language)
+  if (!is.null(gap)) rows[[length(rows) + 1L]] <- gap
   rows
+}
+
+#' A warn when the winner's test score is more than AUTO_FIT_GAP_TOLERANCE of its CV score away
+#' from it, in either direction (the test rows may differ from the training rows). NULL when the
+#' scores are close or there is no test score: the Overfitting check already says "close".
+#' @noRd
+auto_fit_check_gap <- function(x, winner, language = "en") {
+  holdout <- x$winner$score
+  if (is.null(winner) || is.null(holdout) || !is.finite(holdout) || !is.finite(winner$cv_score)) return(NULL)
+  gap <- abs(holdout - winner$cv_score) / max(abs(winner$cv_score), .Machine$double.eps)
+  if (gap <= AUTO_FIT_GAP_TOLERANCE) return(NULL)
+  auto_fit_check_row(auto_fit_tr("Test vs CV gap", language), "warn",
+                     auto_fit_tr("The test rows may differ from the training rows (for example a change over time). Try an order or group split.", language))
 }
 
 #' Is the winner's CV improvement over the best baseline larger than the winner's CV SD?
 #' @noRd
-auto_fit_check_improvement <- function(x, winner) {
-  name <- "Improvement vs noise"
-  if (is.null(winner)) return(auto_fit_check_row(name, "info", "No candidate finished, so there is no improvement to compare."))
+auto_fit_check_improvement <- function(x, winner, language = "en") {
+  tr <- function(text, ...) auto_fit_tr(text, language, ...)
+  name <- tr("Improvement vs noise")
+  if (is.null(winner)) return(auto_fit_check_row(name, "info", tr("No candidate finished, so there is no improvement to compare.")))
   ranked <- auto_fit_tidy_ranked(x)
   baselines <- ranked[ranked$kind == "baseline", , drop = FALSE]
-  if (nrow(baselines) == 0) return(auto_fit_check_row(name, "info", "No baseline finished, so the improvement could not be compared."))
+  if (nrow(baselines) == 0) return(auto_fit_check_row(name, "info", tr("No baseline finished, so the improvement could not be compared.")))
   if (winner$kind == "baseline") {
-    return(auto_fit_check_row(name, "info", "The default settings with the original columns won, so there is no improvement to compare."))
+    return(auto_fit_check_row(name, "info", tr("The default settings with the original columns won, so there is no improvement to compare.")))
   }
   base_score <- baselines$cv_score[[1]] # The best baseline: ranked rows are best first.
   improvement <- if (auto_fit_tidy_higher_is_better(x)) winner$cv_score - base_score else base_score - winner$cv_score
   noise <- winner$cv_sd
   if (!is.finite(improvement) || !is.finite(noise)) {
-    return(auto_fit_check_row(name, "info", "The spread between folds is not available, so the improvement could not be compared."))
+    return(auto_fit_check_row(name, "info", tr("The spread between folds is not available, so the improvement could not be compared.")))
   }
-  numbers <- paste0("(improvement ", signif(improvement, AUTO_FIT_CHECK_DIGITS), ", SD between folds ",
-                    signif(noise, AUTO_FIT_CHECK_DIGITS), ")")
+  improvement_text <- signif(improvement, AUTO_FIT_CHECK_DIGITS)
+  noise_text <- signif(noise, AUTO_FIT_CHECK_DIGITS)
   if (improvement > noise) {
-    auto_fit_check_row(name, "pass", paste("The improvement over the default settings is larger than the variation between folds", numbers))
+    auto_fit_check_row(name, "pass", tr("The improvement over the default settings is larger than the variation between folds (improvement {improvement}, SD between folds {sd})",
+                                        improvement = improvement_text, sd = noise_text))
   } else {
-    auto_fit_check_row(name, "warn", paste("The improvement over the default settings is within the noise of the cross validation", numbers))
+    auto_fit_check_row(name, "warn", tr("The improvement over the default settings is within the noise of the cross validation (improvement {improvement}, SD between folds {sd})",
+                                        improvement = improvement_text, sd = noise_text))
   }
 }
 
 #' Does a column look like it leaks the answer: a near perfect score, or one feature with
 #' more than half of the total importance?
 #' @noRd
-auto_fit_check_leak <- function(x, winner) {
-  name <- "Leak suspicion"
-  if (is.null(winner)) return(auto_fit_check_row(name, "info", "No candidate finished, so there is nothing to check."))
+auto_fit_check_leak <- function(x, winner, language = "en") {
+  tr <- function(text, ...) auto_fit_tr(text, language, ...)
+  name <- tr("Leak suspicion")
+  if (is.null(winner)) return(auto_fit_check_row(name, "info", tr("No candidate finished, so there is nothing to check.")))
   scores <- c(winner$cv_score, x$winner$score)
   scores <- scores[is.finite(scores)]
   perfect <- x$metric$name %in% AUTO_FIT_LEAK_METRICS && length(scores) > 0 && max(scores) >= AUTO_FIT_LEAK_SCORE
@@ -622,20 +702,22 @@ auto_fit_check_leak <- function(x, winner) {
     }
   }
   dominant <- !is.na(share) && share > AUTO_FIT_LEAK_IMPORTANCE_SHARE
-  if (!perfect && !dominant) return(auto_fit_check_row(name, "pass", "No column looks like it leaks the answer."))
+  if (!perfect && !dominant) return(auto_fit_check_row(name, "pass", tr("No column looks like it leaks the answer.")))
   reasons <- c(
-    if (perfect) paste0("The ", AUTO_FIT_METRIC_LABELS[[x$metric$name]], " is ", signif(max(scores), AUTO_FIT_CHECK_DIGITS),
-                        ", which is close to perfect"),
-    if (dominant) paste0("`", top, "` has ", base::round(share * 100), "% of the total importance")
+    if (perfect) tr("The {metric} is {score}, which is close to perfect", metric = AUTO_FIT_METRIC_LABELS[[x$metric$name]],
+                    score = signif(max(scores), AUTO_FIT_CHECK_DIGITS)),
+    if (dominant) tr("`{column}` has {pct}% of the total importance", column = top, pct = base::round(share * 100))
   )
-  suspect <- if (is.null(top)) "no column" else paste0("`", top, "`")
-  auto_fit_check_row(name, "warn", paste0(paste(reasons, collapse = "; "), ". Check that ", suspect,
-                                          " is not a value that is only known after the outcome."))
+  suspect <- if (is.null(top)) tr("no column") else paste0("`", top, "`")
+  auto_fit_check_row(name, "warn", tr("{reasons}. Check that {suspect} is not a value that is only known after the outcome.",
+                                      reasons = paste(reasons, collapse = tr("; ")), suspect = suspect))
 }
 
 #' A warn per model with failed trials, or with no trial at all (the package could not load).
 #' @noRd
-auto_fit_checks_model_failures <- function(x) {
+auto_fit_checks_model_failures <- function(x, language = "en") {
+  tr <- function(text, ...) auto_fit_tr(text, language, ...)
+  name <- tr("Model failures")
   lb <- x$leaderboard
   has_rows <- !is.null(lb) && nrow(lb) > 0 && all(c("model", "status") %in% names(lb))
   models <- if (!is.null(x$settings$models)) x$settings$models else if (has_rows) unique(lb$model) else character(0)
@@ -644,19 +726,72 @@ auto_fit_checks_model_failures <- function(x) {
     trials <- if (has_rows) lb[lb$model == model_name & lb$status != "incomplete", , drop = FALSE] else NULL
     n_trials <- if (is.null(trials)) 0L else nrow(trials)
     if (n_trials == 0) {
-      return(auto_fit_check_row("Model failures", if (isTRUE(x$cancelled)) "info" else "warn",
-                                paste0(label, ": package unavailable or no trial ran, model not checked.")))
+      return(auto_fit_check_row(name, if (isTRUE(x$cancelled)) "info" else "warn",
+                                tr("{model}: package unavailable or no trial ran, model not checked.", model = label)))
     }
     failed <- trials[trials$status == "error", , drop = FALSE]
     if (nrow(failed) == 0) return(NULL)
     reason <- failed$error[!is.na(failed$error)]
-    reason <- if (length(reason) == 0) "" else paste0(" Reason: ", substr(gsub("[\r\n]+", " ", reason[[1]]), 1, AUTO_FIT_CHECK_ERROR_CHARS))
-    summary_text <- if (nrow(failed) == n_trials) {
-      paste0(label, ": all trials failed (", n_trials, " of ", n_trials, ").")
-    } else {
-      paste0(label, ": ", nrow(failed), " of ", n_trials, " trials failed.")
+    reason <- if (length(reason) == 0) "" else {
+      paste0(" ", tr("Reason: {reason}", reason = substr(gsub("[\r\n]+", " ", reason[[1]]), 1, AUTO_FIT_CHECK_ERROR_CHARS)))
     }
-    auto_fit_check_row("Model failures", "warn", paste0(summary_text, reason))
+    summary_text <- if (nrow(failed) == n_trials) {
+      tr("{model}: all trials failed ({n} of {total}).", model = label, n = n_trials, total = n_trials)
+    } else {
+      tr("{model}: {n} of {total} trials failed.", model = label, n = nrow(failed), total = n_trials)
+    }
+    auto_fit_check_row(name, "warn", paste0(summary_text, reason))
   })
   Filter(Negate(is.null), rows)
+}
+
+#' The five main numbers of the report's summary (PRD 12.1): the winner, its CV score, its test
+#' score, its improvement over the best default-settings baseline, and how many candidates were
+#' evaluated in how long. One row per number, always all five keys; a number the run does not
+#' have is NA in value and value_text.
+#' @noRd
+auto_fit_tidy_summary_numbers <- function(x, language = "en") {
+  tr <- function(text, ...) auto_fit_tr(text, language, ...)
+  winner <- auto_fit_tidy_winner_row(x)
+  digits <- function(v) as.character(signif(v, AUTO_FIT_SUMMARY_DIGITS))
+  winner_text <- NA_character_
+  cv_value <- NA_real_
+  cv_text <- NA_character_
+  improvement <- NA_real_
+  if (!is.null(winner)) {
+    model_label <- if (winner$model %in% names(AUTO_FIT_MODEL_LABELS)) AUTO_FIT_MODEL_LABELS[[winner$model]] else winner$model
+    with_features <- !identical(winner$kind, "baseline") && isTRUE(auto_fit_tidy_col(winner, "feature_set_size", 0L)[[1]] > 0)
+    winner_text <- tr("{model} ({features})", model = model_label,
+                      features = if (with_features) tr("With automatic features") else tr("Original columns"))
+    cv_value <- winner$cv_score
+    cv_text <- if (is.finite(winner$cv_sd)) {
+      tr("{mean} +/- {sd}", mean = digits(winner$cv_score), sd = digits(winner$cv_sd))
+    } else {
+      digits(winner$cv_score)
+    }
+    ranked <- auto_fit_tidy_ranked(x)
+    baselines <- ranked[ranked$kind == "baseline", , drop = FALSE]
+    if (nrow(baselines) > 0) {
+      # The best baseline: ranked rows are best first. Positive is better, in the run's direction.
+      base_score <- baselines$cv_score[[1]]
+      improvement <- if (auto_fit_tidy_higher_is_better(x)) winner$cv_score - base_score else base_score - winner$cv_score
+    }
+  }
+  test_value <- if (is.null(winner) || is.null(x$winner$score) || !is.finite(x$winner$score)) NA_real_ else x$winner$score
+  listed <- auto_fit_tidy_listed(x)
+  n_candidates <- if (is.null(listed)) 0L else nrow(listed)
+  minutes <- if (is.null(x$elapsed_seconds)) NA_real_ else x$elapsed_seconds / AUTO_FIT_SECONDS_PER_MINUTE
+  time_text <- if (is.na(minutes)) {
+    tr("{n} candidates", n = n_candidates)
+  } else {
+    tr("{n} candidates, {minutes} minutes", n = n_candidates, minutes = format(base::round(minutes, 1), nsmall = 1))
+  }
+  data.frame(
+    key = c("winner", "cv_score", "test_score", "improvement", "candidates_and_time"),
+    label = c(tr("Winner"), tr("CV score"), tr("Test score"), tr("Improvement over default settings"), tr("Candidates and time")),
+    value = c(NA_real_, cv_value, test_value, improvement, as.numeric(n_candidates)),
+    value_text = c(winner_text, cv_text, if (is.na(test_value)) NA_character_ else digits(test_value),
+                   if (is.na(improvement)) NA_character_ else digits(improvement), time_text),
+    stringsAsFactors = FALSE
+  )
 }
