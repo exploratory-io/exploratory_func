@@ -107,6 +107,7 @@ exp_auto_fit <- function(df,
   # Models take turns (PRD 11.1): step 0 is every model's baseline, then one search trial per
   # model per step, so a short time limit still reaches every model.
   selected <- list() # Model -> its selected feature specs, chosen on its first search turn.
+  selection <- list() # Model -> what selection saw (candidates, per-fold importance), for tidy_auto_fit.
   stopped <- FALSE
   for (step in seq(0L, trials_per_model)) {
     for (model_name in models) {
@@ -121,8 +122,12 @@ exp_auto_fit <- function(df,
         kind <- "search"
         if (step == 1L) {
           specs <- auto_fit_model_features(feature_specs, model_name)
+          selection[[model_name]] <- list(candidates = specs, importance = NULL, output_columns = list())
           if (feature_selection != "none" && length(specs) > 0) {
             specs <- auto_fit_select_features(run, model_name, specs, seed)
+            selection[[model_name]]$importance <- attr(specs, "fold_importance")
+            selection[[model_name]]$output_columns <- attr(specs, "output_columns")
+            attributes(specs) <- NULL
             if (auto_fit_should_stop(started, time_limit, cancel_callback)) {
               stopped <- TRUE
               break
@@ -158,6 +163,13 @@ exp_auto_fit <- function(df,
     winner <- auto_fit_evaluate_holdout(prepared, target_col, predictor_cols, winner_recipe,
                                         holdout_ids, metric)
   }
+  settings <- list(target = unname(target_col), predictors = unname(predictor_cols), models = models,
+                   metric = metric$name, test_rate = test_rate, test_split_type = test_split_type,
+                   group_col = group_col, split_col = split_col, cv_folds = length(folds),
+                   time_limit = time_limit, trials_per_model = trials_per_model,
+                   automatic_features = automatic_features, feature_selection = feature_selection,
+                   seed = seed, max_nrow = max_nrow, rows_total = nrow(df), rows_used = nrow(prepared),
+                   rows_with_missing_numeric = auto_fit_rows_with_missing_numeric(train_data, predictor_cols))
   if (nrow(leaderboard) > 0) {
     leaderboard$holdout_score <- NA_real_
     leaderboard$holdout_score[winner_index] <- winner$score
@@ -177,7 +189,11 @@ exp_auto_fit <- function(df,
     fold_row_ids = lapply(folds, `[[`, "test_row_ids"),
     sampled = nrow(prepared) < nrow(df),
     elapsed_seconds = as.numeric(difftime(Sys.time(), started, units = "secs")),
-    cancelled = !is.null(cancel_callback) && isTRUE(cancel_callback())
+    cancelled = !is.null(cancel_callback) && isTRUE(cancel_callback()),
+    # What tidy_auto_fit reads besides the above (tam#41427 R-8).
+    settings = settings,
+    selection = selection,
+    target_counts = auto_fit_target_counts(prepared, target_col, holdout_ids)
   )
   class(result) <- c("auto_fit_result", "list")
   result
@@ -486,6 +502,7 @@ auto_fit_evaluate_candidate <- function(run, model_name, params, feature_specs, 
   candidate_started <- Sys.time()
   scores <- numeric(0)
   rounds <- numeric(0)
+  fold_metrics <- list() # Each fold's test evaluation row, for the winner_metrics tidier.
   feature_state <- NULL
   error <- NA_character_
   for (fold_plan in run$folds) {
@@ -497,7 +514,8 @@ auto_fit_evaluate_candidate <- function(run, model_name, params, feature_specs, 
       budget_fit <- auto_fit_call_within_budget(fit_run, model_name, params, feature_specs, fit$split, seed)
       if (budget_fit$timed_out) list(timed_out = TRUE) else {
         model_df <- budget_fit$model_df
-        list(score = auto_fit_test_evaluation(model_df, run$metric)[[run$metric$column]][[1]], model_df = model_df)
+        evaluation <- auto_fit_test_evaluation(model_df, run$metric)
+        list(score = evaluation[[run$metric$column]][[1]], evaluation = evaluation, model_df = model_df)
       }
     }, error = function(e) list(error = conditionMessage(e)))
     if (isTRUE(fold$timed_out)) break
@@ -508,6 +526,7 @@ auto_fit_evaluate_candidate <- function(run, model_name, params, feature_specs, 
     if (length(scores) == 0) feature_state <- fold$model_df$model[[1]]$feature_spec_state
     scores <- c(scores, fold$score)
     rounds <- c(rounds, auto_fit_model_rounds(fold$model_df))
+    fold_metrics[[length(fold_metrics) + 1L]] <- fold$evaluation
   }
   status <- if (!is.na(error)) {
     "error"
@@ -520,7 +539,8 @@ auto_fit_evaluate_candidate <- function(run, model_name, params, feature_specs, 
     "ok"
   }
   recipe <- list(model = model_name, params = params, features = feature_specs, feature_state = feature_state, seed = seed,
-                 cv_scores = scores, cv_rounds = rounds, holdout_row_ids = run$holdout_ids)
+                 cv_scores = scores, cv_rounds = rounds, holdout_row_ids = run$holdout_ids,
+                 cv_metrics = if (length(fold_metrics) == 0) data.frame() else as.data.frame(dplyr::bind_rows(fold_metrics)))
   row <- data.frame(candidate_index = candidate_index, model = model_name, kind = kind,
                     metric = run$metric$name, higher_is_better = run$metric$higher_is_better,
                     cv_score = if (status == "error" || length(scores) == 0) NA_real_ else mean(scores, na.rm = TRUE),
@@ -583,7 +603,11 @@ auto_fit_select_features <- function(run, model_name, feature_specs, seed) {
   }
   if (length(importance) == 0) return(feature_specs)
   selected <- auto_fit_select_positive_mean_features(importance, feature_specs, output_columns)
-  feature_specs[selected]
+  kept <- feature_specs[selected]
+  # The features tidier shows each candidate's importance mean and sd across these folds.
+  attr(kept, "fold_importance") <- importance
+  attr(kept, "output_columns") <- output_columns
+  kept
 }
 
 #' Select automatic features whose mean permutation importance across folds is positive.
@@ -631,8 +655,40 @@ auto_fit_evaluate_holdout <- function(data, target_col, predictor_cols, recipe, 
     cv_rounds <- if (is.null(recipe$cv_rounds)) 10 else recipe$cv_rounds
     params$nrounds_fixed <- max(1L, as.integer(stats::median(cv_rounds)))
   }
+  # score_only = FALSE: the winner's permutation importance on its training rows comes from this
+  # one fit (tidy_auto_fit "winner_importance"). The test score is the same as with TRUE.
   model_df <- auto_fit_call_model(data, target_col, predictor_cols, recipe$model, params,
-                                  recipe$features, split, recipe$seed)
+                                  recipe$features, split, recipe$seed, score_only = FALSE)
   test_row <- auto_fit_test_evaluation(model_df, metric)
-  list(score = test_row[[metric$column]][[1]], metrics = test_row)
+  importance <- tryCatch(as.data.frame(rf_importance(model_df)), error = function(e) NULL)
+  list(score = test_row[[metric$column]][[1]], metrics = test_row, importance = importance)
+}
+
+#' Training rows with a missing value in a numeric predictor. The baseline drops them inside
+#' each fold while a missing-flag candidate keeps them (design C8), so the checks report it.
+#' @noRd
+auto_fit_rows_with_missing_numeric <- function(data, predictor_cols) {
+  numeric_cols <- predictor_cols[vapply(predictor_cols, function(col) is.numeric(data[[col]]), logical(1))]
+  if (length(numeric_cols) == 0) return(0L)
+  sum(!stats::complete.cases(data[, numeric_cols, drop = FALSE]))
+}
+
+#' Rows per target class in the training rows and in the holdout, for the target distribution
+#' table. A numeric target has no classes, so it gets no rows.
+#' @return data.frame(category, data_type ("Training" or "Test"), rows).
+#' @noRd
+auto_fit_target_counts <- function(prepared, target_col, holdout_ids) {
+  empty <- data.frame(category = character(0), data_type = character(0), rows = integer(0),
+                      stringsAsFactors = FALSE)
+  target <- prepared[[target_col]]
+  if (is.numeric(target)) return(empty)
+  classes <- if (is.logical(target)) c("TRUE", "FALSE") else if (is.factor(target)) levels(target) else sort(unique(as.character(target)))
+  is_test <- prepared$.row_id %in% holdout_ids
+  rows <- lapply(c("Training", "Test"), function(data_type) {
+    in_set <- as.character(target[if (data_type == "Test") is_test else !is_test])
+    data.frame(category = classes, data_type = data_type,
+               rows = vapply(classes, function(cls) sum(in_set == cls), integer(1), USE.NAMES = FALSE),
+               stringsAsFactors = FALSE)
+  })
+  do.call(rbind, rows)
 }
