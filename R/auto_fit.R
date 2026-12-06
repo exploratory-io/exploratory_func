@@ -55,7 +55,8 @@ AUTO_FIT_DEFAULT_METRICS <- c(regression = "rmse", binary = "auc", multiclass = 
 #' @param phase_callback Optional function receiving list(phase, model) when feature
 #'   selection ("feature_selection") or the winner's holdout evaluation ("holdout") starts.
 #' @return An object of class auto_fit_result with leaderboard, winner, recipes,
-#'   metric (name and higher_is_better), feature_description, split and fold metadata.
+#'   metric (name and higher_is_better), feature_description, split and fold metadata,
+#'   and max_nrow and seed (the data preparation a recipe replays, see auto_fit_recipe_args).
 #'   Leaderboard status is ok, error or incomplete (cut off by the time limit); only ok
 #'   rows get a rank, and there is no winner when no row is ok.
 #' @export
@@ -173,6 +174,8 @@ exp_auto_fit <- function(df,
       data.frame()
     } else describe_feature_spec(winner_recipe$feature_state),
     split = split,
+    max_nrow = max_nrow, # With seed, the auto_fit_prepare_data call a recipe replays (auto_fit_recipe_args).
+    seed = seed,
     holdout_row_ids = holdout_ids,
     fold_row_ids = lapply(folds, `[[`, "test_row_ids"),
     sampled = nrow(prepared) < nrow(df),
@@ -626,12 +629,7 @@ auto_fit_random_params <- function(model_name, predictor_cols, seed) {
 auto_fit_evaluate_holdout <- function(data, target_col, predictor_cols, recipe, holdout_ids, metric) {
   if (length(holdout_ids) == 0) return(list(score = NA_real_, metrics = data.frame()))
   split <- list(method = "row_ids", test_row_ids = holdout_ids)
-  params <- recipe$params
-  if (recipe$model %in% c("xgboost", "lightgbm", "catboost")) {
-    cv_rounds <- if (is.null(recipe$cv_rounds)) 10 else recipe$cv_rounds
-    params$nrounds_fixed <- max(1L, as.integer(stats::median(cv_rounds)))
-  }
-  model_df <- auto_fit_call_model(data, target_col, predictor_cols, recipe$model, params,
+  model_df <- auto_fit_call_model(data, target_col, predictor_cols, recipe$model, auto_fit_holdout_params(recipe),
                                   recipe$features, split, recipe$seed)
   test_row <- auto_fit_test_evaluation(model_df, metric)
   list(score = test_row[[metric$column]][[1]], metrics = test_row)
