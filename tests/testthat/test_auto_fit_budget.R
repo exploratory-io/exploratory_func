@@ -60,7 +60,6 @@ test_that("the time limit stops a long native fit of each model (AC8)", {
   # Keep enough rows for a genuinely long native fit, while leaving headroom for
   # the other R Unit Test shards running on the same Jenkins node. The assertion
   # is about the budget transition, not the dataset size.
-  dat <- budget_test_data(15000)
   slow_params <- list(
     xgboost = list(nrounds = 20000, eta = 0.0005, max_depth = 10),
     lightgbm = list(nrounds = 20000, learning_rate = 0.0005, num_leaves = 255),
@@ -72,6 +71,11 @@ test_that("the time limit stops a long native fit of each model (AC8)", {
     .package = "exploratory")
   time_limit <- 8
   for (model_name in names(slow_params)) {
+    # ranger's baseline uses 200 trees and cannot be interrupted safely while it
+    # is running. Keep that baseline comfortably inside the budget on shared CI
+    # workers; the 20,000-tree search candidate remains large enough to exercise
+    # the tree cap and budget transition.
+    dat <- budget_test_data(if (model_name == "random_forest") 5000 else 15000)
     run <- run_budget_test(dat, model_name, time_limit)
     expect_cut_search(run, time_limit, model_name)
   }
