@@ -120,3 +120,23 @@ test_that("the Japanese text uses the spec words: kept / dropped, the default se
   expect_false("Missing values" %in% names(AUTO_FIT_JA))
   expect_identical(AUTO_FIT_JA[["Rows evaluated"]], "\u8a55\u4fa1\u306b\u4f7f\u3063\u305f\u884c")
 })
+
+test_that("the Japanese text uses the product's terms and full-width parentheses (tam#41427)", {
+  values <- unname(AUTO_FIT_JA)
+  # The rows the model learns from are トレーニングデータ (never 学習用 / 学習データ); the limit is 時間の上限 (never 時間制限).
+  expect_false(any(grepl("学習用|学習データ|時間制限", values)))
+  # Half-width parentheses are an English habit: the Japanese report writes （）.
+  expect_false(any(grepl("[()]", values)))
+  td <- "トレーニングデータ"
+  limit <- "時間の上限"
+  expect_identical(AUTO_FIT_JA[["Training rows"]], paste0(td, "の行数"))
+  expect_identical(AUTO_FIT_JA[["Time limit"]], limit)
+  expect_identical(AUTO_FIT_JA[["Time limit (minutes)"]], paste0(limit, "（分）"))
+  expect_identical(AUTO_FIT_JA[["Time used (minutes)"]], "使用時間（分）")
+  expect_match(AUTO_FIT_JA[["The test rows may differ from the training rows (for example a change over time). Try an order or group split."]], td, fixed = TRUE)
+})
+
+test_that("check messages quote scores with 3 decimals, like every score in the report", {
+  expect_identical(AUTO_FIT_CHECK_DECIMALS, 3)
+  expect_identical(auto_fit_number_text(1.23456, AUTO_FIT_CHECK_DECIMALS), "1.235")
+})

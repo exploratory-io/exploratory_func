@@ -621,7 +621,7 @@ test_that("checks: improvement over the best baseline against the winner's CV SD
   lb$cv_score[base] <- 1.5
   x$leaderboard <- lb
   row <- check_row(x, "Improvement vs noise")
-  expect_match(row$message, "(improvement 0.27, SD between folds 0.46)", fixed = TRUE)
+  expect_match(row$message, "(improvement 0.266, SD between folds 0.457)", fixed = TRUE)
   # The baseline won: nothing to compare.
   lb$kind[win] <- "baseline"
   x$leaderboard <- lb

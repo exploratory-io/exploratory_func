@@ -89,9 +89,10 @@ AUTO_FIT_LEAK_SCORE <- 0.99
 AUTO_FIT_LEAK_IMPORTANCE_SHARE <- 0.5
 # The test splits that mix dates (PRD 17 date column check).
 AUTO_FIT_RANDOM_SPLITS <- c("random", "stratified")
-# Decimals of a number quoted inside a check message (user decision 2026-12-06: 2, even though scores are
-# shown with 3 decimals everywhere else).
-AUTO_FIT_CHECK_DECIMALS <- 2
+# Decimals of a number quoted inside a check message: 3, like every score in the report (user decision
+# 2026-12-06). Every number quoted this way is a score or a score difference; percentages and minutes have
+# their own constants.
+AUTO_FIT_CHECK_DECIMALS <- 3
 AUTO_FIT_CHECK_ERROR_CHARS <- 200
 # CV and test scores further apart than this share of the CV score, in either direction, say the
 # test rows may differ from the training rows (PRD 17).
