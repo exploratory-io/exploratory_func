@@ -568,6 +568,9 @@ auto_fit_test_evaluation <- function(model_df, metric) {
 #' in the order of the templates' preprocessor (tam's dtree_reorder_evaluation_metrics, then the
 #' Average Precision column dropped); Data Type is "Training" or "Test". The numbers are not rounded.
 #' An evaluation that fails leaves the table empty, as the winner's score does not depend on it.
+#' The evaluation leaves the Test row's Macro ROC AUC and Macro PR AUC NA for these models (it has
+#' no per-class test probability for them), so they are scored from the test prediction, as the
+#' run's macro_auc metric is (auto_fit_macro_aucs); the Test row then agrees with the winner's score.
 #' @param model_df The winner refit on every non-holdout row.
 #' @noRd
 auto_fit_model_metrics <- function(model_df) {
@@ -576,8 +579,28 @@ auto_fit_model_metrics <- function(model_df) {
     error = function(e) NULL)
   if (is.null(evaluation) || nrow(evaluation) == 0 || !"Data Type" %in% names(evaluation)) return(data.frame())
   evaluation <- as.data.frame(evaluation, stringsAsFactors = FALSE)
+  test <- evaluation[["Data Type"]] %in% "Test"
+  macro_cols <- c(roc_auc = "Macro ROC AUC", pr_auc = "Macro PR AUC")
+  if (any(test) && all(macro_cols %in% names(evaluation)) && anyNA(evaluation[test, macro_cols])) {
+    aucs <- tryCatch({
+      test_prediction <- model_df %>% prediction(data = "test")
+      auto_fit_macro_aucs(test_prediction[[model_df$model[[1]]$orig_target_col]], test_prediction)
+    }, error = function(e) NULL)
+    if (!is.null(aucs)) {
+      for (key in names(macro_cols)) {
+        missing <- test & is.na(evaluation[[macro_cols[[key]]]])
+        evaluation[[macro_cols[[key]]]][missing] <- aucs[[key]]
+      }
+    }
+  }
+  auto_fit_order_model_metrics(evaluation)
+}
+
+#' The Model Metrics columns in the model analytics' order: Average Precision dropped, Balanced
+#' Accuracy right after PR AUC, F1 Score right after Misclass. Rate (when both exist).
+#' @noRd
+auto_fit_order_model_metrics <- function(evaluation) {
   cols <- setdiff(names(evaluation), "Average Precision")
-  # Balanced Accuracy right after PR AUC, F1 Score right after Misclass. Rate (when both exist).
   if (all(c("Balanced Accuracy", "PR AUC") %in% cols)) {
     cols <- append(cols[cols != "Balanced Accuracy"], "Balanced Accuracy", after = match("PR AUC", cols[cols != "Balanced Accuracy"]))
   }
@@ -607,14 +630,24 @@ auto_fit_fill_undefined_f1 <- function(evaluation) {
 #' @param test_prediction prediction(data = "test"): one predicted_probability_<class> column per class.
 #' @noRd
 auto_fit_macro_auc <- function(target, test_prediction) {
+  auto_fit_macro_aucs(target, test_prediction)[["roc_auc"]]
+}
+
+#' Macro ROC AUC and Macro PR AUC of the test rows: c(roc_auc, pr_auc), the unweighted means over
+#' the classes of multiclass_auc_by_class (see auto_fit_macro_auc). NA when there is no per-class
+#' probability.
+#' @noRd
+auto_fit_macro_aucs <- function(target, test_prediction) {
+  none <- c(roc_auc = NA_real_, pr_auc = NA_real_)
   prefix <- "predicted_probability_"
   columns <- grep(paste0("^", prefix), names(test_prediction), value = TRUE)
   columns <- columns[columns != "predicted_probability"]
-  if (length(columns) == 0) return(NA_real_)
+  if (length(columns) == 0) return(none)
   probabilities <- as.matrix(test_prediction[, columns, drop = FALSE])
   colnames(probabilities) <- substring(columns, nchar(prefix) + 1L)
   by_class <- multiclass_auc_by_class(target, probabilities)
-  if (nrow(by_class) == 0) NA_real_ else mean(by_class$roc_auc, na.rm = TRUE)
+  if (nrow(by_class) == 0) return(none)
+  c(roc_auc = mean(by_class$roc_auc, na.rm = TRUE), pr_auc = mean(by_class$pr_auc, na.rm = TRUE))
 }
 
 #' Cross-validate one candidate on run$data (the training rows only).
