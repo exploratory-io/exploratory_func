@@ -562,6 +562,45 @@ test_that("winner_model_metrics: a Training row and a Test row, a column per met
     # The raw leaderboard path is unchanged: metrics is still the Test row only.
     expect_identical(nrow(x$winner$metrics), 1L)
   }
+  # The evaluation leaves the multiclass Test row's macro AUCs NA; they are scored from the test prediction.
+  multiclass <- tidy_auto_fit(TIDIER_RESULTS$multiclass, type = "winner_model_metrics")
+  expect_false(anyNA(multiclass[, c("Macro ROC AUC", "Macro PR AUC")]))
+})
+
+# The run metrics that need the report columns: the Test row's column of the run metric is the winner's score.
+MODEL_METRICS_REPORT_RUNS <- list(
+  list(target_type = "numeric", target = "y", eval_metric = "mae", column = "MAE"),
+  list(target_type = "logical", target = "flag", eval_metric = "aucpr", column = "PR AUC"),
+  list(target_type = "logical", target = "flag", eval_metric = "balanced_accuracy", column = "Balanced Accuracy"),
+  list(target_type = "multiclass", target = "cls", eval_metric = "macro_auc", column = "Macro ROC AUC")
+)
+MODEL_METRICS_REPORT_RESULTS <- local({
+  dat <- tidier_data()
+  lapply(MODEL_METRICS_REPORT_RUNS, function(run) {
+    suppressWarnings(rlang::exec(
+      exp_auto_fit, df = dat, target = rlang::sym(run$target), rlang::sym("a"), rlang::sym("city"),
+      models = "xgboost", eval_metric = run$eval_metric, cv_folds = 3, trials_per_model = 1, test_rate = 0.3,
+      automatic_features = character(0), feature_selection = "none", time_limit = 120, seed = 5
+    ))
+  })
+})
+
+test_that("winner_model_metrics: every run metric's Test column is the winner's score, in the new table and an older result's", {
+  for (i in seq_along(MODEL_METRICS_REPORT_RUNS)) {
+    run <- MODEL_METRICS_REPORT_RUNS[[i]]
+    x <- MODEL_METRICS_REPORT_RESULTS[[i]]
+    info <- run$eval_metric
+    expect_false(is.na(x$winner$score), info = info)
+    out <- tidy_auto_fit(x, type = "winner_model_metrics")
+    expect_identical(names(out), MODEL_METRICS_COLUMNS[[run$target_type]], info = info)
+    expect_equal(out[[run$column]][[2]], x$winner$score, info = info)
+    x$winner$model_metrics <- NULL # A result made before the training rows were kept.
+    old <- tidy_auto_fit(x, type = "winner_model_metrics")
+    expect_equal(old[[run$column]][[1]], x$winner$score, info = info)
+    expect_false(any(c("macro_auc", "auc") %in% names(old)), info = info)
+    expect_identical(names(tidy_auto_fit(x, type = "winner_model_metrics", language = "ja"))[[1]], "Data Type")
+    expect_true(all(names(old)[-1] %in% names(AUTO_FIT_MODEL_METRICS_JA)), info = info) # Every header has a Japanese word.
+  }
 })
 
 test_that("winner_model_metrics: pretty.name = FALSE gives the raw evaluation names, with the same numbers", {
@@ -604,6 +643,8 @@ test_that("winner_model_metrics: a result without the training rows gives the Te
     expect_true(all(vapply(out[-1], is.numeric, logical(1))))
     expect_false(any(c("is_test_data", "data_type") %in% names(out)))
     expect_equal(out[[MODEL_METRICS_RUN_COLUMN[[target_type]]]], x$winner$score, info = target_type)
+    # The columns it has come in the new table's order.
+    expect_identical(names(out), intersect(MODEL_METRICS_COLUMNS[[target_type]], names(out)), info = target_type)
   }
 })
 

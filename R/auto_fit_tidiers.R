@@ -83,6 +83,14 @@ AUTO_FIT_MODEL_METRICS_JA <- c(
   "Mean Error" = "\u5e73\u5747\u8aa4\u5dee", "Micro-Averaged F Score" = "F\u5024 (\u30de\u30a4\u30af\u30ed\u5e73\u5747)",
   "Macro-Averaged F Score" = "\u30de\u30af\u30edF1\u30b9\u30b3\u30a2", "Macro ROC AUC" = "\u30de\u30af\u30edROC AUC",
   "Macro PR AUC" = "\u30de\u30af\u30edPR AUC")
+# The winner_model_metrics column order per target type (what auto_fit_model_metrics gives), for the
+# Test row of a result made before the training rows were kept.
+AUTO_FIT_MODEL_METRICS_ORDER <- list(
+  numeric = c("R Squared", "RMSE", "Rows", "MAE", "Mean Error"),
+  logical = c("ROC AUC", "PR AUC", "Balanced Accuracy", "Accuracy Rate", "Misclass. Rate", "F1 Score",
+              "Precision", "Recall", "Specificity", "Rows (TRUE)", "Rows (FALSE)", "Rows"),
+  multiclass = c("Micro-Averaged F Score", "Macro-Averaged F Score", "Accuracy Rate", "Misclass. Rate", "Rows",
+                 "Balanced Accuracy", "Macro ROC AUC", "Macro PR AUC"))
 # Evaluation columns that are counts or flags, not metrics.
 AUTO_FIT_EVALUATION_SKIP <- c("n", "n_true", "n_false", "is_test_data")
 
@@ -621,15 +629,21 @@ auto_fit_tidy_winner_model_metrics <- function(x, pretty.name, language = "en") 
   out
 }
 
-#' The Test row of an older result (raw evaluation names, no training row) in the pretty names of the Model
-#' Metrics table. The run's AUC is the "ROC AUC" column; the counts and the flag are not metrics but
-#' Rows, Rows (TRUE) and Rows (FALSE) are columns of the table.
+#' The Test row of an older result (raw evaluation names, no training row) in the pretty names and the
+#' column order of the Model Metrics table. The run's AUC is the "ROC AUC" column and a macro_auc run's
+#' score the "Macro ROC AUC" column; the counts and the flag are not metrics but Rows, Rows (TRUE) and
+#' Rows (FALSE) are columns of the table.
 #' @noRd
 auto_fit_test_row_as_model_metrics <- function(test) {
   if (is.null(test) || nrow(test) == 0) return(NULL)
-  pretty_of <- c(stats::setNames(names(AUTO_FIT_MODEL_METRICS_RAW), AUTO_FIT_MODEL_METRICS_RAW), auc = "ROC AUC")
+  pretty_of <- c(stats::setNames(names(AUTO_FIT_MODEL_METRICS_RAW), AUTO_FIT_MODEL_METRICS_RAW),
+                 auc = "ROC AUC", macro_auc = "Macro ROC AUC")
   test <- as.data.frame(test, stringsAsFactors = FALSE)[1, setdiff(names(test), "is_test_data"), drop = FALSE]
   names(test) <- vapply(names(test), function(col) if (col %in% names(pretty_of)) pretty_of[[col]] else col, character(1), USE.NAMES = FALSE)
+  # The new table's column order for the target type, then any other column.
+  order <- AUTO_FIT_MODEL_METRICS_ORDER[[if ("R Squared" %in% names(test)) "numeric"
+                                         else if ("Micro-Averaged F Score" %in% names(test)) "multiclass" else "logical"]]
+  test <- test[, c(intersect(order, names(test)), setdiff(names(test), order)), drop = FALSE]
   cbind(`Data Type` = "Test", test, stringsAsFactors = FALSE)
 }
 
