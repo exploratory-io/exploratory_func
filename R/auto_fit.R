@@ -63,7 +63,7 @@ AUTO_FIT_DEFAULT_METRICS <- c(regression = "rmse", binary = "auc", multiclass = 
 #'   The candidate it cuts short is incomplete.
 #' @param phase_callback Optional function receiving list(phase, model) when feature
 #'   selection ("feature_selection") or the winner's holdout evaluation ("holdout") starts.
-#' @return An object of class auto_fit_result with leaderboard, winner, recipes,
+#' @return An object of class auto_fit_result with end_reason ("trials_done", "time_limit" or "stopped"), leaderboard, winner, recipes,
 #'   metric (name and higher_is_better), feature_description, split and fold metadata,
 #'   and max_nrow and seed (the data preparation a recipe replays, see auto_fit_recipe_args).
 #'   Leaderboard status is ok, error or incomplete (cut off by the time limit); only ok
@@ -119,10 +119,12 @@ exp_auto_fit <- function(df,
   selected <- list() # Model -> its selected feature specs, chosen on its first search turn.
   selection <- list() # Model -> what selection saw (candidates, per-fold importance), for tidy_auto_fit.
   stopped <- FALSE
+  end_reason <- NULL # How the run ended, saved in the result (auto_fit_end_reason).
   for (step in seq(0L, trials_per_model)) {
     for (model_name in models) {
       if (auto_fit_should_stop(started, time_limit, cancel_callback)) {
         stopped <- TRUE
+        end_reason <- auto_fit_end_reason(cancel_callback)
         break
       }
       specs <- NULL
@@ -146,6 +148,7 @@ exp_auto_fit <- function(df,
           if (feature_selection != "none" && length(candidates) > 0 &&
               auto_fit_should_stop(started, time_limit, cancel_callback)) {
             stopped <- TRUE
+            end_reason <- auto_fit_end_reason(cancel_callback)
             break
           }
           selected[[model_name]] <- specs
@@ -167,6 +170,11 @@ exp_auto_fit <- function(df,
     if (stopped) break
   }
 
+  # A fit the limit or a Stop cut short ends the run too, even when it was the last trial.
+  if (is.null(end_reason) && any(vapply(rows, function(row) identical(row$status, "incomplete"), logical(1)))) {
+    end_reason <- auto_fit_end_reason(cancel_callback)
+  }
+  if (is.null(end_reason)) end_reason <- "trials_done"
   leaderboard <- if (length(rows) == 0) data.frame() else auto_fit_rank_leaderboard(dplyr::bind_rows(rows), metric$higher_is_better)
   winner <- list(score = NA_real_, metrics = data.frame())
   winner_recipe <- NULL
@@ -209,6 +217,7 @@ exp_auto_fit <- function(df,
     sampled = auto_fit_is_sampled(df, max_nrow), # Rows dropped for a missing target are not sampling (tam#41427 F3).
     elapsed_seconds = as.numeric(difftime(Sys.time(), started, units = "secs")),
     cancelled = !is.null(cancel_callback) && isTRUE(cancel_callback()),
+    end_reason = end_reason, # "trials_done", "time_limit" or "stopped" (the user's stop signal).
     # What tidy_auto_fit reads besides the above (tam#41427 R-8).
     settings = settings,
     selection = selection,
@@ -368,6 +377,13 @@ auto_fit_feature_specs <- function(data, target_col, predictor_cols, kinds, seed
     }
   }
   specs
+}
+
+#' Why the run stops now: the user's stop signal ("stopped", which wins when both hold) or the
+#' time limit ("time_limit"). Called only after auto_fit_should_stop() said TRUE.
+#' @noRd
+auto_fit_end_reason <- function(cancel_callback) {
+  if (!is.null(cancel_callback) && isTRUE(cancel_callback())) "stopped" else "time_limit"
 }
 
 auto_fit_should_stop <- function(started, time_limit, cancel_callback) {

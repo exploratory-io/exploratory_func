@@ -92,6 +92,7 @@ auto_fit_partial_result <- function(rows) {
     sampled = NA,
     elapsed_seconds = if (nrow(leaderboard) == 0) 0 else max(leaderboard$finished_seconds, na.rm = TRUE),
     cancelled = TRUE,
+    end_reason = "stopped",
     partial = TRUE
   )
   class(result) <- c("auto_fit_result", "list")

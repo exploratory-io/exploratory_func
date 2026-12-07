@@ -790,11 +790,12 @@ test_that("checks: Test vs CV gap warns in either direction beyond 10% and never
   expect_false("Test vs CV gap" %in% checks_of(x)$check)
 })
 
-test_that("summary_numbers: the five main numbers of the report", {
+test_that("summary_numbers: the five main numbers of the report, then how the run ended", {
   for (target_type in names(TIDIER_RESULTS)) {
     x <- TIDIER_RESULTS[[target_type]]
     out <- expect_report_columns(x, "summary_numbers")
-    expect_identical(out$key, c("winner", "cv_score", "test_score", "improvement", "candidates_and_time"))
+    expect_identical(out$key, c("winner", "cv_score", "test_score", "improvement", "candidates_and_time", "end_reason"))
+    expect_identical(out$value_text[[6]], "trials_done")
     expect_true(is.numeric(out$value))
     expect_true(is.character(out$label) && is.character(out$value_text))
     win <- x$leaderboard[x$leaderboard$rank %in% 1L, ]
@@ -838,7 +839,7 @@ test_that("summary_numbers: a run with no winner keeps the five keys with NA num
   cancelled$winner_recipe <- NULL
   cancelled$recipes <- list()
   out <- tidy_auto_fit(cancelled, type = "summary_numbers", pretty.name = FALSE)
-  expect_identical(out$key, c("winner", "cv_score", "test_score", "improvement", "candidates_and_time"))
+  expect_identical(out$key, c("winner", "cv_score", "test_score", "improvement", "candidates_and_time", "end_reason"))
   expect_true(all(is.na(out$value[1:4])))
   expect_true(all(is.na(out$value_text[1:4])))
   expect_equal(out$value[[5]], 0)

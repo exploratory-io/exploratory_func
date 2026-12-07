@@ -109,6 +109,7 @@ AUTO_FIT_JA <- c(
   "CV score" = "CV\u30b9\u30b3\u30a2",
   "Test score" = "\u30c6\u30b9\u30c8\u30b9\u30b3\u30a2",
   "Improvement over default settings" = "\u65e2\u5b9a\u306e\u8a2d\u5b9a\u304b\u3089\u306e\u6539\u5584\u5e45",
+  "How the run ended" = "\u7d42\u4e86\u306e\u7406\u7531",
   "Candidates and time" = "\u5019\u88dc\u6570\u3068\u6240\u8981\u6642\u9593",
   "Original columns" = "\u5143\u306e\u5217",
   "With automatic features" = "\u81ea\u52d5\u7279\u5fb4\u91cf\u3042\u308a",

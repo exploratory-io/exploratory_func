@@ -866,7 +866,7 @@ auto_fit_tidy_summary_numbers <- function(x, language = "en") {
   } else {
     tr("{n} candidates, {minutes} minutes", n = n_candidates, minutes = auto_fit_number_text(minutes, AUTO_FIT_MINUTES_DECIMALS))
   }
-  data.frame(
+  out <- data.frame(
     key = c("winner", "cv_score", "test_score", "improvement", "candidates_and_time"),
     label = c(tr("Winner"), tr("CV score"), tr("Test score"), tr("Improvement over default settings"), tr("Candidates and time")),
     value = c(NA_real_, cv_value, test_value, improvement, as.numeric(n_candidates)),
@@ -874,4 +874,10 @@ auto_fit_tidy_summary_numbers <- function(x, language = "en") {
                    if (is.na(improvement)) NA_character_ else digits(improvement), time_text),
     stringsAsFactors = FALSE
   )
+  # How the run ended, for tam's completion bar. The text is the code itself ("trials_done",
+  # "time_limit", "stopped"), never translated. Results from an older package have none.
+  if (is.character(x$end_reason) && length(x$end_reason) == 1 && !is.na(x$end_reason)) {
+    out[nrow(out) + 1L, ] <- list("end_reason", tr("How the run ended"), NA_real_, x$end_reason)
+  }
+  out
 }
