@@ -176,7 +176,7 @@ exp_auto_fit <- function(df,
   }
   if (is.null(end_reason)) end_reason <- "trials_done"
   leaderboard <- if (length(rows) == 0) data.frame() else auto_fit_rank_leaderboard(dplyr::bind_rows(rows), metric$higher_is_better)
-  winner <- list(score = NA_real_, metrics = data.frame())
+  winner <- list(score = NA_real_, metrics = data.frame(), model_metrics = data.frame())
   winner_recipe <- NULL
   winner_index <- which(leaderboard$rank %in% 1L)
   if (length(winner_index) == 1) {
@@ -560,6 +560,33 @@ auto_fit_test_evaluation <- function(model_df, metric) {
   auto_fit_fill_undefined_f1(evaluation)
 }
 
+#' The winner's Model Metrics table: the Training and the Test row of the evaluation, as the model
+#' analytics (exp_xgboost, exp_lightgbm, exp_catboost) show it in their Model Metrics table
+#' (tam#41427).
+#'
+#' The columns are those of rf_evaluation_training_and_test(pretty.name = TRUE, report_metrics = TRUE)
+#' in the order of the templates' preprocessor (tam's dtree_reorder_evaluation_metrics, then the
+#' Average Precision column dropped); Data Type is "Training" or "Test". The numbers are not rounded.
+#' An evaluation that fails leaves the table empty, as the winner's score does not depend on it.
+#' @param model_df The winner refit on every non-holdout row.
+#' @noRd
+auto_fit_model_metrics <- function(model_df) {
+  evaluation <- tryCatch(
+    suppressWarnings(rf_evaluation_training_and_test(model_df, pretty.name = TRUE, report_metrics = TRUE)),
+    error = function(e) NULL)
+  if (is.null(evaluation) || nrow(evaluation) == 0 || !"Data Type" %in% names(evaluation)) return(data.frame())
+  evaluation <- as.data.frame(evaluation, stringsAsFactors = FALSE)
+  cols <- setdiff(names(evaluation), "Average Precision")
+  # Balanced Accuracy right after PR AUC, F1 Score right after Misclass. Rate (when both exist).
+  if (all(c("Balanced Accuracy", "PR AUC") %in% cols)) {
+    cols <- append(cols[cols != "Balanced Accuracy"], "Balanced Accuracy", after = match("PR AUC", cols[cols != "Balanced Accuracy"]))
+  }
+  if (all(c("F1 Score", "Misclass. Rate") %in% cols)) {
+    cols <- append(cols[cols != "F1 Score"], "F1 Score", after = match("Misclass. Rate", cols[cols != "F1 Score"]))
+  }
+  evaluation[, cols, drop = FALSE]
+}
+
 #' The F1 of a fold whose model predicted no positive row is 0, not undefined.
 #'
 #' The evaluation gives NaN (0 / 0) there, and a mean over the folds that skips the NaN fold
@@ -747,7 +774,7 @@ auto_fit_random_params <- function(model_name, predictor_cols, seed) {
 #' "create analytics" does, and score it on the holdout (PRD 13, D19).
 #' @noRd
 auto_fit_evaluate_holdout <- function(data, target_col, predictor_cols, recipe, holdout_ids, metric) {
-  if (length(holdout_ids) == 0) return(list(score = NA_real_, metrics = data.frame()))
+  if (length(holdout_ids) == 0) return(list(score = NA_real_, metrics = data.frame(), model_metrics = data.frame()))
   split <- list(method = "row_ids", test_row_ids = holdout_ids)
   # Shared with auto_fit_recipe_args, so the recipe JSON and this fit use the same arguments.
   params <- auto_fit_holdout_params(recipe)
@@ -764,7 +791,8 @@ auto_fit_evaluate_holdout <- function(data, target_col, predictor_cols, recipe, 
                                     recipe$features, split, recipe$seed, score_only = TRUE)
   }
   test_row <- auto_fit_test_evaluation(model_df, metric)
-  list(score = test_row[[metric$column]][[1]], metrics = test_row, importance = importance)
+  list(score = test_row[[metric$column]][[1]], metrics = test_row, model_metrics = auto_fit_model_metrics(model_df),
+       importance = importance)
 }
 
 #' Training rows with a missing value in a numeric predictor. The baseline drops them inside
