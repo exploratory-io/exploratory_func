@@ -90,21 +90,23 @@ expect_report_columns <- function(x, type, ...) {
   raw
 }
 
-test_that("the copied column names match tam's AutoFitReport.fixture.json", {
-  path <- Sys.getenv("AUTO_FIT_REPORT_FIXTURE")
-  skip_if(path == "" || !file.exists(path), "AUTO_FIT_REPORT_FIXTURE is not set to the tam fixture")
-  fixture <- jsonlite::fromJSON(path, simplifyVector = FALSE)$blocks
-  for (id in names(fixture)) {
-    type <- fixture[[id]]$type
-    # A leaderboard block is what the tam preprocessor makes of the tidier output (see AUTO_FIT_VIZ_LEADERBOARD_COLUMNS).
-    expected <- if (type == "leaderboard") AUTO_FIT_VIZ_LEADERBOARD_COLUMNS else AUTO_FIT_REPORT_COLUMNS[[type]]
-    expect_identical(unlist(fixture[[id]]$columns), expected, info = id)
-  }
-  # Every block type the fixture uses is a tidier type with those columns.
-  types <- unique(vapply(fixture, function(block) block$type, character(1)))
-  expect_true(all(types %in% AUTO_FIT_TIDY_TYPES))
-  for (type in types) expect_identical(unname(AUTO_FIT_TIDY_COLUMNS[[type]]), AUTO_FIT_REPORT_COLUMNS[[type]], info = type)
-})
+# Registered only when the tam fixture is given. The fixture arrives with tam PR #41457.
+if (file.exists(Sys.getenv("AUTO_FIT_REPORT_FIXTURE"))) {
+  test_that("the copied column names match tam's AutoFitReport.fixture.json", {
+    path <- Sys.getenv("AUTO_FIT_REPORT_FIXTURE")
+    fixture <- jsonlite::fromJSON(path, simplifyVector = FALSE)$blocks
+    for (id in names(fixture)) {
+      type <- fixture[[id]]$type
+      # A leaderboard block is what the tam preprocessor makes of the tidier output (see AUTO_FIT_VIZ_LEADERBOARD_COLUMNS).
+      expected <- if (type == "leaderboard") AUTO_FIT_VIZ_LEADERBOARD_COLUMNS else AUTO_FIT_REPORT_COLUMNS[[type]]
+      expect_identical(unlist(fixture[[id]]$columns), expected, info = id)
+    }
+    # Every block type the fixture uses is a tidier type with those columns.
+    types <- unique(vapply(fixture, function(block) block$type, character(1)))
+    expect_true(all(types %in% AUTO_FIT_TIDY_TYPES))
+    for (type in types) expect_identical(unname(AUTO_FIT_TIDY_COLUMNS[[type]]), AUTO_FIT_REPORT_COLUMNS[[type]], info = type)
+  })
+}
 
 test_that("the leaderboard viz columns are the tidier's columns plus the two the tam preprocessor derives", {
   tidier <- AUTO_FIT_REPORT_COLUMNS$leaderboard
