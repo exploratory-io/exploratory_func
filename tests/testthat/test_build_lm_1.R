@@ -161,7 +161,7 @@ test_that("Linear Regression with test rate", {
     expect_true(all(expected_cols %in% colnames(pred_test)))
 
     res <- ret %>% glance_rowwise(model, pretty.name=TRUE)
-    expect_equal(res$`Rows`, 17)
+    expect_equal(res$`Rows`, 18) # 20 rows, test_rate 0.1 ordered: floor(20 * 0.1) = 2 test rows (#41427)
     if (requireNamespace("mmpf", quietly = TRUE)) { # mmpf is required for permutation importance and partial dependence
       variables <- (ret %>% tidy_rowwise(model, type="importance") %>% arrange(desc(importance)))$variable
       names(variables) <- NULL

@@ -319,7 +319,10 @@ catboost_build_evaluation_log <- function(model) {
   }
 
   learn_log <- catboost_read_metric_file(file.path(train_dir, "learn_error.tsv"), "train")
-  test_log <- catboost_read_metric_file(file.path(train_dir, "test_error.tsv"), "validation")
+  test_log <- catboost_read_metric_file(
+    file.path(train_dir, "test_error.tsv"),
+    if (isTRUE(model$valid_data_for_log_only)) "test" else "validation"
+  )
 
   if (is.null(learn_log) && is.null(test_log)) {
     return(NULL)
@@ -362,6 +365,9 @@ catboost_build_evaluation_log <- function(model) {
 #' @param watchlist_rate Ratio of validation data to watch learning process.
 #' @param na.action How to handle data with na.
 #' @param valid_data Extra validation data to evaluate during training.
+#' @param valid_data_for_log_only If TRUE, \code{valid_data} (e.g. the test set) is passed to CatBoost
+#'   only to record the learning curve. Early stopping is turned off and \code{use_best_model} is FALSE,
+#'   so it never decides when to stop or which iteration to keep.
 #' @param params CatBoost training parameters.
 #' @export
 fml_catboost <- function(data,
@@ -371,6 +377,7 @@ fml_catboost <- function(data,
                          watchlist_rate = 0,
                          na.action = na.pass,
                          valid_data = NULL,
+                         valid_data_for_log_only = FALSE,
                          params = list(),
                          ...) {
   loadNamespace("catboost")
@@ -414,13 +421,16 @@ fml_catboost <- function(data,
       validation_data <- valid_data[[1]]
     }
   } else if (watchlist_rate > 0 && nrow(df_for_model) > 1) {
-    validation_index <- sample_df_index(df_for_model, rate = watchlist_rate, ordered = FALSE)
-    validation_data <- safe_slice(df_for_model, validation_index, remove = FALSE)
-    validation_weight <- if (!is.null(weight)) weight[validation_index] else NULL
-    df_for_model <- safe_slice(df_for_model, validation_index, remove = TRUE)
-    weight <- if (!is.null(weight)) weight[-validation_index] else NULL
-    y <- df_for_model[[y_name]]
-    prepared <- catboost_prepare_predictor_frame(df_for_model, predictor_cols)
+    # The validation slice keeps both classes (NULL: no usable slice, train without one; tam#41427 F2).
+    validation_index <- watchlist_validation_index(y, watchlist_rate, size = floor(length(y) * watchlist_rate))
+    if (!is.null(validation_index)) {
+      validation_data <- safe_slice(df_for_model, validation_index, remove = FALSE)
+      validation_weight <- if (!is.null(weight)) weight[validation_index] else NULL
+      df_for_model <- safe_slice(df_for_model, validation_index, remove = TRUE)
+      weight <- if (!is.null(weight)) weight[-validation_index] else NULL
+      y <- df_for_model[[y_name]]
+      prepared <- catboost_prepare_predictor_frame(df_for_model, predictor_cols)
+    }
   }
 
   learn_pool <- catboost_load_pool(
@@ -449,6 +459,12 @@ fml_catboost <- function(data,
   }
 
   params <- catboost_set_default_param(params, "iterations", iterations)
+  if (isTRUE(valid_data_for_log_only)) {
+    # The data is only for the learning curve: do not let it stop training or pick the best iteration.
+    params$od_type <- NULL
+    params$od_wait <- NULL
+    params$use_best_model <- FALSE
+  }
   if (is.null(params$train_dir)) {
     train_dir <- tempfile("catboost_train_")
     dir.create(train_dir, recursive = TRUE, showWarnings = FALSE)
@@ -471,6 +487,7 @@ fml_catboost <- function(data,
     params = params,
     train_pool = learn_pool,
     validation_pool = validation_pool,
+    valid_data_for_log_only = isTRUE(valid_data_for_log_only),
     cat_features = prepared$cat_features,
     weights = weight,
     train_dir = train_dir
@@ -691,7 +708,7 @@ augment_catboost_newdata <- function(x, newdata, type = c("regression", "binary"
   }
 
   original_data <- newdata
-  cleaned_data <- original_data %>% dplyr::select(predictor_variables_orig)
+  cleaned_data <- apply_model_feature_spec(x, original_data) %>% dplyr::select(predictor_variables_orig)
   colnames(cleaned_data) <- predictor_variables
 
   if (!is.null(x$df)) {
@@ -875,7 +892,7 @@ calc_permutation_importance_catboost_binary <- function(fit, target, vars, data)
     mmpf::permutationImportance(
       data, var, target, fit, nperm = 1,
       predict.fun = function(object, newdata) { predict_catboost(object, newdata) },
-      loss.fun = function(x, y) { -sum(log(1 - abs(x - y[[1]])), na.rm = TRUE) }
+      loss.fun = function(x, y) { -sum(log(1 - abs(x - permutation_importance_target(y))), na.rm = TRUE) }
     )
   })
   importances <- purrr::flatten_dbl(importances)
@@ -892,7 +909,7 @@ calc_permutation_importance_catboost_multiclass <- function(fit, target, vars, d
       data, var, target, fit, nperm = 1,
       predict.fun = function(object, newdata) { predict_catboost(object, newdata) },
       loss.fun = function(x, y) {
-        sum(-log(x[match(y[[1]][row(x)], colnames(x)) == col(x)]), na.rm = TRUE)
+        sum(-log(x[match(permutation_importance_target(y)[row(x)], colnames(x)) == col(x)]), na.rm = TRUE)
       }
     )
   })
@@ -963,6 +980,18 @@ partial_dependence.catboost <- function(fit, vars = colnames(data),
 }
 
 #' Build CatBoost model for Analytics View.
+#' @param split Split spec for resolve_test_index() (method, test_rate, seed, group_col, split_col,
+#'   test_row_ids, prepare). NULL (default) keeps the test_rate / test_split_type / seed behavior.
+#'   prepare = list(max_nrow, seed) first runs Auto Fit's data preparation (auto_fit_prepare_data: seeded
+#'   sampling, rows with an NA target removed) on df, then resolves the split on the prepared rows.
+#' @param score_only If TRUE, skip variable importance, partial dependence (for Auto Fit CV folds).
+#'   Predictions and the test score are the same as with FALSE. The model stores the flag as model$score_only.
+#' @param nrounds_fixed NULL, or a whole number of at least 1. When set, train exactly this many iterations with
+#'   early stopping (od_type / od_wait, use_best_model) and the watchlist hold-out turned off.
+#' @param features NULL, or a feature spec (a list of feature definitions, see fit_feature_spec;
+#'   no target_encoding, since CatBoost encodes categories itself). The spec is
+#'   fit on the training rows only, its columns are added as predictors, and the state is stored as
+#'   model$feature_spec_state so that augment / add_prediction rebuild the same columns on new data.
 #' @export
 exp_catboost <- function(df,
                          target,
@@ -1008,8 +1037,21 @@ exp_catboost <- function(df,
                          seed = 1,
                          test_rate = 0.0,
                          test_split_type = "random",
-                         watchlist_rate = 0) {
+                         watchlist_rate = 0,
+                         split = NULL, # Split spec for resolve_test_index(). NULL uses test_rate / test_split_type.
+                         score_only = FALSE, # TRUE skips variable importance and partial dependence (Auto Fit CV folds). The test score is unchanged.
+                         nrounds_fixed = NULL, # When set, train exactly this many rounds: early stopping and the watchlist are off (Auto Fit retrain).
+                         features = NULL # Feature spec, fit on the training rows only (Auto Fit). NULL adds no features.
+                         ) {
   validate_test_split_type(test_split_type)
+  validate_score_only(score_only)
+  validate_nrounds_fixed(nrounds_fixed)
+  if (!is.null(nrounds_fixed)) {
+    # Train exactly nrounds_fixed iterations on every training row: no watchlist hold-out, and the
+    # overfitting detector and use_best_model are turned off below.
+    iterations <- as.integer(nrounds_fixed)
+    watchlist_rate <- 0
+  }
   loadNamespace("catboost")
 
   if (test_rate < 0 | 1 < test_rate) {
@@ -1017,9 +1059,20 @@ exp_catboost <- function(df,
   } else if (test_rate == 1) {
     stop("test_rate must be less than 1")
   }
+  split <- parse_model_spec_arg(split, "split") # tam sends split and features as JSON text.
+  prepared_input <- apply_split_prepare(df, split, tidyselect::vars_select(names(df), !!rlang::enquo(target))) # split$prepare: Auto Fit's data preparation (tam#41427).
+  df <- prepared_input$df
+  split <- prepared_input$split
+  features <- parse_model_spec_arg(features, "features")
+  split <- validate_split(split, test_rate, data = df)
+  test_mode <- split_test_mode(split, test_rate)
+  split_key_vals <- split_key_values(df, split)
 
   target_col <- tidyselect::vars_select(names(df), !!rlang::enquo(target))
   orig_selected_cols <- tidyselect::vars_select(names(df), !!!rlang::quos(...))
+  excluded_ret <- exclude_split_predictors(orig_selected_cols, predictor_funs, split)
+  orig_selected_cols <- excluded_ret$cols
+  predictor_funs <- excluded_ret$predictor_funs
 
   target_funs <- NULL
   if (!is.null(target_fun)) {
@@ -1034,6 +1087,7 @@ exp_catboost <- function(df,
   } else {
     selected_cols <- orig_selected_cols
   }
+  feature_sources <- capture_feature_sources(df, features, target_col, allow_target_encoding = FALSE)
 
   grouped_cols <- grouped_by(df)
   selected_cols <- stringr::str_sort(selected_cols)
@@ -1053,6 +1107,11 @@ exp_catboost <- function(df,
   name_map <- clean_ret$name_map
   clean_target_col <- clean_ret$clean_target_col
   clean_cols <- clean_ret$clean_cols
+  split_key <- attach_split_key(clean_df, split_key_vals)
+  clean_df <- split_key$clean_df
+  feature_rows <- attach_feature_rows(clean_df, feature_sources)
+  clean_df <- feature_rows$clean_df
+  feature_na_cols <- feature_keep_na_cols(feature_sources, name_map)
   classification_type <- get_classification_type(clean_df[[clean_target_col]])
 
   each_func <- function(df) {
@@ -1077,9 +1136,13 @@ exp_catboost <- function(df,
         stop("All rows were removed due to Inf values in predictors. Please check your data.")
       }
 
+      # Mark a given split's test rows before the cleanup drops rows (NA / Inf predictors, sampling),
+      # so the split picks the rows it picks on the data this function received.
+      marked <- mark_split_test_rows(df, split, test_rate, seed, clean_target_col, split_key$key_col)
+      df <- marked$df
       clean_df_ret <- cleanup_df_per_group(
         df, clean_target_col, sample_size, clean_cols, name_map, predictor_n,
-        filter_numeric_na = FALSE, convert_logical = FALSE
+        filter_numeric_na = FALSE, convert_logical = FALSE, keep_na_cols = feature_na_cols
       )
       if (is.null(clean_df_ret)) {
         return(NULL)
@@ -1098,13 +1161,17 @@ exp_catboost <- function(df,
       }
 
       source_data <- df
-      test_index <- sample_df_index(source_data, rate = test_rate,
-                                    ordered = (test_split_type == "ordered"),
-                                    stratify_by = if (test_split_type == "stratified") source_data[[clean_target_col]] else NULL)
+      test_index <- marked_test_index(source_data, marked$flag_col, test_rate, test_split_type, clean_target_col)
+      source_data <- drop_split_key(source_data, marked$flag_col)
+      # Fit the feature spec on the training rows only, before SMOTE and training.
+      feature_ret <- add_feature_columns(feature_sources, source_data, test_index, feature_rows$row_col, c_cols, name_map, seed)
+      source_data <- feature_ret$source_data
+      c_cols <- feature_ret$c_cols
+      name_map <- feature_ret$name_map
       df <- safe_slice(source_data, test_index, remove = TRUE)
 
       df_test_temp <- NULL
-      if (test_rate > 0) {
+      if (test_mode) {
         df_test_temp <- safe_slice(source_data, test_index, remove = FALSE)
       }
       df_train_original <- df
@@ -1115,7 +1182,7 @@ exp_catboost <- function(df,
         df <- df %>% exp_balance(clean_target_col, target_size = max_nrow, target_minority_perc = smote_target_minority_perc, max_synth_perc = smote_max_synth_perc, k = smote_k)
         smote_applied <- "synthesized" %in% colnames(df)
         if (smote_keep_synthetic && smote_applied) {
-          if (test_rate > 0) {
+          if (test_mode) {
             df_test_temp$synthesized <- FALSE
             source_data <- bind_rows(df, df_test_temp)
             test_index <- (nrow(df) + 1):nrow(source_data)
@@ -1132,13 +1199,18 @@ exp_catboost <- function(df,
       na_row_numbers_test <- NULL
       unknown_category_rows_index <- NULL
       valid_data <- NULL
-      if (test_rate > 0) {
+      # The test set is only for reporting (test score, learning curve). It must not
+      # decide when to stop or which iteration to keep (#41425).
+      valid_data_for_log_only <- FALSE
+      if (test_mode) {
         df_test <- safe_slice(source_data, test_index, remove = FALSE)
         df_test_clean <- cleanup_df_for_test(df_test, df, c_cols)
+        stop_if_no_test_rows(df_test_clean, df_test, df, c_cols, name_map)
         na_row_numbers_test <- attr(df_test_clean, "na_row_numbers")
         unknown_category_rows_index <- attr(df_test_clean, "unknown_category_rows_index")
         if (watchlist_rate == 0 && !is.null(df_test_clean) && nrow(df_test_clean) > 0) {
           valid_data <- list(test = df_test_clean)
+          valid_data_for_log_only <- TRUE
         }
       }
 
@@ -1177,6 +1249,13 @@ exp_catboost <- function(df,
         eval_metric_multiclass = eval_metric_multiclass,
         seed = seed
       )
+      if (!is.null(nrounds_fixed)) {
+        # Without these, a test set passed as valid_data would stop training early (od_type / od_wait)
+        # and shrink the model to its best iteration on that set (use_best_model).
+        params$od_type <- NULL
+        params$od_wait <- NULL
+        params$use_best_model <- FALSE
+      }
 
       if (is_target_logical) {
         model <- catboost_binary(
@@ -1186,7 +1265,8 @@ exp_catboost <- function(df,
           output_type = output_type_binary,
           eval_metric = eval_metric_binary,
           params = params,
-          valid_data = valid_data
+          valid_data = valid_data,
+          valid_data_for_log_only = valid_data_for_log_only
         )
       } else if (is_target_numeric) {
         model <- catboost_reg(
@@ -1196,7 +1276,8 @@ exp_catboost <- function(df,
           output_type = output_type_regression,
           eval_metric = eval_metric_regression,
           params = params,
-          valid_data = valid_data
+          valid_data = valid_data,
+          valid_data_for_log_only = valid_data_for_log_only
         )
       } else {
         model <- catboost_multi(
@@ -1206,7 +1287,8 @@ exp_catboost <- function(df,
           output_type = output_type_multiclass,
           eval_metric = eval_metric_multiclass,
           params = params,
-          valid_data = valid_data
+          valid_data = valid_data,
+          valid_data_for_log_only = valid_data_for_log_only
         )
       }
 
@@ -1217,7 +1299,7 @@ exp_catboost <- function(df,
         predict_catboost(model, df)
       }
 
-      if (test_rate > 0) {
+      if (test_mode) {
         if (is.null(df_test_clean) || nrow(df_test_clean) == 0) {
           df_test_clean <- if (!is.null(df_test) && is.data.frame(df_test)) df_test[0, , drop = FALSE] else data.frame()
         }
@@ -1228,81 +1310,91 @@ exp_catboost <- function(df,
         model$df_test <- df_test_clean
       }
 
-      if (is.null(max_pd_vars)) {
-        max_pd_vars <- 20
-      }
-      max_pd_vars <- suppressWarnings(as.integer(max_pd_vars))
-      if (is.na(max_pd_vars) || max_pd_vars < 0) {
-        max_pd_vars <- 0
-      }
-
-      if (length(c_cols) > 1) {
-        if (importance_measure == "permutation") {
-          model$imp_df <- if (is_target_logical) {
-            calc_permutation_importance_catboost_binary(model, clean_target_col, c_cols, df)
-          } else if (is_target_numeric) {
-            calc_permutation_importance_catboost_regression(model, clean_target_col, c_cols, df)
-          } else {
-            calc_permutation_importance_catboost_multiclass(model, clean_target_col, c_cols, df)
-          }
-        } else if (importance_measure == "firm") {
-          model$imp_df <- NULL
-        } else {
-          native_type <- switch(importance_measure,
-            catboost_prediction_values_change = "PredictionValuesChange",
-            catboost_loss_function_change = "LossFunctionChange",
-            "PredictionValuesChange"
-          )
-          model$imp_df <- importance_catboost(model, native_type)
-        }
-
-        if (importance_measure == "firm") {
-          imp_vars <- c_cols
-        } else if ("error" %in% class(model$imp_df)) {
-          imp_vars <- c_cols[seq_len(min(length(c_cols), max_pd_vars))]
-        } else {
-          imp_vars <- model$imp_df$variable
-          imp_vars <- imp_vars[seq_len(min(length(imp_vars), max_pd_vars))]
-        }
-      } else {
-        model$imp_df <- simpleError("Variable importance requires two or more variables.")
-        imp_vars <- c_cols
-      }
-
-      imp_vars <- as.character(imp_vars)
-      model$imp_vars <- imp_vars
-      if (length(imp_vars) > 0) {
-        model$partial_dependence <- partial_dependence.catboost(
-          model, vars = imp_vars, data = df,
-          n = c(pd_grid_resolution, min(nrow(df), pd_sample_size)),
-          classification = !(is_target_numeric || is_target_logical)
-        )
-      } else {
+      if (score_only) {
+        # score_only = TRUE (Auto Fit CV folds): skip variable importance and partial dependence.
+        # The predictions above are already final, so the test score matches a normal run (PRD D19).
+        model$imp_df <- score_only_skipped_importance()
+        model$imp_vars <- character(0)
         model$partial_dependence <- NULL
-      }
+      } else {
+        if (is.null(max_pd_vars)) {
+          max_pd_vars <- 20
+        }
+        max_pd_vars <- suppressWarnings(as.integer(max_pd_vars))
+        if (is.na(max_pd_vars) || max_pd_vars < 0) {
+          max_pd_vars <- 0
+        }
 
-      if (importance_measure == "firm") {
         if (length(c_cols) > 1) {
-          if (is.null(model$partial_dependence)) {
-            model$imp_df <- simpleError("Package 'mmpf' is not available. FIRM importance cannot be calculated.")
+          if (importance_measure == "permutation") {
+            model$imp_df <- if (is_target_logical) {
+              calc_permutation_importance_catboost_binary(model, clean_target_col, c_cols, df)
+            } else if (is_target_numeric) {
+              calc_permutation_importance_catboost_regression(model, clean_target_col, c_cols, df)
+            } else {
+              calc_permutation_importance_catboost_multiclass(model, clean_target_col, c_cols, df)
+            }
+          } else if (importance_measure == "firm") {
+            model$imp_df <- NULL
           } else {
-            pdp_target_col <- attr(model$partial_dependence, "target")
-            model$imp_df <- importance_firm(model$partial_dependence, pdp_target_col, imp_vars)
+            native_type <- switch(importance_measure,
+              catboost_prediction_values_change = "PredictionValuesChange",
+              catboost_loss_function_change = "LossFunctionChange",
+              "PredictionValuesChange"
+            )
+            model$imp_df <- importance_catboost(model, native_type)
+          }
+
+          if (importance_measure == "firm") {
+            imp_vars <- c_cols
+          } else if ("error" %in% class(model$imp_df)) {
+            imp_vars <- c_cols[seq_len(min(length(c_cols), max_pd_vars))]
+          } else {
             imp_vars <- model$imp_df$variable
             imp_vars <- imp_vars[seq_len(min(length(imp_vars), max_pd_vars))]
-            model$imp_vars <- imp_vars
-            model$partial_dependence <- shrink_partial_dependence_data(model$partial_dependence, imp_vars)
           }
         } else {
           model$imp_df <- simpleError("Variable importance requires two or more variables.")
           imp_vars <- c_cols
         }
+
+        imp_vars <- as.character(imp_vars)
+        model$imp_vars <- imp_vars
+        if (length(imp_vars) > 0) {
+          model$partial_dependence <- partial_dependence.catboost(
+            model, vars = imp_vars, data = df,
+            n = c(pd_grid_resolution, min(nrow(df), pd_sample_size)),
+            classification = !(is_target_numeric || is_target_logical)
+          )
+        } else {
+          model$partial_dependence <- NULL
+        }
+
+        if (importance_measure == "firm") {
+          if (length(c_cols) > 1) {
+            if (is.null(model$partial_dependence)) {
+              model$imp_df <- simpleError("Package 'mmpf' is not available. FIRM importance cannot be calculated.")
+            } else {
+              pdp_target_col <- attr(model$partial_dependence, "target")
+              model$imp_df <- importance_firm(model$partial_dependence, pdp_target_col, imp_vars)
+              imp_vars <- model$imp_df$variable
+              imp_vars <- imp_vars[seq_len(min(length(imp_vars), max_pd_vars))]
+              model$imp_vars <- imp_vars
+              model$partial_dependence <- shrink_partial_dependence_data(model$partial_dependence, imp_vars)
+            }
+          } else {
+            model$imp_df <- simpleError("Variable importance requires two or more variables.")
+            imp_vars <- c_cols
+          }
+        }
+
+        if (length(imp_vars) > 0 && pd_with_bin_means && (is_target_logical || is_target_numeric)) {
+          model$partial_binning <- calc_partial_binning_data(df, clean_target_col, imp_vars)
+        }
       }
 
-      if (length(imp_vars) > 0 && pd_with_bin_means && (is_target_logical || is_target_numeric)) {
-        model$partial_binning <- calc_partial_binning_data(df, clean_target_col, imp_vars)
-      }
-
+      model$score_only <- score_only # Tells the tidiers that importance and partial dependence were skipped.
+      model$feature_spec_state <- feature_ret$state # NULL without features. Re-applied by augment on new data.
       model$classification_type <- classification_type
       model$orig_levels <- orig_levels
       model$terms_mapping <- names(name_map)

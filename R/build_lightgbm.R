@@ -105,8 +105,9 @@ sanitize_lightgbm_colnames <- function(names) {
 #' @param sparse If matrix should be sparse.
 #' As default, it becomes sparse if there is any categorical value.
 #' @param valid_data Extra validation data to evaluate during training; can be NULL, a data.frame, or a named list of data.frames.
+#' @param valid_data_for_log_only Whether valid_data is for reporting only and must not select a best iteration.
 #' @export
-fml_lightgbm <- function(data, formula, nrounds = 10, weights = NULL, watchlist_rate = 0, na.action = na.pass, sparse = NULL, valid_data = NULL, ...) {
+fml_lightgbm <- function(data, formula, nrounds = 10, weights = NULL, watchlist_rate = 0, na.action = na.pass, sparse = NULL, valid_data = NULL, valid_data_for_log_only = FALSE, ...) {
   loadNamespace("lightgbm")
 
   lgb_dataset_compat <- function(data, label, weight = NULL, free_raw_data = FALSE) {
@@ -442,11 +443,16 @@ fml_lightgbm <- function(data, formula, nrounds = 10, weights = NULL, watchlist_
   }
   valid_data <- normalize_valid_data(valid_data)
 
-  booster <- if (watchlist_rate != 0.0) {
+  # The validation slice keeps both classes (NULL: no usable slice, train without one; tam#41427 F2).
+  watch_index <- NULL
+  if (watchlist_rate != 0.0) {
     if (watchlist_rate < 0 || 1 <= watchlist_rate) {
       stop("watchlist_rate must be between 0 and 1")
     }
-    index <- sample(seq(nrow(md_mat)), ceiling(nrow(md_mat) * watchlist_rate))
+    watch_index <- watchlist_validation_index(y, watchlist_rate)
+  }
+  booster <- if (!is.null(watch_index)) {
+    index <- watch_index
 
     watch_mat <- safe_slice(md_mat, index)
     train_mat <- safe_slice(md_mat, index, remove = TRUE)
@@ -518,7 +524,23 @@ fml_lightgbm <- function(data, formula, nrounds = 10, weights = NULL, watchlist_
       dots
     )
 
-    lgb_train_compat(train_args)
+    booster <- lgb_train_compat(train_args)
+    # Without validation data, the valids hold only the train set and, in reporting-only
+    # mode, the test set. lgb.train (4.x) still records the best iteration on the first
+    # non-train valid set when early stopping is off, and predict() defaults to it. That
+    # would pick the iteration with the test set (#41425). Reset it so predict() uses all rounds.
+    if (inherits(booster, "lgb.Booster") && isTRUE(valid_data_for_log_only) && length(valids_list) > 1) {
+      booster$best_iter <- -1L
+      booster$best_score <- NA_real_
+      # lgb.train already serialized the booster into $raw with num_iteration = best_iter, and
+      # save_raw() is a no-op once $raw is set. saveRDS keeps only $raw, so re-serialize it with
+      # all rounds or a reloaded model predicts with the test-set best iteration again.
+      if (!is.null(booster$raw)) {
+        booster$raw <- NULL
+        booster$save_raw()
+      }
+    }
+    booster
   }
 
   # Wrap booster because lgb.Booster can be a locked environment (cannot add new bindings).
@@ -531,7 +553,7 @@ fml_lightgbm <- function(data, formula, nrounds = 10, weights = NULL, watchlist_
     tryCatch({
       if (exists("lgb.get.eval.result", asNamespace("lightgbm"), inherits = FALSE)) {
         # Determine dataset names based on watchlist_rate
-        dataset_names <- if (watchlist_rate != 0.0) {
+        dataset_names <- if (!is.null(watch_index)) {
           c("train", "validation")
         } else {
           c("train")
@@ -628,6 +650,13 @@ lightgbm_build_evaluation_log <- function(model) {
       for (k in c("eval", "value", "values", "data")) {
         if (!is.null(x[[k]]) && is.numeric(x[[k]])) {
           return(x[[k]])
+        }
+        # booster$record_evals stores the per-iteration values as a list of length-1 numerics
+        # (one element per iteration). Without unlisting it, the nested fallback below returns
+        # only the first iteration and the curve becomes a flat line (#41425).
+        if (is.list(x[[k]]) && length(x[[k]]) > 0 &&
+            all(vapply(x[[k]], function(e) is.numeric(e) && length(e) == 1, logical(1)))) {
+          return(unlist(x[[k]], use.names = FALSE))
         }
       }
       # Sometimes it's a list like list(<numeric>, <iter/int>) (your case shows List of 2).
@@ -1152,7 +1181,7 @@ augment.lightgbm_multi <- function(x, data = NULL, newdata = NULL, data_type = "
     }
 
     original_data <- newdata
-    cleaned_data <- original_data %>% dplyr::select(predictor_variables_orig)
+    cleaned_data <- apply_model_feature_spec(x, original_data) %>% dplyr::select(predictor_variables_orig)
     colnames(cleaned_data) <- predictor_variables
 
     if (!is.null(x$df)) {
@@ -1221,7 +1250,7 @@ augment.lightgbm_binary <- function(x, data = NULL, newdata = NULL, data_type = 
     }
 
     original_data <- newdata
-    cleaned_data <- original_data %>% dplyr::select(predictor_variables_orig)
+    cleaned_data <- apply_model_feature_spec(x, original_data) %>% dplyr::select(predictor_variables_orig)
     colnames(cleaned_data) <- predictor_variables
 
     if (!is.null(x$df)) {
@@ -1292,7 +1321,7 @@ augment.lightgbm_reg <- function(x, data = NULL, newdata = NULL, data_type = "tr
     }
 
     original_data <- newdata
-    cleaned_data <- original_data %>% dplyr::select(predictor_variables_orig)
+    cleaned_data <- apply_model_feature_spec(x, original_data) %>% dplyr::select(predictor_variables_orig)
     colnames(cleaned_data) <- predictor_variables
 
     if (!is.null(x$df)) {
@@ -1477,7 +1506,7 @@ calc_permutation_importance_lightgbm_binary <- function(fit, target, vars, data)
       mmpf::permutationImportance(
         data, var, target, fit, nperm = 1,
         predict.fun = function(object, newdata) { predict_lightgbm(object, newdata) },
-        loss.fun = function(x, y) { -sum(log(1 - abs(x - y[[1]])), na.rm = TRUE) }
+        loss.fun = function(x, y) { -sum(log(1 - abs(x - permutation_importance_target(y))), na.rm = TRUE) }
       )
     }, error = function(e) {
       stop(paste0(e$message, " (while calculating permutation importance for variable '", var, "')"),
@@ -1501,7 +1530,7 @@ calc_permutation_importance_lightgbm_multiclass <- function(fit, target, vars, d
         data, var, target, fit, nperm = 1,
         predict.fun = function(object, newdata) { predict_lightgbm(object, newdata) },
         loss.fun = function(x, y) {
-          sum(-log(x[match(y[[1]][row(x)], colnames(x)) == col(x)]), na.rm = TRUE)
+          sum(-log(x[match(permutation_importance_target(y)[row(x)], colnames(x)) == col(x)]), na.rm = TRUE)
         }
       )
     }, error = function(e) {
@@ -1580,6 +1609,17 @@ partial_dependence.lightgbm <- function(fit, vars = colnames(data),
 }
 
 #' Build LightGBM model for Analytics View.
+#' @param split Split spec for resolve_test_index() (method, test_rate, seed, group_col, split_col,
+#'   test_row_ids, prepare). NULL (default) keeps the test_rate / test_split_type / seed behavior.
+#'   prepare = list(max_nrow, seed) first runs Auto Fit's data preparation (auto_fit_prepare_data: seeded
+#'   sampling, rows with an NA target removed) on df, then resolves the split on the prepared rows.
+#' @param score_only If TRUE, skip variable importance, partial dependence (for Auto Fit CV folds).
+#'   Predictions and the test score are the same as with FALSE. The model stores the flag as model$score_only.
+#' @param nrounds_fixed NULL, or a whole number of at least 1. When set, train exactly this many rounds with
+#'   early stopping and the watchlist hold-out turned off.
+#' @param features NULL, or a feature spec (a list of feature definitions, see fit_feature_spec). The spec is
+#'   fit on the training rows only, its columns are added as predictors, and the state is stored as
+#'   model$feature_spec_state so that augment / add_prediction rebuild the same columns on new data.
 #' @export
 exp_lightgbm <- function(df,
                          target,
@@ -1623,8 +1663,22 @@ exp_lightgbm <- function(df,
                          pd_with_bin_means = TRUE, # Default is TRUE to match XGBoost behavior and show confidence intervals
                          seed = 1,
                          test_rate = 0.0,
-                         test_split_type = "random") {
+                         test_split_type = "random",
+                         split = NULL, # Split spec for resolve_test_index(). NULL uses test_rate / test_split_type.
+                         score_only = FALSE, # TRUE skips variable importance and partial dependence (Auto Fit CV folds). The test score is unchanged.
+                         nrounds_fixed = NULL, # When set, train exactly this many rounds: early stopping and the watchlist are off (Auto Fit retrain).
+                         features = NULL # Feature spec, fit on the training rows only (Auto Fit). NULL adds no features.
+                         ) {
   validate_test_split_type(test_split_type)
+  validate_score_only(score_only)
+  validate_nrounds_fixed(nrounds_fixed)
+  if (!is.null(nrounds_fixed)) {
+    # Train exactly nrounds_fixed rounds on every training row: no early stopping, no watchlist hold-out.
+    # A test set passed as valid_data is then only evaluated (evaluation_log), never used to stop.
+    nrounds <- as.integer(nrounds_fixed)
+    early_stopping_rounds <- NULL
+    watchlist_rate <- 0
+  }
   loadNamespace("lightgbm")
 
   if (test_rate < 0 | 1 < test_rate) {
@@ -1632,9 +1686,20 @@ exp_lightgbm <- function(df,
   } else if (test_rate == 1) {
     stop("test_rate must be less than 1")
   }
+  split <- parse_model_spec_arg(split, "split") # tam sends split and features as JSON text.
+  prepared_input <- apply_split_prepare(df, split, tidyselect::vars_select(names(df), !!rlang::enquo(target))) # split$prepare: Auto Fit's data preparation (tam#41427).
+  df <- prepared_input$df
+  split <- prepared_input$split
+  features <- parse_model_spec_arg(features, "features")
+  split <- validate_split(split, test_rate, data = df)
+  test_mode <- split_test_mode(split, test_rate)
+  split_key_vals <- split_key_values(df, split)
 
   target_col <- tidyselect::vars_select(names(df), !!rlang::enquo(target))
   orig_selected_cols <- tidyselect::vars_select(names(df), !!!rlang::quos(...))
+  excluded_ret <- exclude_split_predictors(orig_selected_cols, predictor_funs, split)
+  orig_selected_cols <- excluded_ret$cols
+  predictor_funs <- excluded_ret$predictor_funs
 
   target_funs <- NULL
   if (!is.null(target_fun)) {
@@ -1649,6 +1714,7 @@ exp_lightgbm <- function(df,
   } else {
     selected_cols <- orig_selected_cols
   }
+  feature_sources <- capture_feature_sources(df, features, target_col)
 
   grouped_cols <- grouped_by(df)
   selected_cols <- stringr::str_sort(selected_cols)
@@ -1669,6 +1735,11 @@ exp_lightgbm <- function(df,
   name_map <- clean_ret$name_map
   clean_target_col <- clean_ret$clean_target_col
   clean_cols <- clean_ret$clean_cols
+  split_key <- attach_split_key(clean_df, split_key_vals)
+  clean_df <- split_key$clean_df
+  feature_rows <- attach_feature_rows(clean_df, feature_sources)
+  clean_df <- feature_rows$clean_df
+  feature_na_cols <- feature_keep_na_cols(feature_sources, name_map)
 
   classification_type <- get_classification_type(clean_df[[clean_target_col]])
 
@@ -1705,9 +1776,13 @@ exp_lightgbm <- function(df,
       }
 
       # LightGBM can handle NAs in numeric predictors; keep NA filtering off (match xgboost).
+      # Mark a given split's test rows before the cleanup drops rows (NA / Inf predictors, sampling),
+      # so the split picks the rows it picks on the data this function received.
+      marked <- mark_split_test_rows(df, split, test_rate, seed, clean_target_col, split_key$key_col)
+      df <- marked$df
       clean_df_ret <- cleanup_df_per_group(
         df, clean_target_col, sample_size, clean_cols, name_map, predictor_n,
-        filter_numeric_na = FALSE, convert_logical = FALSE
+        filter_numeric_na = FALSE, convert_logical = FALSE, keep_na_cols = feature_na_cols
       )
       if (is.null(clean_df_ret)) {
         return(NULL)
@@ -1732,14 +1807,18 @@ exp_lightgbm <- function(df,
       # Split data into train/test BEFORE applying SMOTE
       # This ensures test data remains pure and doesn't contain synthetic samples
       source_data <- df
-      test_index <- sample_df_index(source_data, rate = test_rate,
-                                    ordered = (test_split_type == "ordered"),
-                                    stratify_by = if (test_split_type == "stratified") source_data[[clean_target_col]] else NULL)
+      test_index <- marked_test_index(source_data, marked$flag_col, test_rate, test_split_type, clean_target_col)
+      source_data <- drop_split_key(source_data, marked$flag_col)
+      # Fit the feature spec on the training rows only, before SMOTE and training.
+      feature_ret <- add_feature_columns(feature_sources, source_data, test_index, feature_rows$row_col, c_cols, name_map, seed)
+      source_data <- feature_ret$source_data
+      c_cols <- feature_ret$c_cols
+      name_map <- feature_ret$name_map
       df <- safe_slice(source_data, test_index, remove = TRUE)
       
-      # Extract test data if test_rate > 0 (needed for smote_keep_synthetic logic)
+      # Extract test data in test mode (needed for smote_keep_synthetic logic)
       df_test_temp <- NULL
-      if (test_rate > 0) {
+      if (test_mode) {
         df_test_temp <- safe_slice(source_data, test_index, remove = FALSE)
       }
 
@@ -1759,7 +1838,7 @@ exp_lightgbm <- function(df,
         if (smote_keep_synthetic && smote_applied) {
           # Keep the synthesized column to mark synthetic samples
           # Combine SMOTE-enhanced training data with test data
-          if (test_rate > 0) {
+          if (test_mode) {
             # Add synthesized column to test data (all FALSE since they're real)
             df_test_temp$synthesized <- FALSE
             # Update source_data to be the combined SMOTE-enhanced train + original test
@@ -1780,7 +1859,7 @@ exp_lightgbm <- function(df,
         }
       }
 
-      # If we are in "test mode" (test_rate > 0) but there is no explicit watchlist_rate,
+      # If we are in test mode (test_mode) but there is no explicit watchlist_rate,
       # we pass the cleaned test split to LightGBM as an extra validation dataset so that
       # per-iteration evaluation metrics (evaluation_log) include both train and test.
       df_test <- NULL
@@ -1788,13 +1867,16 @@ exp_lightgbm <- function(df,
       na_row_numbers_test <- NULL
       unknown_category_rows_index <- NULL
       valid_data <- NULL
-      if (test_rate > 0) {
+      valid_data_for_log_only <- FALSE
+      if (test_mode) {
         df_test <- safe_slice(source_data, test_index, remove = FALSE)
         df_test_clean <- cleanup_df_for_test(df_test, df, c_cols)
+        stop_if_no_test_rows(df_test_clean, df_test, df, c_cols, name_map)
         na_row_numbers_test <- attr(df_test_clean, "na_row_numbers")
         unknown_category_rows_index <- attr(df_test_clean, "unknown_category_rows_index")
         if (watchlist_rate == 0 && !is.null(df_test_clean) && nrow(df_test_clean) > 0) {
           valid_data <- list(test = df_test_clean)
+          valid_data_for_log_only <- TRUE
         }
       }
 
@@ -1808,6 +1890,17 @@ exp_lightgbm <- function(df,
       rhs <- paste0("`", c_cols, "`", collapse = " + ")
       fml <- as.formula(paste(clean_target_col, " ~ ", rhs))
 
+      # Early stopping needs validation data. The test set is used only for reporting,
+      # so without validation data early stopping is not applied (#41425).
+      early_stopping_not_applied <- FALSE
+      if (watchlist_rate == 0 && !is.null(early_stopping_rounds) && !isTRUE(early_stopping_rounds == 0)) {
+        early_stopping_not_applied <- TRUE
+        warning("Early stopping is not applied because validation data is not used. Turn on 'Use Validation Data' to use early stopping.", call. = FALSE)
+      }
+      if (watchlist_rate == 0) {
+        early_stopping_rounds <- NULL
+      }
+
       common_params <- list(
         num_leaves = num_leaves,
         max_depth = max_depth,
@@ -1820,6 +1913,10 @@ exp_lightgbm <- function(df,
         lambda_l1 = lambda_l1,
         lambda_l2 = lambda_l2
       )
+      # Seed LightGBM itself so bagging / feature_fraction sampling follows the seed argument.
+      if (!is.null(seed)) {
+        common_params$seed <- seed
+      }
 
       if (is_target_logical) {
         model <- lightgbm_binary(
@@ -1831,7 +1928,8 @@ exp_lightgbm <- function(df,
           output_type = output_type_binary,
           eval_metric = eval_metric_binary,
           params = common_params,
-          valid_data = valid_data
+          valid_data = valid_data,
+          valid_data_for_log_only = valid_data_for_log_only
         )
       } else if (is_target_numeric) {
         model <- lightgbm_reg(
@@ -1843,7 +1941,8 @@ exp_lightgbm <- function(df,
           output_type = output_type_regression,
           eval_metric = eval_metric_regression,
           params = common_params,
-          valid_data = valid_data
+          valid_data = valid_data,
+          valid_data_for_log_only = valid_data_for_log_only
         )
       } else {
         model <- lightgbm_multi(
@@ -1855,11 +1954,15 @@ exp_lightgbm <- function(df,
           output_type = output_type_multiclass,
           eval_metric = eval_metric_multiclass,
           params = common_params,
-          valid_data = valid_data
+          valid_data = valid_data,
+          valid_data_for_log_only = valid_data_for_log_only
         )
       }
 
       class(model) <- c("lightgbm_exp", class(model))
+      # Lets the analytics report tell the user that early stopping was ignored (#41425).
+      # A plain warning() is not shown in the app when the run succeeds.
+      model$early_stopping_not_applied <- early_stopping_not_applied
 
       # Store evaluation log in XGBoost-compatible shape (wide, with iter).
       model$evaluation_log <- lightgbm_build_evaluation_log(model)
@@ -1877,7 +1980,7 @@ exp_lightgbm <- function(df,
         model$prediction_training <- predict_lightgbm(model, df)
       }
 
-      if (test_rate > 0) {
+      if (test_mode) {
         # Reuse the cleaned test data prepared above.
         if (is.null(df_test_clean) || nrow(df_test_clean) == 0) {
           # Keep consistent behavior: if no valid test rows remain, skip test prediction.
@@ -1895,91 +1998,101 @@ exp_lightgbm <- function(df,
         model$df_test <- df_test_clean
       }
 
-      if (is.null(max_pd_vars)) {
-        max_pd_vars <- 20
-      }
-      # Guard against the surprising behavior of 1:0 (which yields c(1, 0)).
-      # Treat non-positive values as "no partial dependence vars".
-      max_pd_vars <- suppressWarnings(as.integer(max_pd_vars))
-      if (is.na(max_pd_vars) || max_pd_vars < 0) {
-        max_pd_vars <- 0
-      }
-
-      if (length(c_cols) > 1) {
-        if (importance_measure == "permutation") {
-          if (is_target_logical) {
-            imp_df <- calc_permutation_importance_lightgbm_binary(model, clean_target_col, c_cols, df)
-          } else if (is_target_numeric) {
-            imp_df <- calc_permutation_importance_lightgbm_regression(model, clean_target_col, c_cols, df)
-          } else {
-            imp_df <- calc_permutation_importance_lightgbm_multiclass(model, clean_target_col, c_cols, df)
-          }
-          model$imp_df <- imp_df
-        } else if (importance_measure == "impurity" || importance_measure == "lightgbm") {
-          imp_df <- importance_lightgbm(model)
-          model$imp_df <- imp_df
-        } else if (importance_measure == "firm") {
-          # For firm importance, imp_df will be computed later from partial dependence
-          # Initialize to NULL to ensure it's defined
-          model$imp_df <- NULL
-        }
-
-        if (importance_measure == "firm") {
-          imp_vars <- c_cols
-        } else if ("error" %in% class(model$imp_df)) {
-          imp_vars <- c_cols
-          imp_vars <- imp_vars[seq_len(min(length(imp_vars), max_pd_vars))]
-        } else {
-          imp_vars <- model$imp_df$variable
-          imp_vars <- imp_vars[seq_len(min(length(imp_vars), max_pd_vars))]
-        }
-      } else {
-        error <- simpleError("Variable importance requires two or more variables.")
-        model$imp_df <- error
-        imp_vars <- c_cols
-      }
-
-      imp_vars <- as.character(imp_vars)
-      model$imp_vars <- imp_vars
-      if (length(imp_vars) > 0) {
-        model$partial_dependence <- partial_dependence.lightgbm(
-          model, vars = imp_vars, data = df,
-          n = c(pd_grid_resolution, min(nrow(df), pd_sample_size)),
-          classification = !(is_target_numeric || is_target_logical)
-        )
-      } else {
+      if (score_only) {
+        # score_only = TRUE (Auto Fit CV folds): skip variable importance and partial dependence.
+        # The predictions above are already final, so the test score matches a normal run (PRD D19).
+        model$imp_df <- score_only_skipped_importance()
+        model$imp_vars <- character(0)
         model$partial_dependence <- NULL
-      }
+      } else {
+        if (is.null(max_pd_vars)) {
+          max_pd_vars <- 20
+        }
+        # Guard against the surprising behavior of 1:0 (which yields c(1, 0)).
+        # Treat non-positive values as "no partial dependence vars".
+        max_pd_vars <- suppressWarnings(as.integer(max_pd_vars))
+        if (is.na(max_pd_vars) || max_pd_vars < 0) {
+          max_pd_vars <- 0
+        }
 
-      if (importance_measure == "firm") {
         if (length(c_cols) > 1) {
-          if (is.null(model$partial_dependence)) { # mmpf unavailable — partial_dependence returned NULL
-            model$imp_df <- simpleError("Package 'mmpf' is not available. FIRM importance cannot be calculated.")
-          } else {
-            pdp_target_col <- attr(model$partial_dependence, "target")
-            imp_df <- importance_firm(model$partial_dependence, pdp_target_col, imp_vars)
+          if (importance_measure == "permutation") {
+            if (is_target_logical) {
+              imp_df <- calc_permutation_importance_lightgbm_binary(model, clean_target_col, c_cols, df)
+            } else if (is_target_numeric) {
+              imp_df <- calc_permutation_importance_lightgbm_regression(model, clean_target_col, c_cols, df)
+            } else {
+              imp_df <- calc_permutation_importance_lightgbm_multiclass(model, clean_target_col, c_cols, df)
+            }
             model$imp_df <- imp_df
-            imp_vars <- imp_df$variable
+          } else if (importance_measure == "impurity" || importance_measure == "lightgbm") {
+            imp_df <- importance_lightgbm(model)
+            model$imp_df <- imp_df
+          } else if (importance_measure == "firm") {
+            # For firm importance, imp_df will be computed later from partial dependence
+            # Initialize to NULL to ensure it's defined
+            model$imp_df <- NULL
+          }
 
+          if (importance_measure == "firm") {
+            imp_vars <- c_cols
+          } else if ("error" %in% class(model$imp_df)) {
+            imp_vars <- c_cols
             imp_vars <- imp_vars[seq_len(min(length(imp_vars), max_pd_vars))]
-            model$imp_vars <- imp_vars
-            model$partial_dependence <- shrink_partial_dependence_data(model$partial_dependence, imp_vars)
+          } else {
+            imp_vars <- model$imp_df$variable
+            imp_vars <- imp_vars[seq_len(min(length(imp_vars), max_pd_vars))]
           }
         } else {
           error <- simpleError("Variable importance requires two or more variables.")
           model$imp_df <- error
           imp_vars <- c_cols
         }
-      }
 
-      if (length(imp_vars) > 0) {
-        if (pd_with_bin_means && (is_target_logical || is_target_numeric)) {
-          # We calculate means of bins only for logical or numeric target to keep the visualization simple.
-          # imp_vars contains processed column names (like "c9_") which match the column names in df
-          model$partial_binning <- calc_partial_binning_data(df, clean_target_col, imp_vars)
+        imp_vars <- as.character(imp_vars)
+        model$imp_vars <- imp_vars
+        if (length(imp_vars) > 0) {
+          model$partial_dependence <- partial_dependence.lightgbm(
+            model, vars = imp_vars, data = df,
+            n = c(pd_grid_resolution, min(nrow(df), pd_sample_size)),
+            classification = !(is_target_numeric || is_target_logical)
+          )
+        } else {
+          model$partial_dependence <- NULL
+        }
+
+        if (importance_measure == "firm") {
+          if (length(c_cols) > 1) {
+            if (is.null(model$partial_dependence)) { # mmpf unavailable — partial_dependence returned NULL
+              model$imp_df <- simpleError("Package 'mmpf' is not available. FIRM importance cannot be calculated.")
+            } else {
+              pdp_target_col <- attr(model$partial_dependence, "target")
+              imp_df <- importance_firm(model$partial_dependence, pdp_target_col, imp_vars)
+              model$imp_df <- imp_df
+              imp_vars <- imp_df$variable
+
+              imp_vars <- imp_vars[seq_len(min(length(imp_vars), max_pd_vars))]
+              model$imp_vars <- imp_vars
+              model$partial_dependence <- shrink_partial_dependence_data(model$partial_dependence, imp_vars)
+            }
+          } else {
+            error <- simpleError("Variable importance requires two or more variables.")
+            model$imp_df <- error
+            imp_vars <- c_cols
+          }
+        }
+
+        if (length(imp_vars) > 0) {
+          if (pd_with_bin_means && (is_target_logical || is_target_numeric)) {
+            # We calculate means of bins only for logical or numeric target to keep the visualization simple.
+            # imp_vars contains processed column names (like "c9_") which match the column names in df
+            model$partial_binning <- calc_partial_binning_data(df, clean_target_col, imp_vars)
+          }
         }
       }
 
+      model$score_only <- score_only # Tells the tidiers that importance and partial dependence were skipped.
+      model$feature_spec_state <- feature_ret$state # NULL without features. Re-applied by augment on new data.
       model$classification_type <- classification_type
       model$orig_levels <- orig_levels
       model$terms_mapping <- names(name_map)

@@ -82,7 +82,8 @@ test_that("exp_rpart multiclass prediction includes per-class probabilities", {
     value = seq_len(10)
   )
   unknown_category_model <- unknown_category_data %>%
-    exp_rpart(target, category, value, test_rate = 0.2, test_split_type = "ordered")
+    # Ordered split takes the last floor(10 * 0.3) = 3 rows: one known row plus the two unseen ones (#41427).
+    exp_rpart(target, category, value, test_rate = 0.3, test_split_type = "ordered")
   unknown_category_test <- prediction(unknown_category_model, data = "test")
   expect_equal(nrow(unknown_category_test), 3)
   expect_equal(sum(is.na(unknown_category_test$predicted_probability)), 2)

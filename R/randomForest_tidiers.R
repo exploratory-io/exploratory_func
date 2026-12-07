@@ -852,7 +852,7 @@ augment.ranger.classification <- function(x, data = NULL, newdata = NULL, data_t
 
     # create clean name data frame because the model learned by those names
     # This select() also renames columns since predictor_variables_orig is a named vector.
-    cleaned_data <- newdata %>% dplyr::select(predictor_variables_orig)
+    cleaned_data <- apply_model_feature_spec(x, newdata) %>% dplyr::select(predictor_variables_orig)
 
     # Align factor levels including Others and (Missing) to the model. TODO: factor level order can be different from the model training data. Is this ok?
     cleaned_data <- align_predictor_factor_levels(cleaned_data, x$df, predictor_variables)
@@ -986,7 +986,7 @@ augment.ranger.regression <- function(x, data = NULL, newdata = NULL, data_type 
     }
 
     # This select() also renames columns since predictor_variables_orig is a named vector.
-    cleaned_data <- newdata %>% dplyr::select(predictor_variables_orig)
+    cleaned_data <- apply_model_feature_spec(x, newdata) %>% dplyr::select(predictor_variables_orig)
 
     # Align factor levels including Others and (Missing) to the model. TODO: factor level order can be different from the model training data. Is this ok?
     cleaned_data <- align_predictor_factor_levels(cleaned_data, x$df, predictor_variables)
@@ -1726,6 +1726,10 @@ ubSMOTE2 <- function(X,Y, max_synth_perc=200, target_minority_perc=40, target_si
     stop("X cannot be a vector")
 
   data<-cbind(X,Y)
+  if (!requireNamespace("unbalanced", quietly = TRUE)) {
+    warning("Package 'unbalanced' is not installed; skipping SMOTE")
+    return(data %>% dplyr::mutate(synthesized = FALSE))
+  }
   id.1 <- which(Y == 1)
 
   # Get minority size
@@ -2221,9 +2225,10 @@ relocate_target_col_last <- function(data, model) {
   data %>% dplyr::relocate(!!rlang::sym(target_col), .after = dplyr::last_col())
 }
 
-cleanup_df_per_group <- function(df, clean_target_col, max_nrow, clean_cols, name_map, predictor_n, revert_logical_levels=TRUE, filter_numeric_na=FALSE, convert_logical=TRUE) {
+cleanup_df_per_group <- function(df, clean_target_col, max_nrow, clean_cols, name_map, predictor_n, revert_logical_levels=TRUE, filter_numeric_na=FALSE, convert_logical=TRUE, keep_na_cols=NULL) {
   df <- preprocess_regression_data_before_sample(df, clean_target_col, clean_cols,
-                                                 filter_predictor_numeric_na=filter_numeric_na)
+                                                 filter_predictor_numeric_na=filter_numeric_na,
+                                                 keep_na_cols=keep_na_cols)
   clean_cols <- attr(df, 'predictors') # predictors are updated (removed) in preprocess_pre_sample. Catch up with it.
   # sample the data because randomForest takes long time
   # if data size is too large
@@ -2306,6 +2311,15 @@ importance_ranger <- function(model) {
 }
 
 #' Get feature importance for multi class classification using randomForest
+#' @param split Split spec for resolve_test_index() (method, test_rate, seed, group_col, split_col,
+#'   test_row_ids, prepare). NULL (default) keeps the test_rate / test_split_type / seed behavior.
+#'   prepare = list(max_nrow, seed) first runs Auto Fit's data preparation (auto_fit_prepare_data: seeded
+#'   sampling, rows with an NA target removed) on df, then resolves the split on the prepared rows.
+#' @param score_only If TRUE, skip variable importance, partial dependence, Boruta (for Auto Fit CV folds).
+#'   Predictions and the test score are the same as with FALSE. The model stores the flag as model$score_only.
+#' @param features NULL, or a feature spec (a list of feature definitions, see fit_feature_spec). The spec is
+#'   fit on the training rows only, its columns are added as predictors, and the state is stored as
+#'   model$feature_spec_state so that augment / add_prediction rebuild the same columns on new data.
 #' @export
 calc_feature_imp <- function(df,
                              target,
@@ -2338,15 +2352,27 @@ calc_feature_imp <- function(df,
                              boruta_p_value = 0.05, # Boruta recommends using the default 0.01 for P-value, but we are using 0.05 for consistency with other functions of ours.
                              seed = 1,
                              test_rate = 0.0,
-                             test_split_type = "random" # "random", "ordered", or "stratified"
+                             test_split_type = "random", # "random", "ordered", or "stratified"
+                             split = NULL, # Split spec for resolve_test_index(). NULL uses test_rate / test_split_type.
+                             score_only = FALSE, # TRUE skips variable importance, Boruta and partial dependence (Auto Fit CV folds). The test score is unchanged.
+                             features = NULL # Feature spec, fit on the training rows only (Auto Fit). NULL adds no features.
                              ){
   validate_test_split_type(test_split_type)
+  validate_score_only(score_only)
 
   if(test_rate < 0 | 1 < test_rate){
     stop("test_rate must be between 0 and 1")
   } else if (test_rate == 1){
     stop("test_rate must be less than 1")
   }
+  split <- parse_model_spec_arg(split, "split") # tam sends split and features as JSON text.
+  prepared_input <- apply_split_prepare(df, split, tidyselect::vars_select(names(df), !!rlang::enquo(target))) # split$prepare: Auto Fit's data preparation (tam#41427).
+  df <- prepared_input$df
+  split <- prepared_input$split
+  features <- parse_model_spec_arg(features, "features")
+  split <- validate_split(split, test_rate, data = df)
+  test_mode <- split_test_mode(split, test_rate)
+  split_key_vals <- split_key_values(df, split)
 
   # For now, if FIRM is specified with Boruta, which is not supported, we run Boruta with permutation importance instead.
   if (with_boruta && importance_measure == "firm") {
@@ -2358,6 +2384,9 @@ calc_feature_imp <- function(df,
   target_col <- tidyselect::vars_select(names(df), !! rlang::enquo(target))
   # this evaluates select arguments like starts_with
   orig_selected_cols <- tidyselect::vars_select(names(df), !!! rlang::quos(...))
+  excluded_ret <- exclude_split_predictors(orig_selected_cols, predictor_funs, split)
+  orig_selected_cols <- excluded_ret$cols
+  predictor_funs <- excluded_ret$predictor_funs
 
   # Validate mtry up front. ranger reports this through stderr and aborts
   # in a way that surfaces as "User interrupt or internal error." in the UI.
@@ -2379,6 +2408,7 @@ calc_feature_imp <- function(df,
   else {
     selected_cols <- orig_selected_cols
   }
+  feature_sources <- capture_feature_sources(df, features, target_col)
 
   grouped_cols <- grouped_by(df)
 
@@ -2402,6 +2432,11 @@ calc_feature_imp <- function(df,
   name_map <- clean_ret$name_map
   clean_target_col <- clean_ret$clean_target_col
   clean_cols <- clean_ret$clean_cols
+  split_key <- attach_split_key(clean_df, split_key_vals)
+  clean_df <- split_key$clean_df
+  feature_rows <- attach_feature_rows(clean_df, feature_sources)
+  clean_df <- feature_rows$clean_df
+  feature_na_cols <- feature_keep_na_cols(feature_sources, name_map)
 
   # if target is numeric, it is regression but
   # if not, it is classification
@@ -2424,7 +2459,7 @@ calc_feature_imp <- function(df,
       # Training actually works without filtering numeric NA, but predict on ranger fails with NAs.
       # To keep distribution of training data and test data on par with each other, we are filtering them from training data too.
       # https://github.com/imbs-hl/ranger/pull/109
-      filter_numeric_na = test_rate > 0
+      filter_numeric_na = test_mode
       # Capture the classes of the columns at this point before preprocess_regression_data_after_sample called inside cleanup_df_per_group,
       # so that we know the original classes of columns before characters are turned into factors,
       # so that we can sort the partial dependence data for display accordingly.
@@ -2451,7 +2486,11 @@ calc_feature_imp <- function(df,
         stop("All rows were removed due to Inf values in predictors. Please check your data.")
       }
 
-      clean_df_ret <- cleanup_df_per_group(df, clean_target_col, sample_size, clean_cols, name_map, predictor_n, filter_numeric_na=filter_numeric_na)
+      # Mark a given split's test rows before the cleanup drops rows (NA / Inf predictors, sampling),
+      # so the split picks the rows it picks on the data this function received.
+      marked <- mark_split_test_rows(df, split, test_rate, seed, clean_target_col, split_key$key_col)
+      df <- marked$df
+      clean_df_ret <- cleanup_df_per_group(df, clean_target_col, sample_size, clean_cols, name_map, predictor_n, filter_numeric_na=filter_numeric_na, keep_na_cols=feature_na_cols)
       if (is.null(clean_df_ret)) {
         return(NULL) # skip this group
       }
@@ -2475,11 +2514,15 @@ calc_feature_imp <- function(df,
       # Split training and test data BEFORE applying SMOTE
       # This ensures test data remains pure and doesn't contain synthetic samples
       source_data <- df
-      test_index <- sample_df_index(source_data, rate = test_rate,
-                                    ordered = (test_split_type == "ordered"),
-                                    stratify_by = if (test_split_type == "stratified") source_data[[clean_target_col]] else NULL)
+      test_index <- marked_test_index(source_data, marked$flag_col, test_rate, test_split_type, clean_target_col)
+      source_data <- drop_split_key(source_data, marked$flag_col)
+      # Fit the feature spec on the training rows only, before SMOTE and training.
+      feature_ret <- add_feature_columns(feature_sources, source_data, test_index, feature_rows$row_col, c_cols, name_map, seed)
+      source_data <- feature_ret$source_data
+      c_cols <- feature_ret$c_cols
+      name_map <- feature_ret$name_map
       df <- safe_slice(source_data, test_index, remove = TRUE)
-      if (test_rate > 0) {
+      if (test_mode) {
         df_test <- safe_slice(source_data, test_index, remove = FALSE)
       }
 
@@ -2499,7 +2542,7 @@ calc_feature_imp <- function(df,
         if (smote_keep_synthetic && smote_applied) {
           # Keep the synthesized column to mark synthetic samples
           # Combine SMOTE-enhanced training data with test data
-          if (test_rate > 0) {
+          if (test_mode) {
             # Add synthesized column to test data (all FALSE since they're real)
             df_test$synthesized <- FALSE
             # Update source_data to be the combined SMOTE-enhanced train + original test
@@ -2542,7 +2585,8 @@ calc_feature_imp <- function(df,
       }
       sample.fraction <- min(c(max_sample_size / max_nrow, 1))
 
-      if (with_boruta || # Run only either Boruta or ranger::importance.
+      if (score_only || # score_only = TRUE skips importance. ranger grows the same forest either way.
+          with_boruta || # Run only either Boruta or ranger::importance.
           importance_measure == "firm" || # FIRM does not depend on importance result from ranger.
           length(c_cols) <= 1) { # Calculate importance only when there are multiple variables.
         ranger_importance_measure <- "none"
@@ -2579,8 +2623,9 @@ calc_feature_imp <- function(df,
         model$prediction_training <- predict(model, model_df)
       }
 
-      if (test_rate > 0) {
+      if (test_mode) {
         df_test_clean <- cleanup_df_for_test(df_test, df, c_cols)
+        stop_if_no_test_rows(df_test_clean, df_test, df, c_cols, name_map)
         na_row_numbers_test <- attr(df_test_clean, "na_row_numbers")
         unknown_category_rows_index <- attr(df_test_clean, "unknown_category_rows_index")
 
@@ -2592,113 +2637,123 @@ calc_feature_imp <- function(df,
         model$prediction_test <- prediction_test
       }
 
-      if (with_boruta) { # Run only either Boruta or ranger::importance.
-        if (importance_measure == "impurity") {
-          getImp <- Boruta::getImpRfGini
-        }
-        else { # default to equivalent of "permutation". This includes the case where "firm" is specified.
-          getImp <- Boruta::getImpRfZ
-        }
-        model$boruta <- Boruta::Boruta(
-          fml,
-          data = model_df,
-          doTrace = 0,
-          maxRuns = boruta_max_runs + 1, # It seems Boruta stops at maxRuns - 1 iterations. Add 1 to be less confusing.
-          pValue = boruta_p_value,
-          getImp = getImp,
-          # Following parameters are to be relayed to ranger::ranger through Boruta::Boruta, then Boruta::getImpRfZ.
-          num.trees = ntree,
-          min.node.size = nodesize,
-          mtry = mtry,
-          max.depth = max.depth,
-          sample.fraction = sample.fraction,
-          probability = (classification_type == "binary") # build probability tree for AUC only for binary classification.
-        )
-        # These attributes are used in tidy. They are also at ranger level, but we are making Boruta object self-contained.
-        model$boruta$classification_type <- classification_type
-        model$boruta$orig_levels <- orig_levels
-        model$boruta$terms_mapping <- names(name_map)
-        names(model$boruta$terms_mapping) <- name_map
-        class(model$boruta) <- c("Boruta_exploratory", class(model$boruta))
-        imp_vars <- extract_important_variables_from_boruta(model$boruta)
-        if (is.null(max_pd_vars)) {
-          max_pd_vars <- 20 # Number of most important variables to calculate partial dependences on. This used to be 12 but we decided it was a little too small.
-        }
-        # max_pd_vars is not applied by default with Boruta.
-        if (length(imp_vars) > 0) {
-          imp_vars <- imp_vars[1:min(length(imp_vars), max_pd_vars)] # take max_pd_vars most important variables
-        }
-      }
-      else if (importance_measure %in% c("permutation", "impurity")) { # Make use of output from ranger in these cases.
-        # return partial dependence
-        if (length(c_cols) > 1) { # Calculate importance only when there are multiple variables.
-          imp_df <- importance_ranger(model)
-          model$imp_df <- imp_df
-          imp_vars <- imp_df$variable
-        }
-        else {
-          error <- simpleError("Variable importance requires two or more variables.")
-          model$imp_df <- error
-          imp_vars <- c_cols # Just use c_cols as is for imp_vars to calculate partial dependence anyway.
-        }
-        if (is.null(max_pd_vars)) {
-          max_pd_vars <- 20 # Number of most important variables to calculate partial dependences on. This used to be 12 but we decided it was a little too small.
-        }
-        imp_vars <- imp_vars[1:min(length(imp_vars), max_pd_vars)] # take max_pd_vars most important variables
-      }
-      else {
-        # Skip inp_vars filtering for FIRM, since we need to calculate PDP for all variables to get FIRM for all variables.
-        imp_vars <- c_cols # Just use c_cols as is for imp_vars to calculate partial dependence.
-      }
-      imp_vars <- as.character(imp_vars) # for some reason imp_vars is converted to factor at this point. turn it back to character.
-      model$imp_vars <- imp_vars
-      # Second element of n argument needs to be less than or equal to sample size, to avoid error.
-      if (length(imp_vars) > 0) {
-        model$partial_dependence <- partial_dependence.ranger(model, vars=imp_vars, data=model_df, n=c(pd_grid_resolution, min(model$num.samples, pd_sample_size)))
-      }
-      else {
+      if (score_only) {
+        # score_only = TRUE (Auto Fit CV folds): skip variable importance and partial dependence.
+        # The predictions above are already final, so the test score matches a normal run (PRD D19).
+        model$imp_df <- score_only_skipped_importance()
+        model$imp_vars <- character(0)
         model$partial_dependence <- NULL
-      }
-
-      if (importance_measure == "firm") { # If importance measure is FIRM, we calculate them now, after PDP is calculated.
-        if (length(c_cols) > 1) { # Calculate importance only when there are multiple variables.
-          if (is.null(model$partial_dependence)) { # mmpf unavailable — partial_dependence returned NULL
-            model$imp_df <- simpleError("Package 'mmpf' is not available. FIRM importance cannot be calculated.")
-          } else {
-            pdp_target_col <- if (classification_type == "binary") {
-              "TRUE"
-            }
-            else {
-              attr(model$partial_dependence, "target")
-            }
-            imp_df <- importance_firm(model$partial_dependence, pdp_target_col, imp_vars)
-            model$imp_df <- imp_df
-            imp_vars <- imp_df$variable
-
-            if (is.null(max_pd_vars)) {
-              max_pd_vars <- 20 # Number of most important variables to calculate partial dependences on. This used to be 12 but we decided it was a little too small.
-            }
+      } else {
+        if (with_boruta) { # Run only either Boruta or ranger::importance.
+          if (importance_measure == "impurity") {
+            getImp <- Boruta::getImpRfGini
+          }
+          else { # default to equivalent of "permutation". This includes the case where "firm" is specified.
+            getImp <- Boruta::getImpRfZ
+          }
+          model$boruta <- Boruta::Boruta(
+            fml,
+            data = model_df,
+            doTrace = 0,
+            maxRuns = boruta_max_runs + 1, # It seems Boruta stops at maxRuns - 1 iterations. Add 1 to be less confusing.
+            pValue = boruta_p_value,
+            getImp = getImp,
+            # Following parameters are to be relayed to ranger::ranger through Boruta::Boruta, then Boruta::getImpRfZ.
+            num.trees = ntree,
+            min.node.size = nodesize,
+            mtry = mtry,
+            max.depth = max.depth,
+            sample.fraction = sample.fraction,
+            probability = (classification_type == "binary") # build probability tree for AUC only for binary classification.
+          )
+          # These attributes are used in tidy. They are also at ranger level, but we are making Boruta object self-contained.
+          model$boruta$classification_type <- classification_type
+          model$boruta$orig_levels <- orig_levels
+          model$boruta$terms_mapping <- names(name_map)
+          names(model$boruta$terms_mapping) <- name_map
+          class(model$boruta) <- c("Boruta_exploratory", class(model$boruta))
+          imp_vars <- extract_important_variables_from_boruta(model$boruta)
+          if (is.null(max_pd_vars)) {
+            max_pd_vars <- 20 # Number of most important variables to calculate partial dependences on. This used to be 12 but we decided it was a little too small.
+          }
+          # max_pd_vars is not applied by default with Boruta.
+          if (length(imp_vars) > 0) {
             imp_vars <- imp_vars[1:min(length(imp_vars), max_pd_vars)] # take max_pd_vars most important variables
-            model$imp_vars <- imp_vars
-            # Shrink the partial dependence data keeping only the important variables.
-            model$partial_dependence <- shrink_partial_dependence_data(model$partial_dependence, imp_vars)
           }
         }
-        else {
-          error <- simpleError("Variable importance requires two or more variables.")
-          model$imp_df <- error
-          imp_vars <- c_cols # Just use c_cols as is for imp_vars to calculate partial dependence anyway.
+        else if (importance_measure %in% c("permutation", "impurity")) { # Make use of output from ranger in these cases.
+          # return partial dependence
+          if (length(c_cols) > 1) { # Calculate importance only when there are multiple variables.
+            imp_df <- importance_ranger(model)
+            model$imp_df <- imp_df
+            imp_vars <- imp_df$variable
+          }
+          else {
+            error <- simpleError("Variable importance requires two or more variables.")
+            model$imp_df <- error
+            imp_vars <- c_cols # Just use c_cols as is for imp_vars to calculate partial dependence anyway.
+          }
+          if (is.null(max_pd_vars)) {
+            max_pd_vars <- 20 # Number of most important variables to calculate partial dependences on. This used to be 12 but we decided it was a little too small.
+          }
+          imp_vars <- imp_vars[1:min(length(imp_vars), max_pd_vars)] # take max_pd_vars most important variables
         }
-      }
+        else {
+          # Skip inp_vars filtering for FIRM, since we need to calculate PDP for all variables to get FIRM for all variables.
+          imp_vars <- c_cols # Just use c_cols as is for imp_vars to calculate partial dependence.
+        }
+        imp_vars <- as.character(imp_vars) # for some reason imp_vars is converted to factor at this point. turn it back to character.
+        model$imp_vars <- imp_vars
+        # Second element of n argument needs to be less than or equal to sample size, to avoid error.
+        if (length(imp_vars) > 0) {
+          model$partial_dependence <- partial_dependence.ranger(model, vars=imp_vars, data=model_df, n=c(pd_grid_resolution, min(model$num.samples, pd_sample_size)))
+        }
+        else {
+          model$partial_dependence <- NULL
+        }
 
-      if (length(imp_vars) > 0) {
-        if (pd_with_bin_means && is_target_logical_or_numeric) {
-          # We calculate means of bins only for logical or numeric target to keep the visualization simple.
-          model$partial_binning <- calc_partial_binning_data(model_df, clean_target_col, imp_vars)
+        if (importance_measure == "firm") { # If importance measure is FIRM, we calculate them now, after PDP is calculated.
+          if (length(c_cols) > 1) { # Calculate importance only when there are multiple variables.
+            if (is.null(model$partial_dependence)) { # mmpf unavailable — partial_dependence returned NULL
+              model$imp_df <- simpleError("Package 'mmpf' is not available. FIRM importance cannot be calculated.")
+            } else {
+              pdp_target_col <- if (classification_type == "binary") {
+                "TRUE"
+              }
+              else {
+                attr(model$partial_dependence, "target")
+              }
+              imp_df <- importance_firm(model$partial_dependence, pdp_target_col, imp_vars)
+              model$imp_df <- imp_df
+              imp_vars <- imp_df$variable
+
+              if (is.null(max_pd_vars)) {
+                max_pd_vars <- 20 # Number of most important variables to calculate partial dependences on. This used to be 12 but we decided it was a little too small.
+              }
+              imp_vars <- imp_vars[1:min(length(imp_vars), max_pd_vars)] # take max_pd_vars most important variables
+              model$imp_vars <- imp_vars
+              # Shrink the partial dependence data keeping only the important variables.
+              model$partial_dependence <- shrink_partial_dependence_data(model$partial_dependence, imp_vars)
+            }
+          }
+          else {
+            error <- simpleError("Variable importance requires two or more variables.")
+            model$imp_df <- error
+            imp_vars <- c_cols # Just use c_cols as is for imp_vars to calculate partial dependence anyway.
+          }
+        }
+
+        if (length(imp_vars) > 0) {
+          if (pd_with_bin_means && is_target_logical_or_numeric) {
+            # We calculate means of bins only for logical or numeric target to keep the visualization simple.
+            model$partial_binning <- calc_partial_binning_data(model_df, clean_target_col, imp_vars)
+          }
         }
       }
 
       # these attributes are used in tidy of randomForest
+      model$score_only <- score_only # Tells the tidiers that importance and partial dependence were skipped.
+      model$feature_spec_state <- feature_ret$state # NULL without features. Re-applied by augment on new data.
       model$classification_type <- classification_type
       model$orig_levels <- orig_levels
       model$terms_mapping <- names(name_map)

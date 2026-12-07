@@ -332,3 +332,82 @@ test_that("direct catboost_multi returns empty ROC data instead of failing", {
   expect_true(is.data.frame(tidy(model, type = "evaluation")))
   expect_equal(nrow(tidy(model, type = "roc")), 0)
 })
+
+# Issue #41425: the test set must be used only for reporting, never to decide when to stop
+# or which iteration to keep.
+catboost_41425_data <- function() {
+  set.seed(41425)
+  n <- 200
+  df <- data.frame(x1 = rnorm(n), x2 = rnorm(n))
+  df$y <- df$x1 + rnorm(n, sd = 2)
+  df
+}
+
+test_that("catboost test data does not influence the model when validation data is off (#41425)", {
+  testthat::skip_if_not_installed("catboost")
+  df <- catboost_41425_data()
+  df_shuffled <- df
+  idx <- 151:200 # inside the last 30% rows used as the test set (ordered split)
+  set.seed(1)
+  df_shuffled$y[idx] <- sample(df_shuffled$y[idx])
+
+  train_preds <- function(d) {
+    ret <- d %>% exp_catboost(y, x1, x2, iterations = 60, od_wait = 3, depth = 3, learning_rate = 0.3,
+                              test_rate = 0.3, test_split_type = "ordered", seed = 1, max_pd_vars = 1)
+    ret$model[[1]]
+  }
+  m1 <- train_preds(df)
+  m2 <- train_preds(df_shuffled)
+  expect_equal(m1$prediction_training, m2$prediction_training)
+  expect_equal(m1$booster$tree_count, 60L)
+  expect_false(isTRUE(m1$params$use_best_model))
+  expect_null(m1$params$od_wait)
+})
+
+test_that("catboost keeps early stopping on validation data when Use Validation Data is on (#41425)", {
+  testthat::skip_if_not_installed("catboost")
+  df <- catboost_41425_data()
+  ret <- df %>% exp_catboost(y, x1, x2, iterations = 200, od_wait = 3, depth = 3, learning_rate = 0.3,
+                             test_rate = 0.3, test_split_type = "ordered", watchlist_rate = 0.2, seed = 1, max_pd_vars = 1)
+  m <- ret$model[[1]]
+  expect_equal(m$params$od_wait, 3)
+  expect_lt(m$booster$tree_count, 200L)
+})
+
+test_that("catboost learning curve labels the test curve as test (#41425)", {
+  testthat::skip_if_not_installed("catboost")
+  df <- catboost_41425_data()
+  ret <- df %>% exp_catboost(y, x1, x2, iterations = 10, depth = 2, test_rate = 0.3,
+                             test_split_type = "ordered", seed = 1, max_pd_vars = 1)
+  log <- tidy(ret$model[[1]], type = "evaluation_log")
+  expect_true("test" %in% log$type)
+  expect_false("validation" %in% log$type)
+})
+
+# tam#41427 F2: the inner validation slice of exp_catboost (watchlist_rate) must hold both classes, as for exp_xgboost.
+test_that("exp_catboost with watchlist_rate keeps both classes in the validation slice", {
+  skip_if_not_installed("catboost")
+  set.seed(11)
+  n <- 190
+  df <- data.frame(x1 = rnorm(n), x2 = rnorm(n), y = c(rep(TRUE, 8), rep(FALSE, n - 8)))
+  df <- df[sample(n), ]
+  slices <- list()
+  original <- exploratory:::watchlist_validation_index
+  testthat::local_mocked_bindings(watchlist_validation_index = function(y, ...) {
+    index <- original(y, ...)
+    slices[[length(slices) + 1]] <<- list(y = y, index = index)
+    index
+  }, .package = "exploratory")
+  for (seed in 1:6) {
+    model_df <- suppressWarnings(suppressMessages(exp_catboost(df, y, x1, x2, seed = seed, watchlist_rate = 0.1,
+                                                      od_wait = 20, score_only = TRUE, test_rate = 0.2)))
+    expect_equal(nrow(model_df), 1)
+    expect_s3_class(model_df$model[[1]], "catboost_binary")
+  }
+  expect_length(slices, 6)
+  for (slice in slices) {
+    expect_false(is.null(slice$index))
+    expect_gte(length(unique(slice$y[slice$index])), 2)
+    expect_gte(length(unique(slice$y[-slice$index])), 2)
+  }
+})
