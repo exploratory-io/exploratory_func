@@ -1037,7 +1037,8 @@ test_that("language: ja keeps the numbers of a message exactly as the English me
   for (i in seq_len(nrow(en))) {
     expect_true(all(unlist(numbers(en$message[[i]])) %in% unlist(numbers(ja$message[[i]]))), info = en$check[[i]])
   }
-  expect_match(ja$message[[1]], as.character(base::round(cv * 0.5, 2)), fixed = TRUE)
+  # The overfit message quotes the test score as the check messages format scores (AUTO_FIT_CHECK_DECIMALS).
+  expect_match(ja$message[[1]], paste0("\uff08", auto_fit_number_text(cv * 0.5, AUTO_FIT_CHECK_DECIMALS), "\uff09"), fixed = TRUE)
   expect_match(ja$message[ja$check == tidy_auto_fit(x, type = "checks", language = "ja", pretty.name = FALSE)$check[[2]]], "312,400", fixed = TRUE)
 })
 
