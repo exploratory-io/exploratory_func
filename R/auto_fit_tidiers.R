@@ -26,7 +26,7 @@ AUTO_FIT_TIDY_COLUMNS <- list(
   model_best = c(model = "Model", kind = "Kind", cv_score = "CV Score", cv_sd = "CV SD", folds = "Folds",
                  baseline_cv_score = "Baseline CV Score"),
   history = c(elapsed_seconds = "Elapsed Seconds", model = "Model", best_cv_score = "Best CV Score",
-              last_improvement = "Last Improvement"),
+              last_improvement = "Last Improvement", search_end = "Search End"),
   fold_scores = c(candidate = "Candidate", model = "Model", fold = "Fold", fold_score = "Fold Score"),
   features = c(feature = "Feature", kind = "Kind", description = "Description", status = "Status",
                importance_mean = "Importance Mean", importance_sd = "Importance SD"),
@@ -362,11 +362,18 @@ auto_fit_tidy_model_best <- function(x) {
              stringsAsFactors = FALSE)
 }
 
+#' Best score so far per model over the run time: one row per improvement, plus one end row per model.
+#'
+#' The end row sits at the model's last finished trial (an ok or a failed one: both took search time; a trial the time
+#' limit cut is not counted) with the best score so far and `search_end = TRUE`. It makes the flat tail visible: the step
+#' line runs on to the point where the model stopped searching, and the chart can show that a longer limit would not help.
+#' It is skipped when the last trial is itself the last improvement, and it is never the `last_improvement` row.
+#' @noRd
 auto_fit_tidy_history <- function(x) {
-  lb <- auto_fit_tidy_listed(x)
-  if (!is.null(lb)) lb <- lb[lb$status == "ok" & is.finite(lb$cv_score), , drop = FALSE]
+  listed <- auto_fit_tidy_listed(x)
+  lb <- if (is.null(listed)) NULL else listed[listed$status == "ok" & is.finite(listed$cv_score), , drop = FALSE]
   if (is.null(lb) || nrow(lb) == 0) {
-    return(auto_fit_tidy_empty("history", c("elapsed_seconds", "best_cv_score"), "last_improvement"))
+    return(auto_fit_tidy_empty("history", c("elapsed_seconds", "best_cv_score"), c("last_improvement", "search_end")))
   }
   direction <- if (auto_fit_tidy_higher_is_better(x)) -1 else 1
   rows <- lapply(unique(lb$model), function(model_name) {
@@ -375,12 +382,24 @@ auto_fit_tidy_history <- function(x) {
     best <- direction * cummin(direction * m$cv_score)
     improved <- c(TRUE, best[-1] != best[-length(best)])
     data.frame(elapsed_seconds = m$finished_seconds[improved], model = model_name,
-               best_cv_score = best[improved], stringsAsFactors = FALSE)
+               best_cv_score = best[improved], search_end = FALSE, stringsAsFactors = FALSE)
   })
   out <- do.call(rbind, rows)
-  # The single row of the latest improvement over every model (the first one when two tie).
+  # The single row of the latest improvement over every model (the first one when two tie), before the end rows exist.
   out$last_improvement <- seq_len(nrow(out)) == which.max(out$elapsed_seconds)
-  out
+  ends <- lapply(unique(lb$model), function(model_name) {
+    model_rows <- out[out$model == model_name, , drop = FALSE]
+    trials <- listed[listed$model == model_name & listed$status %in% c("ok", "error"), , drop = FALSE]
+    last_time <- max(trials$finished_seconds, na.rm = TRUE)
+    if (!is.finite(last_time) || last_time <= max(model_rows$elapsed_seconds)) return(NULL)
+    data.frame(elapsed_seconds = last_time, model = model_name, best_cv_score = model_rows$best_cv_score[[nrow(model_rows)]],
+               search_end = TRUE, last_improvement = FALSE, stringsAsFactors = FALSE)
+  })
+  out <- rbind(out, do.call(rbind, ends))
+  # Per model in time order, the models in the order they first appear.
+  out <- out[order(match(out$model, unique(out$model)), out$elapsed_seconds, out$search_end), , drop = FALSE]
+  rownames(out) <- NULL
+  out[, names(AUTO_FIT_TIDY_COLUMNS$history), drop = FALSE]
 }
 
 auto_fit_tidy_fold_scores <- function(x, top_n) {

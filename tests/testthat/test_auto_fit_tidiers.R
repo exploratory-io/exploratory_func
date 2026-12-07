@@ -12,7 +12,7 @@ AUTO_FIT_REPORT_COLUMNS <- list(
   settings = c("Item", "Value"),
   target_distribution = c("Category", "Data Type", "Rows", "Ratio"),
   model_best = c("Model", "Kind", "CV Score", "CV SD", "Folds", "Baseline CV Score"),
-  history = c("Elapsed Seconds", "Model", "Best CV Score", "Last Improvement"),
+  history = c("Elapsed Seconds", "Model", "Best CV Score", "Last Improvement", "Search End"),
   fold_scores = c("Candidate", "Model", "Fold", "Fold Score"),
   features = c("Feature", "Kind", "Description", "Status", "Importance Mean", "Importance SD"),
   feature_effect = c("Feature Set", "CV Score", "Improvement over Baseline", "Model"),
@@ -260,12 +260,12 @@ test_that("model_best: each Search row carries its model's own baseline score fo
   expect_false(anyNA(out$baseline_cv_score[out$model == "random_forest" & out$kind == "Search"]))
 })
 
-test_that("history: exactly one row is the last improvement, the latest elapsed time", {
+test_that("history: exactly one row is the last improvement, the latest improvement time (end rows excluded)", {
   for (target_type in names(TIDIER_RESULTS)) {
     out <- expect_report_columns(TIDIER_RESULTS[[target_type]], "history")
     expect_true(is.logical(out$last_improvement))
     expect_equal(sum(out$last_improvement), 1, info = target_type)
-    expect_equal(out$elapsed_seconds[out$last_improvement], max(out$elapsed_seconds), info = target_type)
+    expect_equal(out$elapsed_seconds[out$last_improvement], max(out$elapsed_seconds[!out$search_end]), info = target_type)
   }
   empty <- tidy_auto_fit(structure(list(leaderboard = data.frame(), metric = list(higher_is_better = FALSE)), class = c("auto_fit_result", "list")),
                          type = "history", pretty.name = FALSE)
@@ -283,11 +283,76 @@ test_that("history: best score so far per model, one row per improvement", {
     out <- expect_report_columns(x, "history")
     expect_gt(nrow(out), 0)
     for (m in unique(out$model)) {
-      s <- out$best_cv_score[out$model == m]
+      s <- out$best_cv_score[out$model == m & !out$search_end]
       expect_false(is.unsorted(if (x$metric$higher_is_better) s else -s, strictly = TRUE), info = target_type)
+      # The end row repeats the model's final best score (never a new best).
+      s_all <- out$best_cv_score[out$model == m]
+      expect_false(is.unsorted(if (x$metric$higher_is_better) s_all else -s_all), info = target_type)
+      expect_lte(sum(out$search_end[out$model == m]), 1)
       expect_false(is.unsorted(out$elapsed_seconds[out$model == m]))
     }
   }
+})
+
+# A hand-made result for the history tests: only the leaderboard columns the tidier reads.
+auto_fit_history_fixture <- function(rows, higher_is_better = TRUE) {
+  lb <- do.call(rbind, lapply(seq_along(rows), function(i) {
+    r <- rows[[i]]
+    data.frame(candidate_index = i, model = r[[1]], finished_seconds = r[[2]], cv_score = r[[3]],
+               status = if (length(r) > 3) r[[4]] else "ok", stringsAsFactors = FALSE)
+  }))
+  structure(list(leaderboard = lb, metric = list(higher_is_better = higher_is_better)),
+            class = c("auto_fit_result", "list"))
+}
+
+test_that("history: each model gets an end row at its last finished trial, so the flat tail is drawn (tam#41427)", {
+  # catboost improves at 3 s and 6 s, then runs flat to 60 s; xgboost improves at 10 s and again at 100 s (its last trial).
+  x <- auto_fit_history_fixture(list(
+    list("catboost", 3, 0.70), list("catboost", 6, 0.80), list("catboost", 30, 0.75), list("catboost", 60, 0.78),
+    list("xgboost", 10, 0.60), list("xgboost", 100, 0.90)
+  ))
+  out <- tidy_auto_fit(x, type = "history", pretty.name = FALSE)
+  cat_rows <- out[out$model == "catboost", ]
+  expect_equal(cat_rows$elapsed_seconds, c(3, 6, 60))
+  expect_equal(cat_rows$best_cv_score, c(0.70, 0.80, 0.80))
+  expect_equal(cat_rows$search_end, c(FALSE, FALSE, TRUE))
+  # No duplicate point when the last trial is itself the last improvement.
+  xgb_rows <- out[out$model == "xgboost", ]
+  expect_equal(xgb_rows$elapsed_seconds, c(10, 100))
+  expect_false(any(xgb_rows$search_end))
+  # The last improvement is still the latest improvement (xgboost 100 s), never an end row.
+  expect_equal(out$elapsed_seconds[out$last_improvement], 100)
+  expect_equal(sum(out$last_improvement), 1)
+})
+
+test_that("history: an end row is never the last improvement, even when it is the latest time overall", {
+  x <- auto_fit_history_fixture(list(list("catboost", 3, 0.70), list("catboost", 6, 0.80), list("catboost", 60, 0.78)))
+  out <- tidy_auto_fit(x, type = "history", pretty.name = FALSE)
+  expect_equal(out$elapsed_seconds, c(3, 6, 60))
+  expect_equal(out$elapsed_seconds[out$last_improvement], 6)
+  expect_true(out$search_end[3])
+})
+
+test_that("history: end rows keep the best-so-far for a lower-is-better metric", {
+  x <- auto_fit_history_fixture(list(list("xgboost", 2, 5), list("xgboost", 4, 3), list("xgboost", 9, 4), list("xgboost", 12, 3.5)),
+                                higher_is_better = FALSE)
+  out <- tidy_auto_fit(x, type = "history", pretty.name = FALSE)
+  expect_equal(out$elapsed_seconds, c(2, 4, 12))
+  expect_equal(out$best_cv_score, c(5, 3, 3))
+  expect_equal(out$search_end, c(FALSE, FALSE, TRUE))
+  expect_equal(out$elapsed_seconds[out$last_improvement], 4)
+})
+
+test_that("history: a failed trial after the last ok one still counts as search time; a model with no ok trial has no row", {
+  x <- auto_fit_history_fixture(list(list("catboost", 3, 0.7), list("catboost", 20, NA_real_, "error"),
+                                     list("lightgbm", 5, NA_real_, "error")))
+  out <- tidy_auto_fit(x, type = "history", pretty.name = FALSE)
+  expect_equal(out$model, c("catboost", "catboost"))
+  expect_equal(out$elapsed_seconds, c(3, 20))
+  expect_equal(out$search_end, c(FALSE, TRUE))
+  # A trial the time limit cut (incomplete) is not search time of its model.
+  x2 <- auto_fit_history_fixture(list(list("catboost", 3, 0.7), list("catboost", 20, NA_real_, "incomplete")))
+  expect_equal(tidy_auto_fit(x2, type = "history", pretty.name = FALSE)$elapsed_seconds, 3)
 })
 
 test_that("fold_scores: every fold of the top 5 ranked candidates", {
