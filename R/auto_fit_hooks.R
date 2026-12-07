@@ -36,7 +36,7 @@ auto_fit_row_details <- function(model_name, params, feature_specs, cv_rounds) {
   keys <- AUTO_FIT_PARAMS_SUMMARY_KEYS[[model_name]]
   keys <- keys[vapply(keys, function(key) !is.null(params[[key]]), logical(1))]
   parts <- vapply(keys, function(key) {
-    paste(key, format(signif(params[[key]], AUTO_FIT_PARAMS_SUMMARY_DIGITS), trim = TRUE))
+    paste(key, auto_fit_param_text(params[[key]], AUTO_FIT_PARAMS_SUMMARY_DIGITS))
   }, character(1), USE.NAMES = FALSE)
   if (!is.na(rounds)) parts <- c(parts, paste("rounds", rounds))
   data.frame(params_summary = paste(parts, collapse = ", "), feature_set_size = length(feature_specs),
@@ -92,6 +92,7 @@ auto_fit_partial_result <- function(rows) {
     sampled = NA,
     elapsed_seconds = if (nrow(leaderboard) == 0) 0 else max(leaderboard$finished_seconds, na.rm = TRUE),
     cancelled = TRUE,
+    end_reason = "stopped",
     partial = TRUE
   )
   class(result) <- c("auto_fit_result", "list")

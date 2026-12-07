@@ -835,3 +835,20 @@ test_that("binary xgboost permutation importance is the same for a data.frame an
   expect_true(all(imp$tibble$importance[imp$tibble$variable %in% c("x1", "x2")] > 0))
   expect_equal(imp$data_frame, imp$tibble)
 })
+
+# tam#41427 F2: the 10% early-stopping validation slice used to hold a single class for a rare positive,
+# and xgboost then failed with "missing value where TRUE/FALSE needed" (AUC of a one-class slice).
+test_that("exp_xgboost with watchlist_rate does not fail on a single-class validation slice", {
+  set.seed(11)
+  n <- 190
+  df <- data.frame(x1 = rnorm(n), x2 = rnorm(n), y = c(rep(TRUE, 8), rep(FALSE, n - 8)))
+  df <- df[sample(n), ]
+  # Seeds 1, 2 and 4 drew an all-FALSE validation slice before the fix.
+  for (seed in c(1, 2, 4, 5, 8)) {
+    model_df <- suppressWarnings(exp_xgboost(df, y, x1, x2, seed = seed, watchlist_rate = 0.1,
+                                             early_stopping_rounds = 20, score_only = TRUE, test_rate = 0.2))
+    expect_equal(nrow(model_df), 1)
+    expect_null(model_df$source.data[[1]]$.__error__)
+    expect_s3_class(model_df$model[[1]], "xgboost_binary")
+  }
+})

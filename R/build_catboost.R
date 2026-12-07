@@ -421,13 +421,16 @@ fml_catboost <- function(data,
       validation_data <- valid_data[[1]]
     }
   } else if (watchlist_rate > 0 && nrow(df_for_model) > 1) {
-    validation_index <- sample_df_index(df_for_model, rate = watchlist_rate, ordered = FALSE)
-    validation_data <- safe_slice(df_for_model, validation_index, remove = FALSE)
-    validation_weight <- if (!is.null(weight)) weight[validation_index] else NULL
-    df_for_model <- safe_slice(df_for_model, validation_index, remove = TRUE)
-    weight <- if (!is.null(weight)) weight[-validation_index] else NULL
-    y <- df_for_model[[y_name]]
-    prepared <- catboost_prepare_predictor_frame(df_for_model, predictor_cols)
+    # The validation slice keeps both classes (NULL: no usable slice, train without one; tam#41427 F2).
+    validation_index <- watchlist_validation_index(y, watchlist_rate, size = floor(length(y) * watchlist_rate))
+    if (!is.null(validation_index)) {
+      validation_data <- safe_slice(df_for_model, validation_index, remove = FALSE)
+      validation_weight <- if (!is.null(weight)) weight[validation_index] else NULL
+      df_for_model <- safe_slice(df_for_model, validation_index, remove = TRUE)
+      weight <- if (!is.null(weight)) weight[-validation_index] else NULL
+      y <- df_for_model[[y_name]]
+      prepared <- catboost_prepare_predictor_frame(df_for_model, predictor_cols)
+    }
   }
 
   learn_pool <- catboost_load_pool(
@@ -978,7 +981,9 @@ partial_dependence.catboost <- function(fit, vars = colnames(data),
 
 #' Build CatBoost model for Analytics View.
 #' @param split Split spec for resolve_test_index() (method, test_rate, seed, group_col, split_col,
-#'   test_row_ids). NULL (default) keeps the test_rate / test_split_type / seed behavior.
+#'   test_row_ids, prepare). NULL (default) keeps the test_rate / test_split_type / seed behavior.
+#'   prepare = list(max_nrow, seed) first runs Auto Fit's data preparation (auto_fit_prepare_data: seeded
+#'   sampling, rows with an NA target removed) on df, then resolves the split on the prepared rows.
 #' @param score_only If TRUE, skip variable importance, partial dependence (for Auto Fit CV folds).
 #'   Predictions and the test score are the same as with FALSE. The model stores the flag as model$score_only.
 #' @param nrounds_fixed NULL, or a whole number of at least 1. When set, train exactly this many iterations with
@@ -1055,6 +1060,9 @@ exp_catboost <- function(df,
     stop("test_rate must be less than 1")
   }
   split <- parse_model_spec_arg(split, "split") # tam sends split and features as JSON text.
+  prepared_input <- apply_split_prepare(df, split, tidyselect::vars_select(names(df), !!rlang::enquo(target))) # split$prepare: Auto Fit's data preparation (tam#41427).
+  df <- prepared_input$df
+  split <- prepared_input$split
   features <- parse_model_spec_arg(features, "features")
   split <- validate_split(split, test_rate, data = df)
   test_mode <- split_test_mode(split, test_rate)

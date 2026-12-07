@@ -30,6 +30,7 @@ auto_fit_ja_keys_used <- function() {
 # The texts the tidiers pass to auto_fit_tr() through a vector or a variable, not a literal.
 auto_fit_ja_keys_indirect <- function() {
   c(AUTO_FIT_SETTINGS_ITEMS, unname(AUTO_FIT_FEATURE_KIND_LABELS), AUTO_FIT_ROUNDS_SETTING,
+    AUTO_FIT_ROUNDS_CAP_SETTING, "Random Forest", # XGBoost, LightGBM and CatBoost read the same in Japanese.
     AUTO_FIT_RANDOM_SPLITS, "ordered") # The split names shown in the Split value and the date column message.
 }
 
@@ -85,6 +86,57 @@ test_that("auto_fit_tr fills placeholders in one pass and falls back to the Engl
   # Numbers are written the way as.character() (and so paste0) writes them.
   expect_identical(auto_fit_tr("{n} candidates failed and are not ranked.", "en", n = 3L), "3 candidates failed and are not ranked.")
   expect_identical(auto_fit_tr("The test score ({test}) is worse than the CV score ({cv}) by more than {pct}%.", "en",
-                               test = signif(0.123456, 4), cv = signif(0.2, 4), pct = 0.1 * 100),
-                   "The test score (0.1235) is worse than the CV score (0.2) by more than 10%.")
+                               test = base::round(0.123456, 2), cv = base::round(0.2, 2), pct = 0.1 * 100),
+                   "The test score (0.12) is worse than the CV score (0.2) by more than 10%.")
+})
+
+test_that("the Japanese text keeps the agreed words: a CV fold is a fold, a missing flag is a flag, the target is the objective variable", {
+  # User decision 2026-12-06 (tam#41427): the fold of a cross validation is "フォールド", never
+  # "分割" (that word stays for the train / test split); the target is "目的変数", never "ターゲット".
+  fold <- "フォールド"
+  expect_match(AUTO_FIT_JA[["Cross validation folds"]], fold, fixed = TRUE)
+  expect_false(grepl("分割", AUTO_FIT_JA[["Cross validation folds"]], fixed = TRUE))
+  expect_identical(AUTO_FIT_JA[["Missing Flag"]], "欠損フラグ")
+  expect_match(AUTO_FIT_JA[["Target Encoding"]], "^目的変数", perl = TRUE)
+  expect_false(any(grepl("ターゲット", AUTO_FIT_JA, fixed = TRUE)))
+  expect_false(any(grepl("欠損の印", AUTO_FIT_JA, fixed = TRUE)))
+  # Every sentence that mentions a fold uses the katakana word, not the split word.
+  folds <- AUTO_FIT_JA[grepl("fold", names(AUTO_FIT_JA), ignore.case = TRUE)]
+  expect_true(length(folds) > 0)
+  expect_false(any(grepl("分割", folds, fixed = TRUE)))
+})
+
+test_that("the Japanese text uses the spec words: kept / dropped, the default settings, the random forest", {
+  # PRD 12.1: a feature is "\u6b8b\u3057\u305f" (kept) or "\u5916\u3057\u305f" (dropped); the baseline is "\u65e2\u5b9a\u306e\u8a2d\u5b9a" (default settings), never "\u521d\u671f\u8a2d\u5b9a".
+  expect_identical(AUTO_FIT_JA[["Kept"]], "\u6b8b\u3057\u305f")
+  expect_identical(AUTO_FIT_JA[["Dropped"]], "\u5916\u3057\u305f")
+  expect_identical(AUTO_FIT_JA[["Random Forest"]], "\u30e9\u30f3\u30c0\u30e0\u30d5\u30a9\u30ec\u30b9\u30c8")
+  expect_false(any(grepl("\u521d\u671f\u8a2d\u5b9a", AUTO_FIT_JA, fixed = TRUE)))
+  # The PRD's own sentence for a difference inside the noise.
+  noise <- AUTO_FIT_JA[[grep("within the noise", names(AUTO_FIT_JA), value = TRUE)]]
+  expect_match(noise, "^\u65e2\u5b9a\u306e\u8a2d\u5b9a\u3068\u306e\u5dee\u306f\u3001\u3070\u3089\u3064\u304d\u306e\u7bc4\u56f2\u3067\u3059")
+  expect_match(AUTO_FIT_JA[["All {used} rows were used."]], "^\u3059\u3079\u3066\u306e\u884c")
+  # The check that says every candidate saw the same rows is not about missing values.
+  expect_false("Missing values" %in% names(AUTO_FIT_JA))
+  expect_identical(AUTO_FIT_JA[["Rows evaluated"]], "\u8a55\u4fa1\u306b\u4f7f\u3063\u305f\u884c")
+})
+
+test_that("the Japanese text uses the product's terms and full-width parentheses (tam#41427)", {
+  values <- unname(AUTO_FIT_JA)
+  # The rows the model learns from are トレーニングデータ (never 学習用 / 学習データ); the limit is 時間の上限 (never 時間制限).
+  expect_false(any(grepl("学習用|学習データ|時間制限", values)))
+  # Half-width parentheses are an English habit: the Japanese report writes （）.
+  expect_false(any(grepl("[()]", values)))
+  td <- "トレーニングデータ"
+  limit <- "時間の上限"
+  expect_identical(AUTO_FIT_JA[["Training rows"]], paste0(td, "の行数"))
+  expect_identical(AUTO_FIT_JA[["Time limit"]], limit)
+  expect_identical(AUTO_FIT_JA[["Time limit (minutes)"]], paste0(limit, "（分）"))
+  expect_identical(AUTO_FIT_JA[["Time used (minutes)"]], "使用時間（分）")
+  expect_match(AUTO_FIT_JA[["The test rows may differ from the training rows (for example a change over time). Try an order or group split."]], td, fixed = TRUE)
+})
+
+test_that("check messages quote scores with 3 decimals, like every score in the report", {
+  expect_identical(AUTO_FIT_CHECK_DECIMALS, 3)
+  expect_identical(auto_fit_number_text(1.23456, AUTO_FIT_CHECK_DECIMALS), "1.235")
 })

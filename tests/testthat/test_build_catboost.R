@@ -383,3 +383,31 @@ test_that("catboost learning curve labels the test curve as test (#41425)", {
   expect_true("test" %in% log$type)
   expect_false("validation" %in% log$type)
 })
+
+# tam#41427 F2: the inner validation slice of exp_catboost (watchlist_rate) must hold both classes, as for exp_xgboost.
+test_that("exp_catboost with watchlist_rate keeps both classes in the validation slice", {
+  skip_if_not_installed("catboost")
+  set.seed(11)
+  n <- 190
+  df <- data.frame(x1 = rnorm(n), x2 = rnorm(n), y = c(rep(TRUE, 8), rep(FALSE, n - 8)))
+  df <- df[sample(n), ]
+  slices <- list()
+  original <- exploratory:::watchlist_validation_index
+  testthat::local_mocked_bindings(watchlist_validation_index = function(y, ...) {
+    index <- original(y, ...)
+    slices[[length(slices) + 1]] <<- list(y = y, index = index)
+    index
+  }, .package = "exploratory")
+  for (seed in 1:6) {
+    model_df <- suppressWarnings(suppressMessages(exp_catboost(df, y, x1, x2, seed = seed, watchlist_rate = 0.1,
+                                                      od_wait = 20, score_only = TRUE, test_rate = 0.2)))
+    expect_equal(nrow(model_df), 1)
+    expect_s3_class(model_df$model[[1]], "catboost_binary")
+  }
+  expect_length(slices, 6)
+  for (slice in slices) {
+    expect_false(is.null(slice$index))
+    expect_gte(length(unique(slice$y[slice$index])), 2)
+    expect_gte(length(unique(slice$y[-slice$index])), 2)
+  }
+})

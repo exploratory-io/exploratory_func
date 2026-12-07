@@ -167,7 +167,7 @@ test_that("a lower-is-better metric ranks the lowest cv_score first", {
   expect_false(result$metric$higher_is_better)
 })
 
-test_that("ranking breaks ties by sd, then time, and ranks only ok rows", {
+test_that("ranking breaks ties by sd, then the earlier candidate, and ranks only ok rows", {
   lb <- data.frame(candidate_index = 1:6, model = "xgboost", kind = "search",
                    cv_score = c(0.80, 0.90, 0.90, 0.90, NA, 0.99),
                    cv_sd = c(0.01, 0.02, 0.01, 0.01, NA, 0.01),
@@ -175,10 +175,25 @@ test_that("ranking breaks ties by sd, then time, and ranks only ok rows", {
                    status = c("ok", "ok", "ok", "ok", "error", "incomplete"),
                    stringsAsFactors = FALSE)
   higher <- auto_fit_rank_leaderboard(lb, higher_is_better = TRUE)
-  expect_equal(higher$candidate_index, c(4, 3, 2, 1, 5, 6))
+  expect_equal(higher$candidate_index, c(3, 4, 2, 1, 5, 6))
   expect_equal(higher$rank, c(1, 2, 3, 4, NA, NA))
   lower <- auto_fit_rank_leaderboard(lb, higher_is_better = FALSE)
-  expect_equal(lower$candidate_index, c(1, 4, 3, 2, 5, 6))
+  expect_equal(lower$candidate_index, c(1, 3, 4, 2, 5, 6))
+})
+
+test_that("ranks that tie on the CV score and SD do not depend on the wall-clock time", {
+  lb <- data.frame(candidate_index = c(4L, 2L, 7L, 3L), model = "lightgbm", kind = "search",
+                   cv_score = 0.5, cv_sd = 0.02, elapsed_seconds = 1,
+                   status = "ok", stringsAsFactors = FALSE)
+  by_index <- c(2, 3, 4, 7)
+  for (higher_is_better in c(TRUE, FALSE)) {
+    for (elapsed in list(c(1, 2, 3, 4), c(4, 3, 2, 1), c(2, 4, 1, 3), c(0.5, 0.5, 0.5, 0.5))) {
+      lb$elapsed_seconds <- elapsed
+      ranked <- auto_fit_rank_leaderboard(lb, higher_is_better)
+      expect_equal(ranked$candidate_index, by_index)
+      expect_equal(ranked$rank, 1:4)
+    }
+  }
 })
 
 test_that("no CV, selection or target-encoding fit sees a holdout row (AC3, random split)", {
@@ -539,4 +554,41 @@ test_that("a predictor column named like a model argument stays a predictor (hpc
     model <- model_df$model[[1]]
     expect_setequal(unname(model$terms_mapping[intersect(model$x_names, names(model$terms_mapping))]), predictors)
   }
+})
+
+# tam#41427 F3: rows dropped for a missing target are not sampling.
+test_that("NA target rows are not reported as sampled, only max_nrow sampling is", {
+  set.seed(5)
+  n <- 90
+  dat <- data.frame(target = rnorm(n), x = rnorm(n), z = rnorm(n))
+  dat$target[c(3, 10, 22, 40, 41, 77)] <- NA
+  args <- list(models = "xgboost", test_rate = 0.2, cv_folds = 2, trials_per_model = 0,
+               automatic_features = character(0), feature_selection = "none", time_limit = 60, seed = 3)
+
+  unsampled <- rlang::exec(exp_auto_fit, df = dat, target = rlang::sym("target"),
+                           x = rlang::sym("x"), z = rlang::sym("z"), !!!args)
+  expect_false(unsampled$sampled)
+  expect_equal(unsampled$settings$rows_total, 90)
+  expect_equal(unsampled$settings$rows_used, 84)
+  expect_equal(unsampled$settings$rows_missing_target, 6)
+
+  sampled <- rlang::exec(exp_auto_fit, df = dat, target = rlang::sym("target"),
+                         x = rlang::sym("x"), z = rlang::sym("z"), !!!args, max_nrow = 60)
+  expect_true(sampled$sampled)
+  expect_equal(sampled$settings$rows_total, 90)
+  expect_equal(sampled$settings$rows_used + sampled$settings$rows_missing_target, 60)
+
+  # Exactly max_nrow rows is not sampling either.
+  exact <- rlang::exec(exp_auto_fit, df = dat, target = rlang::sym("target"),
+                       x = rlang::sym("x"), z = rlang::sym("z"), !!!args, max_nrow = 90)
+  expect_false(exact$sampled)
+})
+
+# tam#41427 F6: a Date / datetime target is not a classification label.
+test_that("exp_auto_fit rejects a Date or datetime target with a clear message", {
+  dat <- data.frame(x = rnorm(30), z = rnorm(30))
+  dat$when <- as.Date("2024-01-01") + seq_len(30)
+  expect_error(exp_auto_fit(dat, when, x, z, models = "xgboost"), "Date or datetime")
+  dat$when <- as.POSIXct("2024-01-01 00:00:00", tz = "UTC") + 3600 * seq_len(30)
+  expect_error(exp_auto_fit(dat, when, x, z, models = "xgboost"), "Date or datetime")
 })

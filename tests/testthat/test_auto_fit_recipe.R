@@ -31,16 +31,15 @@ run_recipe_auto_fit <- function(dat, model, target = "y", max_nrow = 50000, ...)
   )
 }
 
-# Replays a recipe the way tam does and returns the test score of the recipe's metric column.
+# Replays a recipe the way tam does and returns the test score of the recipe's metric column:
+# the RAW data frame and the split WITH prepare go to the model, which prepares the data itself.
 replay_recipe <- function(dat, target, json) {
   recipe <- jsonlite::fromJSON(json, simplifyVector = FALSE)
-  prepare <- recipe$split$prepare
-  prepared <- auto_fit_prepare_data(dat, !!rlang::sym(target), max_nrow = prepare$max_nrow, seed = prepare$seed)
+  expect_false(is.null(recipe$split$prepare))
   split <- recipe$split
-  split$prepare <- NULL # tam sends the split without prepare, which is its own step.
   args <- recipe$args[!vapply(recipe$args, is.null, logical(1))]
   model_df <- rlang::exec(
-    get(recipe[["function"]], mode = "function"), df = prepared, target = rlang::sym(target),
+    get(recipe[["function"]], mode = "function"), df = dat, target = rlang::sym(target),
     !!!lapply(AUTO_FIT_RECIPE_PREDICTORS, rlang::sym), !!!args,
     split = as.character(jsonlite::toJSON(split, auto_unbox = TRUE, digits = I(17))),
     features = as.character(jsonlite::toJSON(recipe$features, auto_unbox = TRUE, digits = I(17)))
@@ -189,10 +188,8 @@ test_that("catboost recipes replay the engine's holdout fit, unsampled and sampl
     json <- auto_fit_recipe_args(result, winner)
     recipe <- jsonlite::fromJSON(json, simplifyVector = FALSE)
     expect_equal(recipe$args$od_wait, 20)
-    prepared <- auto_fit_prepare_data(dat, y, max_nrow = recipe$split$prepare$max_nrow, seed = recipe$split$prepare$seed)
     split <- recipe$split
-    split$prepare <- NULL
-    model_df <- rlang::exec(exp_catboost, df = prepared, target = rlang::sym("y"), !!!pred_syms,
+    model_df <- rlang::exec(exp_catboost, df = dat, target = rlang::sym("y"), !!!pred_syms,
                             !!!recipe$args[!vapply(recipe$args, is.null, logical(1))],
                             split = as.character(jsonlite::toJSON(split, auto_unbox = TRUE, digits = I(17))),
                             features = as.character(jsonlite::toJSON(recipe$features, auto_unbox = TRUE, digits = I(17))))
@@ -231,7 +228,84 @@ test_that("the model functions take split and features as JSON text and as lists
     expect_error(rlang::exec(score, fn, "[1, 2]", NULL, !!!fns[[fn_name]]), "split JSON must be an object")
     expect_error(rlang::exec(score, fn, split_json, "{\"name\": \"a\"}", !!!fns[[fn_name]]),
                  "features JSON must be an array")
-    expect_error(rlang::exec(score, fn, "{\"method\": \"random\", \"prepare\": {\"max_nrow\": 10}}", NULL,
-                             !!!fns[[fn_name]]), "Unknown split field")
+    expect_error(rlang::exec(score, fn, "{\"method\": \"random\", \"prepare\": {\"max_nrow\": 0, \"seed\": 1}}", NULL,
+                             !!!fns[[fn_name]]), "split\\$prepare")
+    expect_error(rlang::exec(score, fn, "{\"method\": \"random\", \"prepare\": {\"seed\": 1}}", NULL,
+                             !!!fns[[fn_name]]), "split\\$prepare")
   }
+})
+
+# A split with prepare makes the model prepare the data itself (tam#41427 D18): the same
+# rows, split and score as the engine, on the raw frame the user's step produces.
+model_fns <- function() {
+  fns <- list(exp_xgboost = list(nrounds = 20), calc_feature_imp = list(ntree = 50))
+  if (requireNamespace("lightgbm", quietly = TRUE)) fns$exp_lightgbm <- list(nrounds = 20)
+  if (requireNamespace("catboost", quietly = TRUE)) fns$exp_catboost <- list(iterations = 20)
+  fns
+}
+
+test_that("split$prepare equals preparing the data first, for every model and split method", {
+  dat <- auto_fit_recipe_data()
+  splits <- list(
+    list(method = "random", test_rate = 0.25, seed = 3),
+    list(method = "stratified", test_rate = 0.25, seed = 3),
+    list(method = "ordered", test_rate = 0.25),
+    list(method = "group", test_rate = 0.25, seed = 3, group_col = RECIPE_GROUP),
+    list(method = "column", split_col = "is_test")
+  )
+  for (fn_name in names(model_fns())) {
+    fn <- get(fn_name, mode = "function")
+    for (split in splits) {
+      target <- if (split$method == "stratified") "won" else "y"
+      for (max_nrow in c(50000, 150)) {
+        prepared <- auto_fit_prepare_data(dat, !!rlang::sym(target), max_nrow = max_nrow, seed = 5)
+        fit <- function(df, split) {
+          model_df <- rlang::exec(fn, df = df, target = rlang::sym(target), !!!rlang::syms(AUTO_FIT_RECIPE_PREDICTORS),
+                                  split = as.character(jsonlite::toJSON(split, auto_unbox = TRUE, digits = I(17))),
+                                  seed = 5, !!!model_fns()[[fn_name]])
+          evaluation <- suppressWarnings(rf_evaluation_training_and_test(model_df))
+          list(model_df = model_df, score = evaluation$root_mean_square_error[evaluation$is_test_data %in% TRUE])
+        }
+        with_prepare <- fit(dat, c(split, list(prepare = list(max_nrow = max_nrow, seed = 5))))
+        by_hand <- fit(prepared, split)
+        label <- paste(fn_name, split$method, max_nrow)
+        expect_identical(with_prepare$score, by_hand$score, label = label)
+        # .row_id is neither a predictor nor an output column.
+        source_data <- with_prepare$model_df$source.data[[1]]
+        expect_true(is.data.frame(source_data) && nrow(source_data) > 0, label = label)
+        expect_false(".row_id" %in% colnames(source_data), label = label)
+        expect_false(".row_id" %in% colnames(suppressWarnings(rf_importance(with_prepare$model_df))), label = label)
+      }
+    }
+  }
+})
+
+test_that("split$prepare removes NA targets and samples once, and a split without prepare is unchanged", {
+  dat <- auto_fit_recipe_data()
+  split_json <- "{\"method\":\"random\",\"test_rate\":0.25,\"seed\":3}"
+  prep_json <- "{\"method\":\"random\",\"test_rate\":0.25,\"seed\":3,\"prepare\":{\"max_nrow\":100,\"seed\":9}}"
+  run <- function(df, split) {
+    exp_xgboost(df, y, x, z, nrounds = 10, split = split, seed = 5)
+  }
+  m <- run(dat, prep_json)
+  # Prepare samples 100 of the rows, then drops the NA targets among them (the engine's order); the model's own 50000 does not resample.
+  expect_equal(nrow(m$source.data[[1]]), nrow(auto_fit_prepare_data(dat, y, max_nrow = 100, seed = 9)))
+  expect_lt(nrow(m$source.data[[1]]), 100)
+  expect_false(anyNA(m$source.data[[1]]$y))
+  # Without prepare the model sees exactly the rows it is given, as before.
+  clean <- dat[!is.na(dat$y), , drop = FALSE]
+  expect_equal(nrow(run(clean, split_json)$source.data[[1]]), nrow(clean))
+  # NA targets stay for the model to drop on its own when there is no prepare.
+  expect_identical(run(dat, split_json)$source.data[[1]], run(clean, split_json)$source.data[[1]])
+  expect_false(".row_id" %in% colnames(m$source.data[[1]]))
+})
+
+test_that("a model trained with split$prepare predicts new data without sampling", {
+  dat <- auto_fit_recipe_data()
+  prep_json <- "{\"method\":\"random\",\"test_rate\":0.25,\"seed\":3,\"prepare\":{\"max_nrow\":100,\"seed\":9}}"
+  model_df <- exp_xgboost(dat, y, x, z, nrounds = 10, split = prep_json, seed = 5)
+  new_data <- dat[1:200, c("x", "z")]
+  predicted <- add_prediction(new_data, model_df = model_df)
+  expect_equal(nrow(predicted), 200)
+  expect_false(".row_id" %in% colnames(predicted))
 })

@@ -540,3 +540,30 @@ test_that("lightgbm test-set learning curve varies per iteration when validation
   train_col <- grep("^train_", colnames(elog), value = TRUE)
   expect_gt(length(unique(elog[[train_col]])), 1)
 })
+
+# tam#41427 F2: the inner validation slice of exp_lightgbm (watchlist_rate) must hold both classes, as for exp_xgboost.
+test_that("exp_lightgbm with watchlist_rate keeps both classes in the validation slice", {
+  set.seed(11)
+  n <- 190
+  df <- data.frame(x1 = rnorm(n), x2 = rnorm(n), y = c(rep(TRUE, 8), rep(FALSE, n - 8)))
+  df <- df[sample(n), ]
+  slices <- list()
+  original <- exploratory:::watchlist_validation_index
+  testthat::local_mocked_bindings(watchlist_validation_index = function(y, ...) {
+    index <- original(y, ...)
+    slices[[length(slices) + 1]] <<- list(y = y, index = index)
+    index
+  }, .package = "exploratory")
+  for (seed in 1:6) {
+    model_df <- suppressWarnings(suppressMessages(exp_lightgbm(df, y, x1, x2, seed = seed, watchlist_rate = 0.1,
+                                                               early_stopping_rounds = 20, score_only = TRUE, test_rate = 0.2)))
+    expect_equal(nrow(model_df), 1)
+    expect_s3_class(model_df$model[[1]], "lightgbm_binary")
+  }
+  expect_length(slices, 6)
+  for (slice in slices) {
+    expect_false(is.null(slice$index))
+    expect_gte(length(unique(slice$y[slice$index])), 2)
+    expect_gte(length(unique(slice$y[-slice$index])), 2)
+  }
+})
