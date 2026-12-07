@@ -72,11 +72,16 @@ auto_fit_recipe <- function(x, candidate) {
 
 #' The model call that reproduces an Auto Fit candidate
 #'
-#' "Create analytics" from a leaderboard row runs auto_fit_prepare_data() with
-#' split$prepare on the data given to exp_auto_fit, then calls `function` on the result
-#' with the predictors, args, split (without prepare) and features. That fit trains and
-#' tests on the rows the engine's holdout fit used, with the same settings and seed, so it
-#' reproduces the candidate's holdout score (tam#41427 AC4).
+#' "Create analytics" from a leaderboard row calls `function` on the data given to
+#' exp_auto_fit, as it is, with the predictors, args, split (including prepare) and
+#' features. The model function sees split$prepare and runs the same data preparation as
+#' exp_auto_fit (auto_fit_prepare_data: seeded sampling to max_nrow, rows with an NA target
+#' removed) before it resolves the split, so no separate preparation step is needed. That fit
+#' trains and tests on the rows the engine's holdout fit used, with the same settings and
+#' seed, so it reproduces the candidate's holdout score (tam#41427 AC4, D18).
+#' The model functions that understand split$prepare are exp_xgboost, exp_lightgbm,
+#' exp_catboost and calc_feature_imp; an older exploratory package rejects it as an unknown
+#' split field (see auto_fit_prepare_in_model).
 #'
 #' @param x An exp_auto_fit result.
 #' @param candidate A candidate_index of x's leaderboard (not a leaderboard row position).
@@ -88,7 +93,7 @@ auto_fit_recipe <- function(x, candidate) {
 #'       holdout fit), nrounds_fixed, watchlist_rate and early_stopping_rounds (od_wait for
 #'       CatBoost) for the boosters, and the round count and learning rate even at their defaults.
 #'     \item split: method, test_rate, seed, group_col or split_col, and prepare
-#'       (max_nrow and seed for auto_fit_prepare_data).
+#'       (max_nrow and seed). Pass it to the model whole, prepare included.
 #'     \item features: the automatic feature definitions, [] for none.
 #'     \item expected: metric, column (of rf_evaluation_training_and_test) and holdout_score,
 #'       which is null except for the winner.
@@ -103,7 +108,7 @@ auto_fit_recipe_args <- function(x, candidate) {
 
 #' Take a model's split or features argument as a list or as JSON text.
 #'
-#' tam sends both as JSON text (the recipe's split without prepare, and its features).
+#' tam sends both as JSON text (the recipe's split, prepare included, and its features).
 #' An empty features array is NULL, which is how the engine passes "no features".
 #' @param value NULL, a list, or one string of JSON.
 #' @param arg "split" or "features", for the error messages.
@@ -142,3 +147,11 @@ json_array_to_vector <- function(value) {
     value
   }
 }
+
+#' Whether this exploratory package runs split$prepare inside the model functions.
+#'
+#' tam calls this before it creates an analytics from a leaderboard row: when it is absent
+#' (an older package) tam keeps the older flow with a separate preparation step.
+#' @return TRUE.
+#' @export
+auto_fit_prepare_in_model <- function() TRUE

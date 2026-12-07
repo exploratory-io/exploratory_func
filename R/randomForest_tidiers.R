@@ -2312,7 +2312,9 @@ importance_ranger <- function(model) {
 
 #' Get feature importance for multi class classification using randomForest
 #' @param split Split spec for resolve_test_index() (method, test_rate, seed, group_col, split_col,
-#'   test_row_ids). NULL (default) keeps the test_rate / test_split_type / seed behavior.
+#'   test_row_ids, prepare). NULL (default) keeps the test_rate / test_split_type / seed behavior.
+#'   prepare = list(max_nrow, seed) first runs Auto Fit's data preparation (auto_fit_prepare_data: seeded
+#'   sampling, rows with an NA target removed) on df, then resolves the split on the prepared rows.
 #' @param score_only If TRUE, skip variable importance, partial dependence, Boruta (for Auto Fit CV folds).
 #'   Predictions and the test score are the same as with FALSE. The model stores the flag as model$score_only.
 #' @param features NULL, or a feature spec (a list of feature definitions, see fit_feature_spec). The spec is
@@ -2364,6 +2366,9 @@ calc_feature_imp <- function(df,
     stop("test_rate must be less than 1")
   }
   split <- parse_model_spec_arg(split, "split") # tam sends split and features as JSON text.
+  prepared_input <- apply_split_prepare(df, split, tidyselect::vars_select(names(df), !!rlang::enquo(target))) # split$prepare: Auto Fit's data preparation (tam#41427).
+  df <- prepared_input$df
+  split <- prepared_input$split
   features <- parse_model_spec_arg(features, "features")
   split <- validate_split(split, test_rate, data = df)
   test_mode <- split_test_mode(split, test_rate)
