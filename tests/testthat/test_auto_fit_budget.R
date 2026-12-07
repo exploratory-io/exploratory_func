@@ -91,13 +91,15 @@ test_that("the time limit stops a long native fit of each model (AC8)", {
     xgboost = list(nrounds = 20000, eta = 0.0005, max_depth = 10),
     lightgbm = list(nrounds = 20000, learning_rate = 0.0005, num_leaves = 255),
     catboost = list(iterations = 20000, learning_rate = 0.0005, depth = 10),
-    random_forest = list(ntree = 20000)
+    # ranger is not interrupted, only capped when the requested trees do not fit in the budget.
+    # A fast box fits 20,000 trees inside the limit, so ask for far more than any box can.
+    random_forest = list(ntree = 1000000)
   )
   testthat::local_mocked_bindings(
     auto_fit_random_params = function(model_name, predictor_cols, seed) slow_params[[model_name]],
     .package = "exploratory")
   for (model_name in names(slow_params)) {
-    # The 20,000-round (tree) search candidate is far longer than any limit here, while the
+    # The search candidate (20,000 rounds, 1,000,000 trees) is far longer than any limit here, while the
     # baseline is small: ranger's baseline cannot be interrupted while it is running.
     dat <- budget_test_data(if (model_name == "random_forest") 2000 else 6000)
     # The limit follows this box's speed: a busy CI node ran the baseline of one model past
