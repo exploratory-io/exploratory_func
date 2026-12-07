@@ -11,7 +11,8 @@
 
 AUTO_FIT_TIDY_TYPES <- c("leaderboard", "recipe", "model_best", "history", "fold_scores",
                          "features", "feature_effect", "winner_importance", "winner_params",
-                         "winner_metrics", "settings", "target_distribution", "checks", "summary_numbers")
+                         "winner_metrics", "winner_model_metrics", "settings", "target_distribution", "checks",
+                         "summary_numbers")
 AUTO_FIT_LANGUAGES <- c("en", "ja")
 
 # Raw name -> pretty name, in output order, per type.
@@ -58,6 +59,30 @@ AUTO_FIT_EVALUATION_LABELS <- c(root_mean_square_error = "RMSE", mean_absolute_e
                                 balanced_accuracy = "Balanced Accuracy", macro_auc = "Macro AUC",
                                 micro_f_score = "Micro F1 Score", macro_f_score = "Macro F1 Score",
                                 mean_absolute_percentage_error = "MAPE")
+# The winner_model_metrics columns (the model analytics' Model Metrics table): pretty name -> raw name.
+# The column set depends on the target type, so this is not an AUTO_FIT_TIDY_COLUMNS entry; a name
+# that is not here keeps its own text in both forms.
+AUTO_FIT_MODEL_METRICS_RAW <- c(
+  "Data Type" = "data_type", "ROC AUC" = "roc_auc", "PR AUC" = "pr_auc", "F1 Score" = "f_score",
+  "Balanced Accuracy" = "balanced_accuracy", "Accuracy Rate" = "accuracy_rate",
+  "Misclass. Rate" = "misclassification_rate", "Precision" = "precision", "Recall" = "recall",
+  "Specificity" = "specificity", "Rows (TRUE)" = "n_true", "Rows (FALSE)" = "n_false", "Rows" = "n",
+  "R Squared" = "r_squared", "RMSE" = "root_mean_square_error", "MAE" = "mean_absolute_error",
+  "Mean Error" = "mean_error", "Micro-Averaged F Score" = "micro_f_score",
+  "Macro-Averaged F Score" = "macro_f_score", "Macro ROC AUC" = "macro_roc_auc", "Macro PR AUC" = "macro_pr_auc")
+# Japanese headers of winner_model_metrics: the words tam's UILabel.ja gives the same column names
+# (ANALYTICS.UI.*), so the table reads like the model analytics'. Data Type keeps its name and its
+# Training / Test values: tam translates them (translateTargetColumns).
+AUTO_FIT_MODEL_METRICS_JA <- c(
+  "ROC AUC" = "ROC AUC", "PR AUC" = "PR AUC", "F1 Score" = "F1\u30b9\u30b3\u30a2",
+  "Balanced Accuracy" = "\u5747\u8861\u6b63\u89e3\u7387", "Accuracy Rate" = "\u6b63\u89e3\u7387",
+  "Misclass. Rate" = "\u8aa4\u5206\u985e\u7387", "Precision" = "\u9069\u5408\u7387 (Precision)",
+  "Recall" = "\u518d\u73fe\u7387 (Recall)", "Specificity" = "\u7279\u7570\u5ea6 (Specificity)",
+  "Rows (TRUE)" = "\u884c\u6570 (TRUE)", "Rows (FALSE)" = "\u884c\u6570 (FALSE)", "Rows" = "\u884c\u6570",
+  "R Squared" = "R2\u4e57", "RMSE" = "\u4e8c\u4e57\u5e73\u5747\u5e73\u65b9\u6839\u8aa4\u5dee", "MAE" = "MAE",
+  "Mean Error" = "\u5e73\u5747\u8aa4\u5dee", "Micro-Averaged F Score" = "F\u5024 (\u30de\u30a4\u30af\u30ed\u5e73\u5747)",
+  "Macro-Averaged F Score" = "\u30de\u30af\u30edF1\u30b9\u30b3\u30a2", "Macro ROC AUC" = "\u30de\u30af\u30edROC AUC",
+  "Macro PR AUC" = "\u30de\u30af\u30edPR AUC")
 # Evaluation columns that are counts or flags, not metrics.
 AUTO_FIT_EVALUATION_SKIP <- c("n", "n_true", "n_false", "is_test_data")
 
@@ -142,7 +167,7 @@ auto_fit_model_label <- function(model, language = "en") {
 #' @param x An auto_fit_result from exp_auto_fit() or auto_fit_partial_result(), or a
 #'   one-row model data frame whose model column holds one.
 #' @param type One of leaderboard, recipe, model_best, history, fold_scores, features,
-#'   feature_effect, winner_importance, winner_params, winner_metrics, settings,
+#'   feature_effect, winner_importance, winner_params, winner_metrics, winner_model_metrics, settings,
 #'   target_distribution, checks, summary_numbers.
 #' @param pretty.name TRUE gives the report column names ("CV Score"); FALSE the raw field
 #'   names ("cv_score"). The leaderboard's hidden columns keep their raw names either way.
@@ -151,6 +176,7 @@ auto_fit_model_label <- function(model, language = "en") {
 #' @param candidate recipe: the candidate_index (1-based). NULL means the winner.
 #' @param language "en" (default) or "ja". "ja" makes the text cells of checks (Check, Message),
 #'   settings (Item, and the Value of Metric, Split and Rows sampled), winner_metrics (Metric),
+#'   winner_model_metrics (the metric column names; Data Type and its Training / Test values stay English),
 #'   features (Kind, Description,
 #'   Status), winner_params (the rounds Setting and the none / default texts) and
 #'   summary_numbers (label, value_text) Japanese. Numbers keep their format, and the codes
@@ -176,11 +202,13 @@ tidy_auto_fit <- function(x, type = "leaderboard", pretty.name = TRUE, top_n = N
     winner_importance = auto_fit_tidy_winner_importance(x),
     winner_params = auto_fit_tidy_winner_params(x, language),
     winner_metrics = auto_fit_tidy_winner_metrics(x, pretty.name, language),
+    winner_model_metrics = auto_fit_tidy_winner_model_metrics(x, pretty.name, language),
     settings = auto_fit_tidy_settings(x, language, data_frame),
     target_distribution = auto_fit_tidy_target_distribution(x),
     checks = auto_fit_tidy_checks(x, language),
     summary_numbers = auto_fit_tidy_summary_numbers(x, language)
   )
+  if (type == "winner_model_metrics") return(out) # Its columns depend on the target type.
   columns <- AUTO_FIT_TIDY_COLUMNS[[type]]
   out <- as.data.frame(out, stringsAsFactors = FALSE)[, names(columns), drop = FALSE]
   rownames(out) <- NULL
@@ -569,6 +597,40 @@ auto_fit_tidy_winner_metrics <- function(x, pretty.name, language = "en") {
              test = vapply(cols, function(col) value_of(test, col, function(v) v[[1]]), numeric(1), USE.NAMES = FALSE),
              cv_mean_sd = auto_fit_mean_sd_text(cv_mean, cv_sd),
              stringsAsFactors = FALSE)
+}
+
+#' The winner's Model Metrics table, wide like the model analytics' (tam#41427): one row for Training
+#' and one for Test, a column per metric. Data Type first, then the metrics in the order of
+#' rf_evaluation_training_and_test(pretty.name = TRUE, report_metrics = TRUE) as the templates arrange
+#' them. pretty.name = FALSE gives the raw evaluation names (data_type, roc_auc, ...). A result without
+#' the training rows (made before they were kept) gives the Test row from winner$metrics; a run
+#' with no test rows has no winner evaluation and gives no rows.
+#' @noRd
+auto_fit_tidy_winner_model_metrics <- function(x, pretty.name, language = "en") {
+  out <- x$winner$model_metrics
+  if (is.null(out) || nrow(out) == 0) out <- auto_fit_test_row_as_model_metrics(x$winner$metrics)
+  if (is.null(out) || nrow(out) == 0) {
+    out <- data.frame(`Data Type` = character(0), check.names = FALSE, stringsAsFactors = FALSE)
+  }
+  out <- as.data.frame(out, stringsAsFactors = FALSE)
+  # pretty.name = FALSE gives the raw names; Japanese headers are pretty names.
+  lookup <- if (!pretty.name) AUTO_FIT_MODEL_METRICS_RAW else if (identical(language, "ja")) AUTO_FIT_MODEL_METRICS_JA else character(0)
+  new_names <- vapply(names(out), function(col) if (col %in% names(lookup)) lookup[[col]] else col, character(1), USE.NAMES = FALSE)
+  names(out) <- new_names
+  rownames(out) <- NULL
+  out
+}
+
+#' The Test row of an older result (raw evaluation names, no training row) in the pretty names of the Model
+#' Metrics table. The run's AUC is the "ROC AUC" column; the counts and the flag are not metrics but
+#' Rows, Rows (TRUE) and Rows (FALSE) are columns of the table.
+#' @noRd
+auto_fit_test_row_as_model_metrics <- function(test) {
+  if (is.null(test) || nrow(test) == 0) return(NULL)
+  pretty_of <- c(stats::setNames(names(AUTO_FIT_MODEL_METRICS_RAW), AUTO_FIT_MODEL_METRICS_RAW), auc = "ROC AUC")
+  test <- as.data.frame(test, stringsAsFactors = FALSE)[1, setdiff(names(test), "is_test_data"), drop = FALSE]
+  names(test) <- vapply(names(test), function(col) if (col %in% names(pretty_of)) pretty_of[[col]] else col, character(1), USE.NAMES = FALSE)
+  cbind(`Data Type` = "Test", test, stringsAsFactors = FALSE)
 }
 
 #' "mean \u00b1 SD" with three decimals and thousands separators (PRD 12.1: 0.858 \u00b1 0.006); the mean alone when the SD is missing, NA without a mean.

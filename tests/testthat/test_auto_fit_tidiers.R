@@ -534,6 +534,92 @@ test_that("winner_metrics: the run's metric first, CV mean and sd against the te
                    c("0.500 \u00b1 0.040", "12.346", NA, "21,656.865 \u00b1 1,085.567"))
 })
 
+# The Model Metrics table of the model analytics (tam exp_xgboost / exp_lightgbm / exp_catboost summary_table),
+# per target type: rf_evaluation_training_and_test(pretty.name = TRUE, report_metrics = TRUE), Balanced Accuracy
+# after PR AUC, F1 Score after Misclass. Rate, Average Precision dropped.
+MODEL_METRICS_COLUMNS <- list(
+  numeric = c("Data Type", "R Squared", "RMSE", "Rows", "MAE", "Mean Error"),
+  logical = c("Data Type", "ROC AUC", "PR AUC", "Balanced Accuracy", "Accuracy Rate", "Misclass. Rate", "F1 Score",
+              "Precision", "Recall", "Specificity", "Rows (TRUE)", "Rows (FALSE)", "Rows"),
+  multiclass = c("Data Type", "Micro-Averaged F Score", "Macro-Averaged F Score", "Accuracy Rate", "Misclass. Rate", "Rows",
+                 "Balanced Accuracy", "Macro ROC AUC", "Macro PR AUC")
+)
+MODEL_METRICS_RUN_COLUMN <- c(numeric = "RMSE", logical = "ROC AUC", multiclass = "Accuracy Rate")
+
+test_that("winner_model_metrics: a Training row and a Test row, a column per metric, as the model analytics' Model Metrics", {
+  for (target_type in names(TIDIER_RESULTS)) {
+    x <- TIDIER_RESULTS[[target_type]]
+    out <- tidy_auto_fit(x, type = "winner_model_metrics")
+    expect_identical(names(out), MODEL_METRICS_COLUMNS[[target_type]], info = target_type)
+    expect_identical(out[["Data Type"]], c("Training", "Test"), info = target_type)
+    expect_true(all(vapply(out[-1], is.numeric, logical(1))), info = target_type)
+    # The Test row is the winner's holdout evaluation: the leaderboard's holdout score is its run metric.
+    expect_equal(out[[MODEL_METRICS_RUN_COLUMN[[target_type]]]][[2]], x$winner$score, info = target_type)
+    holdout_rows <- length(x$holdout_row_ids)
+    # Rows are the rows the model could predict (a row with a missing predictor value is not counted).
+    expect_true(out$Rows[[1]] > 0 && out$Rows[[1]] <= x$settings$rows_used - holdout_rows, info = target_type)
+    expect_true(out$Rows[[2]] > 0 && out$Rows[[2]] <= holdout_rows, info = target_type)
+    # The raw leaderboard path is unchanged: metrics is still the Test row only.
+    expect_identical(nrow(x$winner$metrics), 1L)
+  }
+})
+
+test_that("winner_model_metrics: pretty.name = FALSE gives the raw evaluation names, with the same numbers", {
+  for (target_type in names(TIDIER_RESULTS)) {
+    x <- TIDIER_RESULTS[[target_type]]
+    pretty <- tidy_auto_fit(x, type = "winner_model_metrics", pretty.name = TRUE)
+    raw <- tidy_auto_fit(x, type = "winner_model_metrics", pretty.name = FALSE)
+    expect_identical(names(raw), unname(vapply(names(pretty), function(col) AUTO_FIT_MODEL_METRICS_RAW[[col]], character(1))), info = target_type)
+    expect_identical(unname(as.list(raw)), unname(as.list(pretty)), info = target_type)
+  }
+  expect_identical(names(tidy_auto_fit(TIDIER_RESULTS$logical, type = "winner_model_metrics", pretty.name = FALSE))[1:3],
+                   c("data_type", "roc_auc", "pr_auc"))
+})
+
+test_that("winner_model_metrics: language ja words the metric columns, with the same numbers; Data Type stays for tam to translate", {
+  for (target_type in names(TIDIER_RESULTS)) {
+    x <- TIDIER_RESULTS[[target_type]]
+    en <- tidy_auto_fit(x, type = "winner_model_metrics")
+    ja <- tidy_auto_fit(x, type = "winner_model_metrics", language = "ja")
+    expect_identical(en, tidy_auto_fit(x, type = "winner_model_metrics", language = "en"))
+    expect_identical(unname(as.list(ja)), unname(as.list(en)), info = target_type)
+    expect_identical(names(ja)[[1]], "Data Type")
+    expect_true(all(names(en)[-1] %in% names(AUTO_FIT_MODEL_METRICS_JA)), info = target_type) # Every metric has a Japanese header.
+    expect_identical(tidy_auto_fit(x, type = "winner_model_metrics", pretty.name = FALSE, language = "ja"),
+                     tidy_auto_fit(x, type = "winner_model_metrics", pretty.name = FALSE))
+  }
+  expect_identical(names(tidy_auto_fit(TIDIER_RESULTS$numeric, type = "winner_model_metrics", language = "ja")),
+                   c("Data Type", "R2\u4e57", "\u4e8c\u4e57\u5e73\u5747\u5e73\u65b9\u6839\u8aa4\u5dee", "\u884c\u6570", "MAE", "\u5e73\u5747\u8aa4\u5dee"))
+  expect_true(all(names(AUTO_FIT_MODEL_METRICS_JA) %in% names(AUTO_FIT_MODEL_METRICS_RAW)))
+})
+
+test_that("winner_model_metrics: a result without the training rows gives the Test row only", {
+  for (target_type in names(TIDIER_RESULTS)) {
+    x <- TIDIER_RESULTS[[target_type]]
+    x$winner$model_metrics <- NULL # A result made before the training rows were kept.
+    out <- tidy_auto_fit(x, type = "winner_model_metrics")
+    expect_identical(nrow(out), 1L)
+    expect_identical(out[["Data Type"]], "Test")
+    expect_identical(names(out)[[1]], "Data Type")
+    expect_true(all(vapply(out[-1], is.numeric, logical(1))))
+    expect_false(any(c("is_test_data", "data_type") %in% names(out)))
+    expect_equal(out[[MODEL_METRICS_RUN_COLUMN[[target_type]]]], x$winner$score, info = target_type)
+  }
+})
+
+test_that("winner_model_metrics: no test rows, no winner evaluation: no rows, the Data Type column only", {
+  x <- TIDIER_RESULTS$numeric
+  x$winner <- list(score = NA_real_, metrics = data.frame(), model_metrics = data.frame())
+  out <- tidy_auto_fit(x, type = "winner_model_metrics")
+  expect_identical(names(out), "Data Type")
+  expect_identical(nrow(out), 0L)
+  x$winner <- NULL # A partial result.
+  expect_identical(nrow(tidy_auto_fit(x, type = "winner_model_metrics")), 0L)
+  expect_identical(names(tidy_auto_fit(x, type = "winner_model_metrics", pretty.name = FALSE)), "data_type")
+  holdout <- auto_fit_evaluate_holdout(data.frame(), "y", "x", list(), numeric(0), AUTO_FIT_METRICS$rmse)
+  expect_identical(nrow(holdout$model_metrics), 0L)
+})
+
 test_that("settings: the run's settings in report order", {
   for (target_type in names(TIDIER_RESULTS)) {
     x <- TIDIER_RESULTS[[target_type]]
