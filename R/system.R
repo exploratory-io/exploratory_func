@@ -3871,16 +3871,21 @@ searchAndReadExcelFiles <- function(folder, forPreview = FALSE, pattern = "", sh
   if (!dir.exists(folder)) {
     stop(paste0('EXP-DATASRC-2 :: ', jsonlite::toJSON(folder), ' :: The folder does not exist.')) # TODO: escape folder name.
   }
+  # The folder path is spliced into a regex below so that the match is anchored to the full
+  # path. It is literal filesystem text, not a user-authored regex, so any regex metacharacter
+  # it happens to contain (e.g. parentheses in "...(#537)...") must be escaped first, or it
+  # silently changes what the pattern matches and the folder's own files stop matching (tam#41254).
+  escaped_folder <- escape_regex_literal(as.character(fs::fs_path(folder)))
   if (stringr::str_starts(pattern, "\\^")) {
     # If the pattern starts with "^", it needs to replace the "^" with a folder since the pattern match is done with the full path
-    pattern <- paste0(fs::fs_path(folder), "/", stringr::str_sub(pattern, start = 2,))
+    pattern <- paste0(escaped_folder, "/", stringr::str_sub(pattern, start = 2,))
   } else if (pattern != "" && stringr::str_starts(pattern, "\\*")) {
     # Glob-style pattern (e.g., "*.xls|*.xlsx|*.xlsm") - convert to regex
     pattern <- glob_to_regex(pattern)
-    pattern <- paste0(fs::fs_path(folder), "/", pattern)
+    pattern <- paste0(escaped_folder, "/", pattern)
   } else if (pattern != "") {
     # For the "contains" and "ends with" cases, make sure to set the folder so that it only matches with file names.
-    pattern <- paste0(fs::fs_path(folder), "/.*", pattern)
+    pattern <- paste0(escaped_folder, "/.*", pattern)
   }
   files <- fs::dir_ls(path = folder)
   if (pattern != "") {
@@ -4132,16 +4137,21 @@ searchAndReadDelimFiles <- function(folder, pattern = "", forPreview = FALSE, de
   if (!dir.exists(folder)) {
     stop(paste0('EXP-DATASRC-2 :: ', jsonlite::toJSON(folder), ' :: The folder does not exist.')) # TODO: escape folder name.
   }
+  # The folder path is spliced into a regex below so that the match is anchored to the full
+  # path. It is literal filesystem text, not a user-authored regex, so any regex metacharacter
+  # it happens to contain (e.g. parentheses in "...(#537)...") must be escaped first, or it
+  # silently changes what the pattern matches and the folder's own files stop matching (tam#41254).
+  escaped_folder <- escape_regex_literal(as.character(fs::fs_path(folder)))
   if (stringr::str_starts(pattern, "\\^")) {
     # If the pattern starts with "^", it needs to replace the "^" with a folder since the pattern match is done with the full path
-    pattern <- paste0(fs::fs_path(folder), "/", stringr::str_sub(pattern, start = 2,))
+    pattern <- paste0(escaped_folder, "/", stringr::str_sub(pattern, start = 2,))
   } else if (pattern != "" && stringr::str_starts(pattern, "\\*")) {
     # Glob-style pattern (e.g., "*.csv|*.tsv") - convert to regex
     pattern <- glob_to_regex(pattern)
-    pattern <- paste0(fs::fs_path(folder), "/", pattern)
+    pattern <- paste0(escaped_folder, "/", pattern)
   } else if (pattern != "") {
     # For the "contains" and "ends with" cases, make sure to set the folder so that it only matches with file names.
-    pattern <- paste0(fs::fs_path(folder), "/.*", pattern)
+    pattern <- paste0(escaped_folder, "/.*", pattern)
   }
   files <- fs::dir_ls(path = folder)
   if (pattern != "") {
@@ -4454,16 +4464,21 @@ searchAndReadParquetFiles <- function(folder, forPreview = FALSE, pattern, files
   if (!dir.exists(folder)) {
     stop(paste0('EXP-DATASRC-2 :: ', jsonlite::toJSON(folder), ' :: The folder does not exist.')) # TODO: escape folder name.
   }
+  # The folder path is spliced into a regex below so that the match is anchored to the full
+  # path. It is literal filesystem text, not a user-authored regex, so any regex metacharacter
+  # it happens to contain (e.g. parentheses in "...(#537)...") must be escaped first, or it
+  # silently changes what the pattern matches and the folder's own files stop matching (tam#41254).
+  escaped_folder <- escape_regex_literal(as.character(fs::fs_path(folder)))
   if (stringr::str_starts(pattern, "\\^")) {
     # If the pattern starts with "^", it needs to replace the "^" with a folder since the pattern match is done with the full path
-    pattern <- paste0(fs::fs_path(folder), "/", stringr::str_sub(pattern, start = 2,))
+    pattern <- paste0(escaped_folder, "/", stringr::str_sub(pattern, start = 2,))
   } else if (pattern != "" && stringr::str_starts(pattern, "\\*")) {
     # Glob-style pattern (e.g., "*.parquet") - convert to regex
     pattern <- glob_to_regex(pattern)
-    pattern <- paste0(fs::fs_path(folder), "/", pattern)
+    pattern <- paste0(escaped_folder, "/", pattern)
   } else if (pattern != "") {
     # For the "contains" and "ends with" cases, make sure to set the folder so that it only matches with file names.
-    pattern <- paste0(fs::fs_path(folder), "/.*", pattern)
+    pattern <- paste0(escaped_folder, "/.*", pattern)
   }
   files <- fs::dir_ls(path = folder)
   if (pattern != "") {

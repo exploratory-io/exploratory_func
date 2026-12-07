@@ -917,6 +917,125 @@ test_that("searchAndReadExcelFiles supports glob-style patterns", {
   expect_equal(nrow(result), 9)  # 3 rows from each of 3 files
 })
 
+test_that("searchAndReadDelimFiles matches files when the folder path contains regex metacharacters (tam#41254)", {
+  # Reproduces the reported bug: "ファイル指定方法" = "全部" (All) on a folder whose path
+  # contains literal parentheses (e.g. "...\\(#537)\\...") failed with EXP-DATASRC-3
+  # ("no file in the folder that matches") even though the folder had matching CSVs.
+  # The Desktop sends pattern = "*.csv|*.tsv|*.txt|*.text|*.tab" for "All"
+  # (RTranslator.js), which hits the glob branch below. That branch -- like the "^" and
+  # "contains"/"ends with" branches -- spliced the literal folder path into the regex
+  # passed to grep(..., perl = TRUE) without escaping it, so "(#537)" was parsed as a
+  # regex group instead of literal text and no path could match.
+  parent_dir <- tempfile("test_regex_meta_")
+  dir.create(parent_dir)
+  on.exit(unlink(parent_dir, recursive = TRUE))
+
+  test_dir <- file.path(parent_dir, "csv_test(#537)", "input")
+  dir.create(test_dir, recursive = TRUE)
+
+  write.csv(data.frame(a = 1:3, b = 4:6), file.path(test_dir, "data1.csv"), row.names = FALSE)
+  write.csv(data.frame(a = 7:9, b = 10:12), file.path(test_dir, "data2.csv"), row.names = FALSE)
+
+  # "All" (全部): the glob-style branch.
+  result_all <- exploratory::searchAndReadDelimFiles(
+    folder = test_dir,
+    pattern = "*.csv|*.tsv|*.txt|*.text|*.tab",
+    delim = ",",
+    col_names = TRUE
+  )
+  expect_equal(nrow(result_all), 6)  # 3 rows from each of 2 files
+
+  # "Starts with" style: the "^"-prefixed branch.
+  result_starts_with <- exploratory::searchAndReadDelimFiles(
+    folder = test_dir,
+    pattern = "^.*\\.csv$",
+    delim = ",",
+    col_names = TRUE
+  )
+  expect_equal(nrow(result_starts_with), 6)
+
+  # "Contains"/"ends with" style: the plain-substring branch.
+  result_contains <- exploratory::searchAndReadDelimFiles(
+    folder = test_dir,
+    pattern = "data",
+    delim = ",",
+    col_names = TRUE
+  )
+  expect_equal(nrow(result_contains), 6)
+
+  # Sanity check: a folder that genuinely has no matching files still raises
+  # EXP-DATASRC-3, so the fix did not just suppress the error unconditionally.
+  expect_error(
+    exploratory::searchAndReadDelimFiles(folder = test_dir, pattern = "*.xyz", delim = ","),
+    "no file"
+  )
+})
+
+test_that("searchAndReadDelimFiles matches files in a folder path with symbols, spaces, and multibyte characters (tam#41254)", {
+  # Per the project's R-feature convention, stress-test with a name combining spaces,
+  # multibyte (Japanese) characters, and symbols. Windows forbids \ / : * ? " < > | in
+  # file/folder names, so this uses the regex metacharacters that are still legal there.
+  parent_dir <- tempfile("test_regex_meta_stress_")
+  dir.create(parent_dir)
+  on.exit(unlink(parent_dir, recursive = TRUE))
+
+  folder_name <- "航空 会社 !@#$%^&()+[]{}~'_-,.;= 表"
+  test_dir <- file.path(parent_dir, folder_name)
+  dir.create(test_dir, recursive = TRUE)
+
+  write.csv(data.frame(a = 1:2, b = 3:4), file.path(test_dir, "data1.csv"), row.names = FALSE)
+
+  result <- exploratory::searchAndReadDelimFiles(
+    folder = test_dir,
+    pattern = "*.csv|*.tsv|*.txt|*.text|*.tab",
+    delim = ",",
+    col_names = TRUE
+  )
+  expect_equal(nrow(result), 2)
+})
+
+test_that("searchAndReadExcelFiles matches files when the folder path contains regex metacharacters (tam#41254)", {
+  # Same bug shape as searchAndReadDelimFiles, for the Excel sibling. Desktop sends
+  # pattern = "*.xls|*.xlsx|*.xlsm" for "All" (RTranslator.js) -- note glob_to_regex joins
+  # multiple extensions with "|", and "|" has lower precedence than string concatenation,
+  # so the folder prefix below only binds to the FIRST alternative (".../xlsm_test.../*.xls$");
+  # the later alternatives are themselves unaffected by the escaping bug since they are not
+  # folder-prefixed. The "^" and "contains" branches always apply the folder prefix to the
+  # WHOLE pattern, so they are used here to unambiguously exercise the escaping fix.
+  parent_dir <- tempfile("test_regex_meta_excel_")
+  dir.create(parent_dir)
+  on.exit(unlink(parent_dir, recursive = TRUE))
+
+  test_dir <- file.path(parent_dir, "xlsx_test(#537)", "input")
+  dir.create(test_dir, recursive = TRUE)
+
+  openxlsx::write.xlsx(data.frame(a = 1:3, b = 4:6), file.path(test_dir, "data1.xlsx"))
+  openxlsx::write.xlsx(data.frame(a = 7:9, b = 10:12), file.path(test_dir, "data2.xlsx"))
+
+  # "Starts with" style: the "^"-prefixed branch.
+  result_starts_with <- exploratory::searchAndReadExcelFiles(
+    folder = test_dir,
+    pattern = "^.*\\.xlsx$"
+  )
+  expect_equal(nrow(result_starts_with), 6)  # 3 rows from each of 2 files
+
+  # "Contains"/"ends with" style: the plain-substring branch.
+  result_contains <- exploratory::searchAndReadExcelFiles(
+    folder = test_dir,
+    pattern = "data"
+  )
+  expect_equal(nrow(result_contains), 6)
+
+  # "All" (全部): the realistic multi-extension glob the Desktop actually sends. Still
+  # a useful regression check even though (per the precedence note above) this
+  # particular pattern happens to match via an unanchored later alternative.
+  result_all <- exploratory::searchAndReadExcelFiles(
+    folder = test_dir,
+    pattern = "*.xls|*.xlsx|*.xlsm"
+  )
+  expect_equal(nrow(result_all), 6)
+})
+
 test_that("test setTokenInfo and getTokenInfo", {
   # Set a token and retrieve it
   exploratory::setTokenInfo("test_key_1", "test_value_1")
@@ -1280,6 +1399,28 @@ test_that("test searchAndReadParquetFiles", {
     exploratory::searchAndReadParquetFiles(folder = test_dir, pattern = "*.xyz"),
     "no file"
   )
+})
+
+test_that("searchAndReadParquetFiles matches files when the folder path contains regex metacharacters (tam#41254)", {
+  # Same bug shape as searchAndReadDelimFiles, for the Parquet sibling (Desktop sends
+  # pattern = "*.parquet" for "All" -- see RTranslator.js).
+  skip_if_not_installed("arrow")
+
+  parent_dir <- tempfile("test_regex_meta_parquet_")
+  dir.create(parent_dir)
+  on.exit(unlink(parent_dir, recursive = TRUE))
+
+  test_dir <- file.path(parent_dir, "parquet_test(#537)", "input")
+  dir.create(test_dir, recursive = TRUE)
+
+  arrow::write_parquet(data.frame(a = 1:3, b = 4:6), file.path(test_dir, "data1.parquet"))
+  arrow::write_parquet(data.frame(a = 7:9, b = 10:12), file.path(test_dir, "data2.parquet"))
+
+  result <- exploratory::searchAndReadParquetFiles(
+    folder = test_dir,
+    pattern = "*.parquet"
+  )
+  expect_equal(nrow(result), 6)  # 3 rows from each of 2 files
 })
 
 test_that("stripTrailingSemicolon", {
