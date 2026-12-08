@@ -188,7 +188,9 @@ sshTimedOut <- list(output = "ssh: connect to host example.com port 22: Connecti
 sshBroken <- list(output = "command-line: line 0: Bad configuration option: x")
 
 # Replace the OpenSSH commands. The i-th ssh run gets sshAnswers[[i]]. Returns an environment recording the runs.
-fake_openssh <- function(keyscanLines = character(0), sshAnswers = list(), available = c("ssh-keyscan", "ssh"),
+# A server that answers ssh-keyscan shows its banner even when the key exchange then fails.
+keyscanBanner <- "# example.com:22 SSH-2.0-OpenSSH_9.6p1"
+fake_openssh <- function(keyscanLines = keyscanBanner, keyscanErrors = character(0), sshAnswers = list(), available = c("ssh-keyscan", "ssh"),
                          windows = FALSE, env = parent.frame()) {
   calls <- new.env()
   calls$ssh <- list()
@@ -199,14 +201,14 @@ fake_openssh <- function(keyscanLines = character(0), sshAnswers = list(), avail
     sftp_run_command = function(command, args, ...) {
       calls$commands <- c(calls$commands, command)
       if (command == "ssh-keyscan") {
-        return(keyscanLines)
+        return(list(stdout = keyscanLines, stderr = keyscanErrors))
       }
       calls$ssh[[length(calls$ssh) + 1]] <- list(args = args, dir = getwd())
       answer <- sshAnswers[[length(calls$ssh)]]
       if (!is.null(answer$knownHosts)) {
         writeLines(answer$knownHosts, sub("^UserKnownHostsFile=", "", grep("^UserKnownHostsFile=", args, value = TRUE)))
       }
-      answer$output
+      list(stdout = character(0), stderr = answer$output)
     },
     .package = "exploratory", .env = env)
   calls
@@ -215,8 +217,7 @@ fake_openssh <- function(keyscanLines = character(0), sshAnswers = list(), avail
 sshArg <- function(call, flag) call$args[which(call$args == flag) + 1]
 
 test_that("getSFTPHostKeys reads every key type with ssh when ssh-keyscan returns no key", {
-  calls <- fake_openssh(keyscanLines = "# example.com:22 SSH-2.0-OpenSSH_9.6p1",
-                        sshAnswers = list(sshGot("ssh-ed25519"), sshGot("ecdsa-sha2-nistp256"), sshGot("ssh-rsa")))
+  calls <- fake_openssh(sshAnswers = list(sshGot("ssh-ed25519"), sshGot("ecdsa-sha2-nistp256"), sshGot("ssh-rsa")))
   keys <- exploratory::getSFTPHostKeys("example.com", 22)
   expect_equal(keys$keyType, c("ssh-ed25519", "ecdsa-sha2-nistp256", "ssh-rsa"))
   expect_equal(keys$fingerprint[[1]], "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU")
@@ -309,9 +310,34 @@ test_that("on Windows an unreachable server does not also wait for ssh-keyscan",
   expect_equal(calls$commands, "ssh")
 })
 
-test_that("sftp_run_command keeps the error output apart unless it is asked for", {
+test_that("sftp_run_command returns the standard output and the error output apart", {
   rscript <- file.path(R.home("bin"), "Rscript")
   args <- c("-e", shQuote("cat('out'); message('err')"))
-  expect_equal(exploratory:::sftp_run_command(rscript, args), "out")
-  expect_equal(exploratory:::sftp_run_command(rscript, args, stderr = TRUE), c("out", "err"))
+  expect_equal(exploratory:::sftp_run_command(rscript, args), list(stdout = "out", stderr = "err"))
+})
+
+test_that("an unreachable server does not also wait for ssh after ssh-keyscan", {
+  calls <- fake_openssh(keyscanLines = character(0),
+                        keyscanErrors = "getaddrinfo no-such-host: nodename nor servname provided, or not known")
+  expect_error(exploratory::getSFTPHostKeys("no-such-host"), "EXP-DATASRC-41")
+  expect_equal(calls$commands, "ssh-keyscan")
+})
+
+test_that("an older ssh-keyscan that writes its banner to the error output still counts as an answer", {
+  calls <- fake_openssh(keyscanLines = character(0), keyscanErrors = keyscanBanner,
+                        sshAnswers = list(sshGot("ssh-ed25519"), sshNoSuchType, sshNoSuchType))
+  expect_equal(exploratory::getSFTPHostKeys("example.com")$keyType, "ssh-ed25519")
+})
+
+# The only test that runs the real OpenSSH commands: the mocks above cannot see a key exchange failure or a command
+# that does not exit. It needs a reachable server, but no SFTP support in curl and no credential.
+test_that("live: host keys are read with the OpenSSH commands of this machine within seconds", {
+  skip_if_not(nzchar(Sys.getenv("EXP_TEST_SFTP_HOST")), "EXP_TEST_SFTP_HOST is not set")
+  elapsed <- system.time(
+    keys <- exploratory::getSFTPHostKeys(Sys.getenv("EXP_TEST_SFTP_HOST"),
+                                         as.integer(Sys.getenv("EXP_TEST_SFTP_PORT", "22")),
+                                         user = Sys.getenv("EXP_TEST_SFTP_USER"))
+  )[["elapsed"]]
+  expect_gt(nrow(keys), 0)
+  expect_lt(elapsed, 8)
 })

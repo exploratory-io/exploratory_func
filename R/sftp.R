@@ -227,25 +227,28 @@ sftp_is_windows <- function() {
 #' The standard streams are files: ssh.exe of Windows does not exit while R reads its output through a pipe.
 #' @param command Path of the command.
 #' @param args Arguments, already quoted.
-#' @param stderr TRUE to return the error output together with the standard output.
 #' @param timeout Seconds until the process is killed. 0 means no limit.
-#' @return Output lines.
-sftp_run_command <- function(command, args, stderr = FALSE, timeout = 0) {
+#' @return list(stdout, stderr) of output lines.
+sftp_run_command <- function(command, args, timeout = 0) {
   dir.create(tempdir(), showWarnings = FALSE) # Rserve on Linux may not create tempdir().
   streams <- tempfile(c("sftp_stdin_", "sftp_stdout_", "sftp_stderr_"))
   on.exit(unlink(streams), add = TRUE)
   file.create(streams[[1]])
   suppressWarnings(system2(command, args, stdin = streams[[1]], stdout = streams[[2]], stderr = streams[[3]], timeout = timeout))
-  outputs <- if (stderr) streams[2:3] else streams[2]
-  as.character(unlist(lapply(outputs[file.exists(outputs)], readLines, warn = FALSE)))
+  readOutput <- function(file) if (file.exists(file)) readLines(file, warn = FALSE) else character(0)
+  list(stdout = readOutput(streams[[2]]), stderr = readOutput(streams[[3]]))
 }
 
 #' Get the host keys with ssh-keyscan.
 #' @param keyscan Path of the ssh-keyscan command.
-#' @return Output lines ("<host> <key type> <base64 key>" and comments).
+#' @return Output lines ("<host> <key type> <base64 key>" and comments), with attribute "unreachable" = TRUE when
+#'   the server did not even send its banner.
 sftp_get_known_hosts_with_keyscan <- function(keyscan, host, port, timeout) {
-  sftp_run_command(keyscan, c("-T", as.integer(timeout), "-p", as.integer(port), "-t", "ed25519,ecdsa,rsa", "--", shQuote(host)),
-                   timeout = timeout + 5)
+  output <- sftp_run_command(keyscan, c("-T", as.integer(timeout), "-p", as.integer(port), "-t", "ed25519,ecdsa,rsa", "--", shQuote(host)),
+                             timeout = timeout + 5)
+  # The "# <host>:<port> <banner>" line goes to the standard output or the error output depending on the version.
+  answered <- any(grepl("^# ", c(output$stdout, output$stderr), useBytes = TRUE))
+  structure(output$stdout, unreachable = !answered)
 }
 
 #' Get the host keys with ssh. ssh-keyscan of OpenSSH_for_Windows 9.5 cannot negotiate with an OpenSSH 9.6 server
@@ -285,7 +288,7 @@ sftp_get_known_hosts_with_ssh <- function(ssh, host, port, user, timeout) {
                                       "-o", paste0("ConnectTimeout=", as.integer(timeout)),
                                       "-o", paste0("HostKeyAlgorithms=", algorithms),
                                       "--", shQuote(host), "exit"),
-                               stderr = TRUE, timeout = timeout + 5)
+                               timeout = timeout + 5)$stderr
     if (file.exists(fileName)) {
       lines <- c(lines, readLines(fileName, warn = FALSE))
       unlink(fileName) # A known key of another type would stop the next run from adding its key.
