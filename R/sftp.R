@@ -257,7 +257,8 @@ sftp_get_known_hosts_with_keyscan <- function(keyscan, host, port, timeout) {
 #' @return known_hosts lines ("<host> <key type> <base64 key>"). character(0) when no key was received, with
 #'   attribute "unreachable" = TRUE when ssh could not connect to the server at all.
 sftp_get_known_hosts_with_ssh <- function(ssh, host, port, user, timeout) {
-  if (!isTRUE(stringr::str_detect(user, "^[A-Za-z0-9_][A-Za-z0-9._@+-]*\\$?$"))) {
+  # ssh accepts "DOMAIN\user", but not a backslash at the end.
+  if (!isTRUE(stringr::str_detect(user, "^[A-Za-z0-9_][A-Za-z0-9._@+\\\\-]*\\$?(?<!\\\\)$"))) {
     user <- SFTP_HOST_KEY_PLACEHOLDER_USER
   }
   dir.create(tempdir(), showWarnings = FALSE) # Rserve on Linux may not create tempdir().

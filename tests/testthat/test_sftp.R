@@ -232,7 +232,7 @@ test_that("getSFTPHostKeys does not run ssh when ssh-keyscan returns keys", {
   expect_length(calls$ssh, 0)
 })
 
-test_that("the ssh fallback never touches the user's ssh files and removes its own", {
+test_that("reading with ssh never touches the user's ssh files and removes its own", {
   workingDir <- getwd()
   calls <- fake_openssh(sshAnswers = list(sshGot("ssh-ed25519", host = "[example.com]:2222"), sshNoSuchType, sshNoSuchType))
   expect_equal(exploratory::getSFTPHostKeys("example.com", 2222)$keyType, "ssh-ed25519")
@@ -250,31 +250,34 @@ test_that("the ssh fallback never touches the user's ssh files and removes its o
   expect_equal(getwd(), workingDir)
 })
 
-test_that("the ssh fallback logs in as the given user, never as the local login name", {
+test_that("reading with ssh logs in as the given user, never as the local login name", {
   runWithUser <- function(user) {
     calls <- fake_openssh(sshAnswers = list(sshGot("ssh-ed25519"), sshNoSuchType, sshNoSuchType))
     exploratory::getSFTPHostKeys("example.com", user = user)
     sshArg(calls$ssh[[1]], "-l")
   }
   expect_equal(runWithUser("sftp.user@corp"), shQuote("sftp.user@corp"))
+  expect_equal(runWithUser("DOMAIN\\user"), shQuote("DOMAIN\\user"))
+  expect_equal(runWithUser("svc$"), shQuote("svc$"))
+  expect_equal(runWithUser("trailing\\"), shQuote("exploratory"))
   expect_equal(runWithUser(""), shQuote("exploratory"))
   expect_equal(runWithUser(NULL), shQuote("exploratory"))
   expect_equal(runWithUser("-oProxyCommand=x"), shQuote("exploratory"))
   expect_equal(runWithUser("a b"), shQuote("exploratory"))
 })
 
-test_that("the ssh fallback stops after one run when the server does not answer", {
+test_that("reading with ssh stops after one run when the server does not answer", {
   calls <- fake_openssh(sshAnswers = list(sshTimedOut))
   expect_error(exploratory::getSFTPHostKeys("example.com"), "EXP-DATASRC-41")
   expect_length(calls$ssh, 1)
 })
 
-test_that("the ssh fallback skips a key type the server does not have", {
+test_that("reading with ssh skips a key type the server does not have", {
   calls <- fake_openssh(sshAnswers = list(sshNoSuchType, sshGot("ecdsa-sha2-nistp256"), sshGot("ssh-rsa")))
   expect_equal(exploratory::getSFTPHostKeys("example.com")$keyType, c("ecdsa-sha2-nistp256", "ssh-rsa"))
 })
 
-test_that("the ssh fallback keeps going after a failed run once the server has answered", {
+test_that("reading with ssh keeps going after a failed run once the server has answered", {
   calls <- fake_openssh(sshAnswers = list(sshGot("ssh-ed25519"), sshTimedOut, sshGot("ssh-rsa")))
   expect_equal(exploratory::getSFTPHostKeys("example.com")$keyType, c("ssh-ed25519", "ssh-rsa"))
 })
