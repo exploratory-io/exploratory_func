@@ -334,7 +334,7 @@ getSFTPHostKeys <- function(host, port = SFTP_DEFAULT_PORT, timeout = 10, user =
     }
   }
   if (!found) {
-    stop('EXP-DATASRC-37 :: [] :: ssh-keyscan is not available. Please enter the host key manually.')
+    stop('EXP-DATASRC-42 :: [] :: The OpenSSH client is not available. Please enter the host key manually.')
   }
   if (nrow(keys) == 0) {
     stop(paste0('EXP-DATASRC-41 :: ', jsonlite::toJSON(host), ' :: Could not connect to the SFTP server.'))

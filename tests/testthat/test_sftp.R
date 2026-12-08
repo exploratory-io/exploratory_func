@@ -287,7 +287,7 @@ test_that("getSFTPHostKeys works without ssh-keyscan, and reports when neither c
   fake_openssh(sshAnswers = list(sshGot("ssh-ed25519"), sshNoSuchType, sshNoSuchType), available = "ssh")
   expect_equal(exploratory::getSFTPHostKeys("example.com")$keyType, "ssh-ed25519")
   fake_openssh(available = character(0))
-  expect_error(exploratory::getSFTPHostKeys("example.com"), "EXP-DATASRC-37")
+  expect_error(exploratory::getSFTPHostKeys("example.com"), "EXP-DATASRC-42 :: [] :: ", fixed = TRUE)
 })
 
 test_that("on Windows ssh is asked first, so a click does not wait for the failing ssh-keyscan", {
