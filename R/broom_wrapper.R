@@ -701,6 +701,9 @@ prediction <- function(df, data = "training", data_frame = NULL, conf_int = 0.95
 
       # Since is_test_data can go to strange position if there are columns that exists only in certain groups,
       # move it to the last explicitly.
+      if (!"is_test_data" %in% colnames(augmented)) {
+        augmented$is_test_data <- FALSE
+      }
       augmented <- augmented %>% select(-is_test_data, everything(), is_test_data)
       augmented
 
@@ -972,6 +975,12 @@ prediction_training_and_test <- function(df, prediction_type="default", threshol
                     conf_mat = prediction_binary(df, data='training_and_test', threshold = threshold, ...), # Same as 'binary'. Aggregation for
                                                                                                             # confusion matrix is done later in this function.
                     coxph = prediction_coxph(df, data='training_and_test', ...))
+
+  # Training-only test mode has no test rows, so prediction() may omit the
+  # marker column. Keep downstream grouping and ordering well-defined.
+  if (!"is_test_data" %in% names(ret)) {
+    ret$is_test_data <- FALSE
+  }
 
 
   if (prediction_type == "conf_mat") {

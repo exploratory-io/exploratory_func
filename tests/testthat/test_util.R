@@ -1791,7 +1791,26 @@ test_that("test sameple_df_index", {
   test_index <- sample_df_index(df, 0.3, seed=1)
   expect_equal(length(test_index), 29)
   test_index <- sample_df_index(df, 0.3, ordered=TRUE)
-  expect_equal(length(test_index), 30)
+  expect_equal(length(test_index), 29)
+})
+
+test_that("sample_df_index ordered returns exactly floor(n * rate) trailing rows (#41427)", {
+  df <- data.frame(x = 1:10)
+  expect_equal(sample_df_index(df, 0.3, ordered = TRUE), 8:10)
+  expect_equal(sample_df_index(df, 0.5, ordered = TRUE), 6:10)
+  expect_null(sample_df_index(df, 0, ordered = TRUE))
+  # Too small a rate for even one row: no test rows, same as the random branch.
+  expect_length(sample_df_index(df, 0.05, ordered = TRUE), 0)
+  for (n in c(7, 10, 99, 1000)) {
+    for (rate in c(0.1, 0.2, 0.25, 0.3, 1 / 3, 0.7)) {
+      df_n <- data.frame(x = seq_len(n))
+      ordered_index <- sample_df_index(df_n, rate, ordered = TRUE)
+      random_index <- sample_df_index(df_n, rate, seed = 1)
+      expect_equal(length(ordered_index), length(random_index))
+      expect_equal(length(ordered_index), floor(n * rate))
+      if (length(ordered_index) > 0) expect_equal(max(ordered_index), n)
+    }
+  }
 })
 
 test_that("sample_df_index with stratify_by = NULL keeps the pre-change random draws", {
@@ -3289,4 +3308,36 @@ test_that("add_response", {
   result3 <- exploratory:::add_response(empty_df, model)
   expect_equal(nrow(result3), 0)
   expect_true("predicted_response" %in% names(result3))
+})
+
+# The inner early-stopping validation slice of xgboost / lightgbm / catboost (tam#41427 F2).
+test_that("watchlist_validation_index keeps both classes in the slice and the remainder", {
+  targets <- list(c(rep(1, 8), rep(0, 182)), c(rep(1, 2), rep(0, 188)), c(rep("a", 3), rep("b", 4), rep("c", 183)))
+  for (y in targets) {
+    for (seed in 1:40) {
+      set.seed(seed)
+      index <- exploratory:::watchlist_validation_index(y, 0.1)
+      expect_false(is.null(index))
+      expect_gte(length(unique(y[index])), 2)
+      expect_gte(length(unique(y[-index])), 2)
+    }
+  }
+})
+
+test_that("watchlist_validation_index keeps the plain random draw when it already holds both classes", {
+  y <- c(rep(1, 100), rep(0, 100))
+  set.seed(3)
+  expected <- sample(seq(length(y)), ceiling(length(y) * 0.1))
+  set.seed(3)
+  expect_equal(exploratory:::watchlist_validation_index(y, 0.1), expected)
+})
+
+test_that("watchlist_validation_index returns NULL when no slice can hold both classes", {
+  # A lone positive row: it cannot sit in both the slice and the remainder.
+  y <- c(1, rep(0, 99))
+  set.seed(1)
+  expect_null(exploratory:::watchlist_validation_index(y, 0.1))
+  # A single class has nothing to separate, the plain draw is fine.
+  set.seed(1)
+  expect_length(exploratory:::watchlist_validation_index(rep(0, 50), 0.1), 5)
 })

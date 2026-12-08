@@ -917,6 +917,125 @@ test_that("searchAndReadExcelFiles supports glob-style patterns", {
   expect_equal(nrow(result), 9)  # 3 rows from each of 3 files
 })
 
+test_that("searchAndReadDelimFiles matches files when the folder path contains regex metacharacters (tam#41254)", {
+  # Reproduces the reported bug: "ファイル指定方法" = "全部" (All) on a folder whose path
+  # contains literal parentheses (e.g. "...\\(#537)\\...") failed with EXP-DATASRC-3
+  # ("no file in the folder that matches") even though the folder had matching CSVs.
+  # The Desktop sends pattern = "*.csv|*.tsv|*.txt|*.text|*.tab" for "All"
+  # (RTranslator.js), which hits the glob branch below. That branch -- like the "^" and
+  # "contains"/"ends with" branches -- spliced the literal folder path into the regex
+  # passed to grep(..., perl = TRUE) without escaping it, so "(#537)" was parsed as a
+  # regex group instead of literal text and no path could match.
+  parent_dir <- tempfile("test_regex_meta_")
+  dir.create(parent_dir)
+  on.exit(unlink(parent_dir, recursive = TRUE))
+
+  test_dir <- file.path(parent_dir, "csv_test(#537)", "input")
+  dir.create(test_dir, recursive = TRUE)
+
+  write.csv(data.frame(a = 1:3, b = 4:6), file.path(test_dir, "data1.csv"), row.names = FALSE)
+  write.csv(data.frame(a = 7:9, b = 10:12), file.path(test_dir, "data2.csv"), row.names = FALSE)
+
+  # "All" (全部): the glob-style branch.
+  result_all <- exploratory::searchAndReadDelimFiles(
+    folder = test_dir,
+    pattern = "*.csv|*.tsv|*.txt|*.text|*.tab",
+    delim = ",",
+    col_names = TRUE
+  )
+  expect_equal(nrow(result_all), 6)  # 3 rows from each of 2 files
+
+  # "Starts with" style: the "^"-prefixed branch.
+  result_starts_with <- exploratory::searchAndReadDelimFiles(
+    folder = test_dir,
+    pattern = "^.*\\.csv$",
+    delim = ",",
+    col_names = TRUE
+  )
+  expect_equal(nrow(result_starts_with), 6)
+
+  # "Contains"/"ends with" style: the plain-substring branch.
+  result_contains <- exploratory::searchAndReadDelimFiles(
+    folder = test_dir,
+    pattern = "data",
+    delim = ",",
+    col_names = TRUE
+  )
+  expect_equal(nrow(result_contains), 6)
+
+  # Sanity check: a folder that genuinely has no matching files still raises
+  # EXP-DATASRC-3, so the fix did not just suppress the error unconditionally.
+  expect_error(
+    exploratory::searchAndReadDelimFiles(folder = test_dir, pattern = "*.xyz", delim = ","),
+    "no file"
+  )
+})
+
+test_that("searchAndReadDelimFiles matches files in a folder path with symbols, spaces, and multibyte characters (tam#41254)", {
+  # Per the project's R-feature convention, stress-test with a name combining spaces,
+  # multibyte (Japanese) characters, and symbols. Windows forbids \ / : * ? " < > | in
+  # file/folder names, so this uses the regex metacharacters that are still legal there.
+  parent_dir <- tempfile("test_regex_meta_stress_")
+  dir.create(parent_dir)
+  on.exit(unlink(parent_dir, recursive = TRUE))
+
+  folder_name <- "航空 会社 !@#$%^&()+[]{}~'_-,.;= 表"
+  test_dir <- file.path(parent_dir, folder_name)
+  dir.create(test_dir, recursive = TRUE)
+
+  write.csv(data.frame(a = 1:2, b = 3:4), file.path(test_dir, "data1.csv"), row.names = FALSE)
+
+  result <- exploratory::searchAndReadDelimFiles(
+    folder = test_dir,
+    pattern = "*.csv|*.tsv|*.txt|*.text|*.tab",
+    delim = ",",
+    col_names = TRUE
+  )
+  expect_equal(nrow(result), 2)
+})
+
+test_that("searchAndReadExcelFiles matches files when the folder path contains regex metacharacters (tam#41254)", {
+  # Same bug shape as searchAndReadDelimFiles, for the Excel sibling. Desktop sends
+  # pattern = "*.xls|*.xlsx|*.xlsm" for "All" (RTranslator.js) -- note glob_to_regex joins
+  # multiple extensions with "|", and "|" has lower precedence than string concatenation,
+  # so the folder prefix below only binds to the FIRST alternative (".../xlsm_test.../*.xls$");
+  # the later alternatives are themselves unaffected by the escaping bug since they are not
+  # folder-prefixed. The "^" and "contains" branches always apply the folder prefix to the
+  # WHOLE pattern, so they are used here to unambiguously exercise the escaping fix.
+  parent_dir <- tempfile("test_regex_meta_excel_")
+  dir.create(parent_dir)
+  on.exit(unlink(parent_dir, recursive = TRUE))
+
+  test_dir <- file.path(parent_dir, "xlsx_test(#537)", "input")
+  dir.create(test_dir, recursive = TRUE)
+
+  openxlsx::write.xlsx(data.frame(a = 1:3, b = 4:6), file.path(test_dir, "data1.xlsx"))
+  openxlsx::write.xlsx(data.frame(a = 7:9, b = 10:12), file.path(test_dir, "data2.xlsx"))
+
+  # "Starts with" style: the "^"-prefixed branch.
+  result_starts_with <- exploratory::searchAndReadExcelFiles(
+    folder = test_dir,
+    pattern = "^.*\\.xlsx$"
+  )
+  expect_equal(nrow(result_starts_with), 6)  # 3 rows from each of 2 files
+
+  # "Contains"/"ends with" style: the plain-substring branch.
+  result_contains <- exploratory::searchAndReadExcelFiles(
+    folder = test_dir,
+    pattern = "data"
+  )
+  expect_equal(nrow(result_contains), 6)
+
+  # "All" (全部): the realistic multi-extension glob the Desktop actually sends. Still
+  # a useful regression check even though (per the precedence note above) this
+  # particular pattern happens to match via an unanchored later alternative.
+  result_all <- exploratory::searchAndReadExcelFiles(
+    folder = test_dir,
+    pattern = "*.xls|*.xlsx|*.xlsm"
+  )
+  expect_equal(nrow(result_all), 6)
+})
+
 test_that("test setTokenInfo and getTokenInfo", {
   # Set a token and retrieve it
   exploratory::setTokenInfo("test_key_1", "test_value_1")
@@ -1282,6 +1401,28 @@ test_that("test searchAndReadParquetFiles", {
   )
 })
 
+test_that("searchAndReadParquetFiles matches files when the folder path contains regex metacharacters (tam#41254)", {
+  # Same bug shape as searchAndReadDelimFiles, for the Parquet sibling (Desktop sends
+  # pattern = "*.parquet" for "All" -- see RTranslator.js).
+  skip_if_not_installed("arrow")
+
+  parent_dir <- tempfile("test_regex_meta_parquet_")
+  dir.create(parent_dir)
+  on.exit(unlink(parent_dir, recursive = TRUE))
+
+  test_dir <- file.path(parent_dir, "parquet_test(#537)", "input")
+  dir.create(test_dir, recursive = TRUE)
+
+  arrow::write_parquet(data.frame(a = 1:3, b = 4:6), file.path(test_dir, "data1.parquet"))
+  arrow::write_parquet(data.frame(a = 7:9, b = 10:12), file.path(test_dir, "data2.parquet"))
+
+  result <- exploratory::searchAndReadParquetFiles(
+    folder = test_dir,
+    pattern = "*.parquet"
+  )
+  expect_equal(nrow(result), 6)  # 3 rows from each of 2 files
+})
+
 test_that("stripTrailingSemicolon", {
   # Oracle rejects a trailing semicolon through OCI, so it has to be dropped.
   expect_equal(exploratory:::stripTrailingSemicolon("select * from t;"), "select * from t")
@@ -1575,4 +1716,86 @@ test_that("append_data_catalog_credentials puts the parameters before a #fragmen
                paste0(base, "?api_key=KEY&user_name=Ann#top"))
   same <- paste0(base, "?api_key=OLD&user_name=Bob#x")
   expect_equal(exploratory:::append_data_catalog_credentials(same, "KEY", "Ann"), same)
+})
+
+test_that("snowflakeConnectionString selects the authenticator by authMethod", {
+  build <- function(...) exploratory:::snowflakeConnectionString("drv", "h.snowflakecomputing.com", 443, "WH", "DB", "user", ...)
+  base <- "Driver=drv;Server=h.snowflakecomputing.com;Port=443;WAREHOUSE=WH;Database=DB;UID=user"
+  # Username and password (default, and legacy connections with no authMethod).
+  expect_equal(build(password = "pw"), paste0(base, ";PWD=pw"))
+  expect_equal(build(password = "pw", authMethod = "basic"), paste0(base, ";PWD=pw"))
+  # Key-pair.
+  expect_equal(
+    build(authMethod = "key-pair", secretKeyFile = "/k.p8", secretKeyFilePassword = "kp"),
+    paste0(base, ";AUTHENTICATOR=SNOWFLAKE_JWT;PRIV_KEY_FILE=/k.p8;PRIV_KEY_FILE_PWD=kp")
+  )
+  # SSO: external browser, and never a PWD= entry.
+  sso <- build(authMethod = "sso", role = "R", additionalParams = "x=y")
+  expect_equal(sso, paste0(base, ";AUTHENTICATOR=externalbrowser;CLIENT_STORE_TEMPORARY_CREDENTIAL=true;role=R;x=y"))
+  expect_false(grepl("PWD=", sso))
+  # An explicit user setting is respected, not duplicated or overridden.
+  sso_off <- build(authMethod = "sso", additionalParams = "client_store_temporary_credential=false")
+  expect_equal(sso_off, paste0(base, ";AUTHENTICATOR=externalbrowser;client_store_temporary_credential=false"))
+  # Token caching is SSO-only.
+  expect_false(grepl("CLIENT_STORE_TEMPORARY_CREDENTIAL", build(password = "pw")))
+})
+
+test_that("Snowflake SSO gets a longer login timeout than other auth methods", {
+  expect_gt(exploratory:::snowflakeLoginTimeout("sso"), 120)
+  expect_equal(exploratory:::snowflakeLoginTimeout("basic"), 10)
+  expect_equal(exploratory:::snowflakeLoginTimeout("key-pair"), 10)
+  expect_equal(exploratory:::snowflakeLoginTimeout(""), 10)
+})
+
+test_that("snowflakeSecretKeyFile maps to the env var only for key-pair on Linux", {
+  withr::local_envvar(SNOWFLAKE_SECRET_KEY_FILE = "/env/key.p8")
+  on_linux <- Sys.info()["sysname"] == "Linux"
+  expect_equal(exploratory:::snowflakeSecretKeyFile("key-pair", "/k.p8"), if (on_linux) "/env/key.p8" else "/k.p8")
+  expect_equal(exploratory:::snowflakeSecretKeyFile("key-pair", ""), "")
+  expect_equal(exploratory:::snowflakeSecretKeyFile("sso", "/k.p8"), "/k.p8")
+  expect_equal(exploratory:::snowflakeSecretKeyFile("basic", "/k.p8"), "/k.p8")
+})
+
+test_that("Snowflake pool keys distinguish auth methods and cleanup uses the same key", {
+  pool <- exploratory:::connection_pool
+  key_args <- list(
+    host = "h.snowflakecomputing.com",
+    port = 443,
+    catalog = "WH",
+    databaseName = "DB",
+    username = "user",
+    timezone = "UTC",
+    role = "R",
+    additionalParams = "CLIENT_SESSION_KEEP_ALIVE=true"
+  )
+  basic_key <- do.call(exploratory:::snowflakePoolKey, c(key_args, authMethod = "basic"))
+  sso_key <- do.call(exploratory:::snowflakePoolKey, c(key_args, authMethod = "sso"))
+  pool[[basic_key]] <- "basic connection"
+  pool[[sso_key]] <- "sso connection"
+  on.exit({
+    keys <- intersect(c(basic_key, sso_key), ls(envir = pool))
+    if (length(keys) > 0) rm(list = keys, envir = pool)
+  }, add = TRUE)
+
+  expect_false(identical(basic_key, sso_key))
+  exploratory::clearDBConnection(
+    "snowflake", key_args$host, key_args$port, key_args$databaseName, key_args$username,
+    catalog = key_args$catalog, additionalParams = key_args$additionalParams,
+    timezone = key_args$timezone, role = key_args$role,
+    authMethod = "sso"
+  )
+  expect_false(exists(sso_key, envir = pool, inherits = FALSE))
+  expect_true(exists(basic_key, envir = pool, inherits = FALSE))
+})
+
+test_that("Snowflake key-pair cleanup evicts the same key getDBConnection pools under", {
+  withr::local_envvar(SNOWFLAKE_SECRET_KEY_FILE = "/env/key.p8")
+  pool <- exploratory:::connection_pool
+  eff <- exploratory:::snowflakeSecretKeyFile("key-pair", "/ui/key.p8")
+  key <- exploratory:::snowflakePoolKey("h", 443, "WH", "DB", "user", "UTC", "", "", "key-pair", eff, "")
+  pool[[key]] <- "kp connection"
+  on.exit(if (exists(key, envir = pool, inherits = FALSE)) rm(list = key, envir = pool), add = TRUE)
+  exploratory::clearDBConnection("snowflake", "h", 443, "DB", "user", catalog = "WH", timezone = "UTC",
+                                 authMethod = "key-pair", secretKeyFile = "/ui/key.p8")
+  expect_false(exists(key, envir = pool, inherits = FALSE))
 })

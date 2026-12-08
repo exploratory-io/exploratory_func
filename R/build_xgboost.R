@@ -64,12 +64,17 @@ fml_xgboost <- function(data, formula, nrounds= 10, weights = NULL, watchlist_ra
     })
     weight <- model.weights(df_for_model_matrix)
 
-    ret <- if(watchlist_rate != 0.0) {
+    # The validation slice keeps both classes (NULL: no usable slice, train without one; tam#41427 F2).
+    watch_index <- NULL
+    if (watchlist_rate != 0.0) {
       if (watchlist_rate < 0 ||  1 <= watchlist_rate) {
         stop("watchlist_rate must be between 0 and 1")
       }
+      watch_index <- watchlist_validation_index(y, watchlist_rate)
+    }
+    ret <- if(!is.null(watch_index)) {
       # create validation data set
-      index <- sample(seq(nrow(md_mat)), ceiling(nrow(md_mat) * watchlist_rate))
+      index <- watch_index
       watch_weight <- if (!is.null(weight)) weight[index] else NULL
       train_weight <- if (!is.null(weight)) weight[-index] else NULL
       watch_mat <- xgboost::xgb.DMatrix(data = safe_slice(md_mat ,index), label = y[index], weight = watch_weight)
@@ -331,7 +336,7 @@ augment.xgboost_multi <- function(x, data = NULL, newdata = NULL, data_type = "t
       data
     }
 
-    cleaned_data <- original_data %>% dplyr::select(predictor_variables_orig)
+    cleaned_data <- apply_model_feature_spec(x, original_data) %>% dplyr::select(predictor_variables_orig)
     # Rename columns to the normalized ones used while learning.
     colnames(cleaned_data) <- predictor_variables
 
@@ -436,7 +441,7 @@ augment.xgboost_binary <- function(x, data = NULL, newdata = NULL, data_type = "
 
     original_data <- newdata
   
-    cleaned_data <- original_data %>% dplyr::select(predictor_variables_orig)
+    cleaned_data <- apply_model_feature_spec(x, original_data) %>% dplyr::select(predictor_variables_orig)
     # Rename columns to the normalized ones used while learning.
     colnames(cleaned_data) <- predictor_variables
 
@@ -538,7 +543,7 @@ augment.xgboost_reg <- function(x, data = NULL, newdata = NULL, data_type = "tra
       data
     }
 
-    cleaned_data <- original_data %>% dplyr::select(predictor_variables_orig)
+    cleaned_data <- apply_model_feature_spec(x, original_data) %>% dplyr::select(predictor_variables_orig)
     # Rename columns to the normalized ones used while learning.
     colnames(cleaned_data) <- predictor_variables
 
@@ -908,7 +913,7 @@ calc_permutation_importance_xgboost_binary <- function(fit, target, vars, data) 
     tryCatch({
       mmpf::permutationImportance(data, var, target, fit, nperm = 1, # By default, it creates 100 permuted data sets. We do just 1 for performance.
                                   predict.fun = function(object,newdata){predict_xgboost(object, newdata)},
-                                  loss.fun = function(x,y){-sum(log(1- abs(x - y[[1]])), na.rm = TRUE)} # Negative-log-likelihood-based loss function.
+                                  loss.fun = function(x,y){-sum(log(1- abs(x - permutation_importance_target(y))), na.rm = TRUE)} # Negative-log-likelihood-based loss function.
                                   # loss.fun = function(x,y){-auroc(x,y[[1]])} # AUC based. y is actually a single column data.frame rather than a vector. TODO: Fix it in permutationImportance() to make it a vector.
                                   )
     }, error = function(e) {
@@ -932,7 +937,7 @@ calc_permutation_importance_xgboost_multiclass <- function(fit, target, vars, da
       mmpf::permutationImportance(data, var, target, fit, nperm = 1, # By default, it creates 100 permuted data sets. We do just 1 for performance.
                                   predict.fun = function(object,newdata){predict_xgboost(object, newdata)},
                                   # loss.fun = function(x,y){1-sum(colnames(x)[max.col(x)]==y[[1]], na.rm=TRUE)/length(y[[1]])} # misclassification rate
-                                  loss.fun = function(x,y){sum(-log(x[match(y[[1]][row(x)], colnames(x))==col(x)]), na.rm = TRUE)} # Negative log likelihood. https://ljvmiranda921.github.io/notebook/2017/08/13/softmax-and-the-negative-log-likelihood/
+                                  loss.fun = function(x,y){sum(-log(x[match(permutation_importance_target(y)[row(x)], colnames(x))==col(x)]), na.rm = TRUE)} # Negative log likelihood. https://ljvmiranda921.github.io/notebook/2017/08/13/softmax-and-the-negative-log-likelihood/
                                   )
     }, error = function(e) {
       stop(paste0(e$message, " (while calculating permutation importance for variable '", var, "')"),
@@ -1137,6 +1142,17 @@ cleanup_df_for_test <- function(df_test, df_train, c_cols) {
 #'   Larger values make the model more conservative. Default 0 (no L1 regularization).
 #' @param lambda L2 regularization term on weights (XGBoost "lambda", alias "reg_lambda").
 #'   Larger values make the model more conservative. Default 1 (XGBoost tree-booster default).
+#' @param split Split spec for resolve_test_index() (method, test_rate, seed, group_col, split_col,
+#'   test_row_ids, prepare). NULL (default) keeps the test_rate / test_split_type / seed behavior.
+#'   prepare = list(max_nrow, seed) first runs Auto Fit's data preparation (auto_fit_prepare_data: seeded
+#'   sampling, rows with an NA target removed) on df, then resolves the split on the prepared rows.
+#' @param score_only If TRUE, skip variable importance, partial dependence (for Auto Fit CV folds).
+#'   Predictions and the test score are the same as with FALSE. The model stores the flag as model$score_only.
+#' @param nrounds_fixed NULL, or a whole number of at least 1. When set, train exactly this many rounds with
+#'   early stopping and the watchlist hold-out turned off.
+#' @param features NULL, or a feature spec (a list of feature definitions, see fit_feature_spec). The spec is
+#'   fit on the training rows only, its columns are added as predictors, and the state is stored as
+#'   model$feature_spec_state so that augment / add_prediction rebuild the same columns on new data.
 #' @export
 exp_xgboost <- function(df,
                         target,
@@ -1187,21 +1203,43 @@ exp_xgboost <- function(df,
                         # boruta_p_value = 0.05, # Boruta recommends using the default 0.01 for P-value, but we are using 0.05 for consistency with other functions of ours.
                         seed = 1,
                         test_rate = 0.0,
-                        test_split_type = "random" # "random", "ordered", or "stratified"
+                        test_split_type = "random", # "random", "ordered", or "stratified"
+                        split = NULL, # Split spec for resolve_test_index(). NULL uses test_rate / test_split_type.
+                        score_only = FALSE, # TRUE skips variable importance and partial dependence (Auto Fit CV folds). The test score is unchanged.
+                        nrounds_fixed = NULL, # When set, train exactly this many rounds: early stopping and the watchlist are off (Auto Fit retrain).
+                        features = NULL # Feature spec, fit on the training rows only (Auto Fit). NULL adds no features.
                         ){
   validate_test_split_type(test_split_type)
-  validate_test_split_type(test_split_type)
+  validate_score_only(score_only)
+  validate_nrounds_fixed(nrounds_fixed)
+  if (!is.null(nrounds_fixed)) {
+    # Train exactly nrounds_fixed rounds on every training row: no early stopping, no watchlist hold-out.
+    nrounds <- as.integer(nrounds_fixed)
+    early_stopping_rounds <- NULL
+    watchlist_rate <- 0
+  }
   if(test_rate < 0 | 1 < test_rate){
     stop("test_rate must be between 0 and 1")
   } else if (test_rate == 1){
     stop("test_rate must be less than 1")
   }
+  split <- parse_model_spec_arg(split, "split") # tam sends split and features as JSON text.
+  prepared_input <- apply_split_prepare(df, split, tidyselect::vars_select(names(df), !!rlang::enquo(target))) # split$prepare: Auto Fit's data preparation (tam#41427).
+  df <- prepared_input$df
+  split <- prepared_input$split
+  features <- parse_model_spec_arg(features, "features")
+  split <- validate_split(split, test_rate, data = df)
+  test_mode <- split_test_mode(split, test_rate)
+  split_key_vals <- split_key_values(df, split)
 
   # this seems to be the new way of NSE column selection evaluation
   # ref: https://github.com/tidyverse/tidyr/blob/3b0f946d507f53afb86ea625149bbee3a00c83f6/R/spread.R
   target_col <- tidyselect::vars_select(names(df), !! rlang::enquo(target))
   # this evaluates select arguments like starts_with
   orig_selected_cols <- tidyselect::vars_select(names(df), !!! rlang::quos(...))
+  excluded_ret <- exclude_split_predictors(orig_selected_cols, predictor_funs, split)
+  orig_selected_cols <- excluded_ret$cols
+  predictor_funs <- excluded_ret$predictor_funs
 
   target_funs <- NULL
   if (!is.null(target_fun)) {
@@ -1217,6 +1255,7 @@ exp_xgboost <- function(df,
   else {
     selected_cols <- orig_selected_cols
   }
+  feature_sources <- capture_feature_sources(df, features, target_col)
 
   grouped_cols <- grouped_by(df)
 
@@ -1241,6 +1280,11 @@ exp_xgboost <- function(df,
   name_map <- clean_ret$name_map
   clean_target_col <- clean_ret$clean_target_col
   clean_cols <- clean_ret$clean_cols
+  split_key <- attach_split_key(clean_df, split_key_vals)
+  clean_df <- split_key$clean_df
+  feature_rows <- attach_feature_rows(clean_df, feature_sources)
+  clean_df <- feature_rows$clean_df
+  feature_na_cols <- feature_keep_na_cols(feature_sources, name_map)
 
   # if target is numeric, it is regression but
   # if not, it is classification
@@ -1287,7 +1331,11 @@ exp_xgboost <- function(df,
 
       # XGBoost can work with NAs in numeric predictors. TODO: verify it.
       # Also, no need to convert logical to factor unlike ranger.
-      clean_df_ret <- cleanup_df_per_group(df, clean_target_col, sample_size, clean_cols, name_map, predictor_n, filter_numeric_na=FALSE, convert_logical=FALSE)
+      # Mark a given split's test rows before the cleanup drops rows (NA / Inf predictors, sampling),
+      # so the split picks the rows it picks on the data this function received.
+      marked <- mark_split_test_rows(df, split, test_rate, seed, clean_target_col, split_key$key_col)
+      df <- marked$df
+      clean_df_ret <- cleanup_df_per_group(df, clean_target_col, sample_size, clean_cols, name_map, predictor_n, filter_numeric_na=FALSE, convert_logical=FALSE, keep_na_cols=feature_na_cols)
       if (is.null(clean_df_ret)) {
         return(NULL) # skip this group
       }
@@ -1311,11 +1359,15 @@ exp_xgboost <- function(df,
       # Split training and test data BEFORE applying SMOTE
       # This ensures test data remains pure and doesn't contain synthetic samples
       source_data <- df
-      test_index <- sample_df_index(source_data, rate = test_rate,
-                                    ordered = (test_split_type == "ordered"),
-                                    stratify_by = if (test_split_type == "stratified") source_data[[clean_target_col]] else NULL)
+      test_index <- marked_test_index(source_data, marked$flag_col, test_rate, test_split_type, clean_target_col)
+      source_data <- drop_split_key(source_data, marked$flag_col)
+      # Fit the feature spec on the training rows only, before SMOTE and training.
+      feature_ret <- add_feature_columns(feature_sources, source_data, test_index, feature_rows$row_col, c_cols, name_map, seed)
+      source_data <- feature_ret$source_data
+      c_cols <- feature_ret$c_cols
+      name_map <- feature_ret$name_map
       df <- safe_slice(source_data, test_index, remove = TRUE)
-      if (test_rate > 0) {
+      if (test_mode) {
         df_test <- safe_slice(source_data, test_index, remove = FALSE)
       }
 
@@ -1335,7 +1387,7 @@ exp_xgboost <- function(df,
         if (smote_keep_synthetic && smote_applied) {
           # Keep the synthesized column to mark synthetic samples
           # Combine SMOTE-enhanced training data with test data
-          if (test_rate > 0) {
+          if (test_mode) {
             # Add synthesized column to test data (all FALSE since they're real)
             df_test$synthesized <- FALSE
             # Update source_data to be the combined SMOTE-enhanced train + original test
@@ -1434,8 +1486,9 @@ exp_xgboost <- function(df,
         model$prediction_training <- predict_xgboost(model, df)
       }
 
-      if (test_rate > 0) {
+      if (test_mode) {
         df_test_clean <- cleanup_df_for_test(df_test, df, c_cols)
+        stop_if_no_test_rows(df_test_clean, df_test, df, c_cols, name_map)
         na_row_numbers_test <- attr(df_test_clean, "na_row_numbers")
         unknown_category_rows_index <- attr(df_test_clean, "unknown_category_rows_index")
 
@@ -1447,74 +1500,47 @@ exp_xgboost <- function(df,
         model$df_test <- df_test_clean
       }
 
-      if (is.null(max_pd_vars)) {
-        max_pd_vars <- 20 # Number of most important variables to calculate partial dependences on. This used to be 12 but we decided it was a little too small.
-      }
+      if (score_only) {
+        # score_only = TRUE (Auto Fit CV folds): skip variable importance and partial dependence.
+        # The predictions above are already final, so the test score matches a normal run (PRD D19).
+        model$imp_df <- score_only_skipped_importance()
+        model$imp_vars <- character(0)
+        model$partial_dependence <- NULL
+      } else {
+        if (is.null(max_pd_vars)) {
+          max_pd_vars <- 20 # Number of most important variables to calculate partial dependences on. This used to be 12 but we decided it was a little too small.
+        }
 
-      # return partial dependence
-      if (length(c_cols) > 1) { # Calculate importance only when there are multiple variables.
-        if (importance_measure == "permutation") {
-          if (is_target_logical) {
-            imp_df <- calc_permutation_importance_xgboost_binary(model, clean_target_col, c_cols, df)
+        # return partial dependence
+        if (length(c_cols) > 1) { # Calculate importance only when there are multiple variables.
+          if (importance_measure == "permutation") {
+            if (is_target_logical) {
+              imp_df <- calc_permutation_importance_xgboost_binary(model, clean_target_col, c_cols, df)
+            }
+            else if (is_target_numeric) {
+              imp_df <- calc_permutation_importance_xgboost_regression(model, clean_target_col, c_cols, df)
+            }
+            else {
+              imp_df <- calc_permutation_importance_xgboost_multiclass(model, clean_target_col, c_cols, df)
+            }
+            model$imp_df <- imp_df
           }
-          else if (is_target_numeric) {
-            imp_df <- calc_permutation_importance_xgboost_regression(model, clean_target_col, c_cols, df)
+          else if (importance_measure == "impurity" || # "impurity". Use the importance from the xgboost package.
+                   importance_measure == "xgboost") { # Because of an old bug in UI definition, it was specified as "xgboost" in pre-6.5 Desktop. Covering backward compatibility here. Remove it at appropriate timing.
+            imp_df <- importance_xgboost(model)
+            model$imp_df <- imp_df
+          }
+
+          if (importance_measure == "firm") {
+            imp_vars <- c_cols # Just use c_cols as is for imp_vars to calculate partial dependence first before calculating FIRM.
+          }
+          else if ("error" %in% class(imp_df)) {
+            imp_vars <- c_cols # Just use c_cols as is for imp_vars to calculate partial dependence anyway.
+            imp_vars <- imp_vars[1:min(length(imp_vars), max_pd_vars)] # just take max_pd_vars first variables
           }
           else {
-            imp_df <- calc_permutation_importance_xgboost_multiclass(model, clean_target_col, c_cols, df)
-          }
-          model$imp_df <- imp_df
-        }
-        else if (importance_measure == "impurity" || # "impurity". Use the importance from the xgboost package.
-                 importance_measure == "xgboost") { # Because of an old bug in UI definition, it was specified as "xgboost" in pre-6.5 Desktop. Covering backward compatibility here. Remove it at appropriate timing.
-          imp_df <- importance_xgboost(model)
-          model$imp_df <- imp_df
-        }
-
-        if (importance_measure == "firm") {
-          imp_vars <- c_cols # Just use c_cols as is for imp_vars to calculate partial dependence first before calculating FIRM.
-        }
-        else if ("error" %in% class(imp_df)) {
-          imp_vars <- c_cols # Just use c_cols as is for imp_vars to calculate partial dependence anyway.
-          imp_vars <- imp_vars[1:min(length(imp_vars), max_pd_vars)] # just take max_pd_vars first variables
-        }
-        else {
-          imp_vars <- imp_df$variable
-          imp_vars <- imp_vars[1:min(length(imp_vars), max_pd_vars)] # take max_pd_vars most important variables
-        }
-      }
-      else {
-        error <- simpleError("Variable importance requires two or more variables.")
-        model$imp_df <- error
-        imp_vars <- c_cols # Just use c_cols as is for imp_vars to calculate partial dependence anyway.
-      }
-
-      imp_vars <- as.character(imp_vars) # for some reason imp_vars is converted to factor at this point. turn it back to character.
-      model$imp_vars <- imp_vars
-      # Second element of n argument needs to be less than or equal to sample size, to avoid error.
-      if (length(imp_vars) > 0) {
-        model$partial_dependence <- partial_dependence.xgboost(model, vars=imp_vars, data=df,
-                                                               n=c(pd_grid_resolution, min(nrow(df), pd_sample_size)),
-                                                               classification=!(is_target_numeric||is_target_logical)) # We treat binary classification as a regression to predict probability here.
-      }
-      else {
-        model$partial_dependence <- NULL
-      }
-
-      if (importance_measure == "firm") { # If importance measure is FIRM, we calculate them now, after PDP is calculated.
-        if (length(c_cols) > 1) { # Calculate importance only when there are multiple variables.
-          if (is.null(model$partial_dependence)) { # mmpf unavailable — partial_dependence returned NULL
-            model$imp_df <- simpleError("Package 'mmpf' is not available. FIRM importance cannot be calculated.")
-          } else {
-            pdp_target_col <- attr(model$partial_dependence, "target")
-            imp_df <- importance_firm(model$partial_dependence, pdp_target_col, imp_vars)
-            model$imp_df <- imp_df
             imp_vars <- imp_df$variable
-
             imp_vars <- imp_vars[1:min(length(imp_vars), max_pd_vars)] # take max_pd_vars most important variables
-            model$imp_vars <- imp_vars
-            # Shrink the partial dependence data keeping only the important variables.
-            model$partial_dependence <- shrink_partial_dependence_data(model$partial_dependence, imp_vars)
           }
         }
         else {
@@ -1522,16 +1548,53 @@ exp_xgboost <- function(df,
           model$imp_df <- error
           imp_vars <- c_cols # Just use c_cols as is for imp_vars to calculate partial dependence anyway.
         }
-      }
 
-      if (length(imp_vars) > 0) {
-        if (pd_with_bin_means && (is_target_logical || is_target_numeric)) {
-          # We calculate means of bins only for logical or numeric target to keep the visualization simple.
-          model$partial_binning <- calc_partial_binning_data(df, clean_target_col, imp_vars)
+        imp_vars <- as.character(imp_vars) # for some reason imp_vars is converted to factor at this point. turn it back to character.
+        model$imp_vars <- imp_vars
+        # Second element of n argument needs to be less than or equal to sample size, to avoid error.
+        if (length(imp_vars) > 0) {
+          model$partial_dependence <- partial_dependence.xgboost(model, vars=imp_vars, data=df,
+                                                                 n=c(pd_grid_resolution, min(nrow(df), pd_sample_size)),
+                                                                 classification=!(is_target_numeric||is_target_logical)) # We treat binary classification as a regression to predict probability here.
+        }
+        else {
+          model$partial_dependence <- NULL
+        }
+
+        if (importance_measure == "firm") { # If importance measure is FIRM, we calculate them now, after PDP is calculated.
+          if (length(c_cols) > 1) { # Calculate importance only when there are multiple variables.
+            if (is.null(model$partial_dependence)) { # mmpf unavailable — partial_dependence returned NULL
+              model$imp_df <- simpleError("Package 'mmpf' is not available. FIRM importance cannot be calculated.")
+            } else {
+              pdp_target_col <- attr(model$partial_dependence, "target")
+              imp_df <- importance_firm(model$partial_dependence, pdp_target_col, imp_vars)
+              model$imp_df <- imp_df
+              imp_vars <- imp_df$variable
+
+              imp_vars <- imp_vars[1:min(length(imp_vars), max_pd_vars)] # take max_pd_vars most important variables
+              model$imp_vars <- imp_vars
+              # Shrink the partial dependence data keeping only the important variables.
+              model$partial_dependence <- shrink_partial_dependence_data(model$partial_dependence, imp_vars)
+            }
+          }
+          else {
+            error <- simpleError("Variable importance requires two or more variables.")
+            model$imp_df <- error
+            imp_vars <- c_cols # Just use c_cols as is for imp_vars to calculate partial dependence anyway.
+          }
+        }
+
+        if (length(imp_vars) > 0) {
+          if (pd_with_bin_means && (is_target_logical || is_target_numeric)) {
+            # We calculate means of bins only for logical or numeric target to keep the visualization simple.
+            model$partial_binning <- calc_partial_binning_data(df, clean_target_col, imp_vars)
+          }
         }
       }
 
       # these attributes are used in tidy of randomForest
+      model$score_only <- score_only # Tells the tidiers that importance and partial dependence were skipped.
+      model$feature_spec_state <- feature_ret$state # NULL without features. Re-applied by augment on new data.
       model$classification_type <- classification_type
       model$orig_levels <- orig_levels
       model$terms_mapping <- names(name_map)

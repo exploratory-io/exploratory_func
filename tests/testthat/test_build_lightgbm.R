@@ -398,3 +398,172 @@ test_that("sanitize_lightgbm_colnames replaces special chars", {
   # NULL input
   expect_null(exploratory:::sanitize_lightgbm_colnames(NULL))
 })
+
+test_that("exp_lightgbm passes seed to LightGBM so the model itself is seeded (#41427)", {
+  set.seed(42)
+  df <- data.frame(
+    y = rnorm(300),
+    x1 = rnorm(300),
+    x2 = rnorm(300),
+    x3 = rnorm(300)
+  )
+  fit <- function(seed) {
+    model_df <- exp_lightgbm(df, y, x1, x2, x3, nrounds = 20, seed = seed,
+                             bagging_fraction = 0.5, bagging_freq = 1, feature_fraction = 0.5,
+                             importance_measure = "firm")
+    prediction(model_df, data = "training")$predicted_value
+  }
+  pred_a1 <- fit(1)
+  pred_a2 <- fit(1)
+  pred_b <- fit(2)
+  expect_length(pred_a1, nrow(df))
+  expect_identical(pred_a1, pred_a2)
+  expect_false(isTRUE(all.equal(pred_a1, pred_b)))
+})
+
+# Issue #41425: the test set must be used only for reporting, never to decide when to stop.
+lightgbm_41425_data <- function() {
+  set.seed(41425)
+  n <- 200
+  df <- data.frame(x1 = rnorm(n), x2 = rnorm(n))
+  df$y <- df$x1 + rnorm(n, sd = 2)
+  df
+}
+
+test_that("lightgbm test data does not influence the model when validation data is off (#41425)", {
+  testthat::skip_if_not_installed("lightgbm")
+  df <- lightgbm_41425_data()
+  df_shuffled <- df
+  set.seed(1)
+  df_shuffled$y[151:200] <- sample(df_shuffled$y[151:200])
+
+  fit <- function(d) {
+    suppressWarnings(d %>% exp_lightgbm(y, x1, x2, nrounds = 100, early_stopping_rounds = 3, learning_rate = 0.3,
+                                        test_rate = 0.3, test_split_type = "ordered", seed = 1, max_pd_vars = 1))$model[[1]]
+  }
+  m1 <- fit(df)
+  m2 <- fit(df_shuffled)
+  expect_equal(m1$prediction_training, m2$prediction_training)
+  expect_equal(m1$booster$current_iter(), 100L)
+})
+
+test_that("lightgbm warns when early stopping is set but validation data is off (#41425)", {
+  testthat::skip_if_not_installed("lightgbm")
+  df <- lightgbm_41425_data()
+  expect_warning(
+    df %>% exp_lightgbm(y, x1, x2, nrounds = 10, early_stopping_rounds = 3, max_pd_vars = 1),
+    "Early stopping is not applied because validation data is not used"
+  )
+  warns <- character(0)
+  withCallingHandlers(
+    df %>% exp_lightgbm(y, x1, x2, nrounds = 10, early_stopping_rounds = 3, watchlist_rate = 0.2, max_pd_vars = 1),
+    warning = function(w) { warns <<- c(warns, conditionMessage(w)); invokeRestart("muffleWarning") }
+  )
+  expect_false(any(grepl("Early stopping is not applied", warns)))
+})
+
+# Issue #41425 follow-up: lgb.train picks best_iter on the first validation set (the test set)
+# even without early stopping, and predict() defaults to num_iteration = best_iter.
+test_that("lightgbm does not pick the best iteration on the test set when validation data is off (#41425)", {
+  testthat::skip_if_not_installed("lightgbm")
+  df <- lightgbm_41425_data()
+  m <- suppressWarnings(df %>% exp_lightgbm(y, x1, x2, nrounds = 50, learning_rate = 0.3,
+                                            test_rate = 0.3, test_split_type = "ordered", seed = 1, max_pd_vars = 1))$model[[1]]
+  # -1 means "not set": predict() then uses all rounds.
+  expect_lt(m$booster$best_iter, 1)
+  expect_true(is.na(m$booster$best_score))
+})
+
+# lgb.train serializes the booster (save_raw) before exp_lightgbm resets best_iter, so the raw copy
+# that saveRDS keeps held only the trees up to the test-set best iteration. A reloaded model then
+# predicted with that iteration instead of all rounds.
+test_that("lightgbm model reloaded with saveRDS predicts with all rounds when validation data is off (#41425)", {
+  testthat::skip_if_not_installed("lightgbm")
+  df <- lightgbm_41425_data()
+  m <- suppressWarnings(df %>% exp_lightgbm(y, x1, x2, nrounds = 50, learning_rate = 0.3,
+                                            test_rate = 0.3, test_split_type = "ordered", seed = 1, max_pd_vars = 1))
+  # Precondition: the test set's best iteration is not the last one, so a truncated copy would differ.
+  test_curve <- unlist(m$model[[1]]$booster$record_evals$test[[1]]$eval)
+  expect_lt(which.min(test_curve), 50)
+
+  path <- tempfile(fileext = ".rds")
+  on.exit(unlink(path))
+  saveRDS(m, path)
+  reloaded <- readRDS(path)
+  expect_equal(add_prediction(df, reloaded)$predicted_value, add_prediction(df, m)$predicted_value)
+})
+
+test_that("lightgbm preserves the selected iteration for explicit validation data", {
+  testthat::skip_if_not_installed("lightgbm")
+  train_df <- data.frame(x = seq(0, 1, length.out = 100))
+  train_df$y <- train_df$x + sin(train_df$x * 20) * 0.1
+  valid_df <- data.frame(x = seq(0.05, 1.05, length.out = 20))
+  valid_df$y <- valid_df$x + sin(valid_df$x * 20) * 0.1
+
+  model <- lightgbm_reg(
+    train_df,
+    y ~ x,
+    nrounds = 20,
+    learning_rate = 0.3,
+    valid_data = valid_df
+  )
+
+  expect_gt(model$booster$best_iter, 0)
+  expect_false(is.na(model$booster$best_score))
+})
+
+test_that("lightgbm model records that early stopping was not applied so the report can show it (#41425)", {
+  testthat::skip_if_not_installed("lightgbm")
+  df <- lightgbm_41425_data()
+  fit <- function(...) suppressWarnings(df %>% exp_lightgbm(y, x1, x2, nrounds = 10, max_pd_vars = 1, ...))$model[[1]]
+  # Early stopping set, validation data off: ignored, and the model says so.
+  expect_true(isTRUE(fit(early_stopping_rounds = 3)$early_stopping_not_applied))
+  # Validation data on: early stopping is applied.
+  expect_false(isTRUE(fit(early_stopping_rounds = 3, watchlist_rate = 0.2)$early_stopping_not_applied))
+  # Early stopping not set: nothing to report.
+  expect_false(isTRUE(fit()$early_stopping_not_applied))
+  # Integer zero is also the disabled value (and is common from UI inputs).
+  expect_false(isTRUE(fit(early_stopping_rounds = 0L)$early_stopping_not_applied))
+})
+
+
+test_that("lightgbm test-set learning curve varies per iteration when validation data is off (#41425)", {
+  testthat::skip_if_not_installed("lightgbm")
+  df <- lightgbm_41425_data()
+  model <- suppressWarnings(df %>% exp_lightgbm(y, x1, x2, nrounds = 15, max_pd_vars = 1, test_rate = 0.3))$model[[1]]
+  elog <- model$evaluation_log
+  test_col <- grep("^test_", colnames(elog), value = TRUE)
+  expect_length(test_col, 1)
+  expect_equal(nrow(elog), 15)
+  # A flat line (the first iteration repeated) was the bug.
+  expect_gt(length(unique(elog[[test_col]])), 1)
+  train_col <- grep("^train_", colnames(elog), value = TRUE)
+  expect_gt(length(unique(elog[[train_col]])), 1)
+})
+
+# tam#41427 F2: the inner validation slice of exp_lightgbm (watchlist_rate) must hold both classes, as for exp_xgboost.
+test_that("exp_lightgbm with watchlist_rate keeps both classes in the validation slice", {
+  set.seed(11)
+  n <- 190
+  df <- data.frame(x1 = rnorm(n), x2 = rnorm(n), y = c(rep(TRUE, 8), rep(FALSE, n - 8)))
+  df <- df[sample(n), ]
+  slices <- list()
+  original <- exploratory:::watchlist_validation_index
+  testthat::local_mocked_bindings(watchlist_validation_index = function(y, ...) {
+    index <- original(y, ...)
+    slices[[length(slices) + 1]] <<- list(y = y, index = index)
+    index
+  }, .package = "exploratory")
+  for (seed in 1:6) {
+    model_df <- suppressWarnings(suppressMessages(exp_lightgbm(df, y, x1, x2, seed = seed, watchlist_rate = 0.1,
+                                                               early_stopping_rounds = 20, score_only = TRUE, test_rate = 0.2)))
+    expect_equal(nrow(model_df), 1)
+    expect_s3_class(model_df$model[[1]], "lightgbm_binary")
+  }
+  expect_length(slices, 6)
+  for (slice in slices) {
+    expect_false(is.null(slice$index))
+    expect_gte(length(unique(slice$y[slice$index])), 2)
+    expect_gte(length(unique(slice$y[-slice$index])), 2)
+  }
+})

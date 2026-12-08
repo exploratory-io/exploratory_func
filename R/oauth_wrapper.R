@@ -30,6 +30,9 @@ HttrOAuthToken2.0 <- R6::R6Class("HttrOAuthToken2.0", inherit = httr::Token2.0, 
     self$cache_path <- NULL
     # this is needed to use this token in httr::GET function
     self$params$as_header <- TRUE
+    # parent initialize is not called, so cache_path would stay FALSE and make
+    # token$refresh() -> cache() fail. NULL = never cache this token on disk. (#41230)
+    self$cache_path <- NULL
   }
 ))
 
@@ -65,5 +68,8 @@ HttrOAuthToken1.0 <- R6::R6Class("HttrOAuthToken1.0", inherit = httr::Token1.0, 
     self$cache_path <- NULL
     # this is needed to use this token in httr::GET function
     self$params$as_header <- TRUE
+    # parent initialize is not called, so cache_path would stay FALSE and make
+    # token$refresh() -> cache() fail. NULL = never cache this token on disk. (#41230)
+    self$cache_path <- NULL
   }
 ))
