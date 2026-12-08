@@ -29,6 +29,13 @@ SFTP_LOW_SPEED_TIME_SECONDS <- 60L
 # (183 MB in 162 s). A larger buffer lets libssh2 / libssh pipeline the reads; 512 KB already reaches the link speed.
 # 4 MB leaves room for slower or farther servers and costs only that much memory per transfer (libcurl allows up to 10 MB).
 SFTP_BUFFER_SIZE_BYTES <- 4L * 1024L * 1024L
+# HostKeyAlgorithms used when getSFTPHostKeys asks ssh, one ssh run per key type.
+# Same key types as "ssh-keyscan -t ed25519,ecdsa,rsa".
+SFTP_HOST_KEY_ALGORITHMS <- c("ssh-ed25519",
+                              "ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521",
+                              "rsa-sha2-512,rsa-sha2-256,ssh-rsa")
+# User name getSFTPHostKeys sends with ssh when the caller has none. ssh would otherwise send the local login name.
+SFTP_HOST_KEY_PLACEHOLDER_USER <- "exploratory"
 
 #' Split the saved host keys into "<key type> <base64 key>" entries.
 #' @param hostKeys Host keys separated by newline, "," or ";".
@@ -197,29 +204,134 @@ sftp_restrict_temp_key_permission <- function(keyFile) {
   invisible(NULL)
 }
 
-#' Get the host public keys of an SFTP server with ssh-keyscan.
+#' Find an OpenSSH command such as ssh or ssh-keyscan.
+#' @param name Command name without extension.
+#' @return Path of the command, or "" when it is not installed.
+sftp_find_openssh_command <- function(name) {
+  command <- unname(Sys.which(name))
+  if (!nzchar(command) && .Platform$OS.type == "windows") {
+    windowsCommand <- file.path(Sys.getenv("SystemRoot", "C:/Windows"), "System32", "OpenSSH", paste0(name, ".exe"))
+    if (file.exists(windowsCommand)) {
+      command <- windowsCommand
+    }
+  }
+  command
+}
+
+#' @return TRUE on Windows.
+sftp_is_windows <- function() {
+  .Platform$OS.type == "windows"
+}
+
+#' Run an OpenSSH command. A failing command is not an error: the caller checks the output.
+#' The standard streams are files: ssh.exe of Windows does not exit while R reads its output through a pipe.
+#' @param command Path of the command.
+#' @param args Arguments, already quoted.
+#' @param stderr TRUE to return the error output together with the standard output.
+#' @param timeout Seconds until the process is killed. 0 means no limit.
+#' @return Output lines.
+sftp_run_command <- function(command, args, stderr = FALSE, timeout = 0) {
+  dir.create(tempdir(), showWarnings = FALSE) # Rserve on Linux may not create tempdir().
+  streams <- tempfile(c("sftp_stdin_", "sftp_stdout_", "sftp_stderr_"))
+  on.exit(unlink(streams), add = TRUE)
+  file.create(streams[[1]])
+  suppressWarnings(system2(command, args, stdin = streams[[1]], stdout = streams[[2]], stderr = streams[[3]], timeout = timeout))
+  outputs <- if (stderr) streams[2:3] else streams[2]
+  as.character(unlist(lapply(outputs[file.exists(outputs)], readLines, warn = FALSE)))
+}
+
+#' Get the host keys with ssh-keyscan.
+#' @param keyscan Path of the ssh-keyscan command.
+#' @return Output lines ("<host> <key type> <base64 key>" and comments).
+sftp_get_known_hosts_with_keyscan <- function(keyscan, host, port, timeout) {
+  sftp_run_command(keyscan, c("-T", as.integer(timeout), "-p", as.integer(port), "-t", "ed25519,ecdsa,rsa", "--", shQuote(host)),
+                   timeout = timeout + 5)
+}
+
+#' Get the host keys with ssh. ssh-keyscan of OpenSSH_for_Windows 9.5 cannot negotiate with an OpenSSH 9.6 server
+#' ("unsupported KEX method sntrup761x25519-sha512@openssh.com"), while ssh of the same installation can.
+#' ssh writes the key of a new host to known_hosts before it authenticates, so no credential is needed.
+#' Only a temporary known_hosts file is read and written, never the user's ssh files or ssh agent.
+#' @param ssh Path of the ssh command.
+#' @param user User name to send. A placeholder is used when it is empty or has unusual characters.
+#' @return known_hosts lines ("<host> <key type> <base64 key>"). character(0) when no key was received, with
+#'   attribute "unreachable" = TRUE when ssh could not connect to the server at all.
+sftp_get_known_hosts_with_ssh <- function(ssh, host, port, user, timeout) {
+  if (!isTRUE(stringr::str_detect(user, "^[A-Za-z0-9_][A-Za-z0-9._@+-]*\\$?$"))) {
+    user <- SFTP_HOST_KEY_PLACEHOLDER_USER
+  }
+  dir.create(tempdir(), showWarnings = FALSE) # Rserve on Linux may not create tempdir().
+  knownHostsFile <- tempfile(fileext = ".known_hosts")
+  # ssh splits UserKnownHostsFile at spaces and expands "%" in it, so pass a bare file name and run in its folder.
+  fileName <- basename(knownHostsFile)
+  workingDir <- setwd(dirname(knownHostsFile))
+  on.exit({
+    unlink(fileName)
+    setwd(workingDir)
+  }, add = TRUE)
+
+  lines <- character(0)
+  unreachable <- FALSE
+  for (algorithms in SFTP_HOST_KEY_ALGORITHMS) {
+    output <- sftp_run_command(ssh, c("-F", "none", "-n", "-T", "-p", as.integer(port), "-l", shQuote(user),
+                                      "-o", "BatchMode=yes",
+                                      "-o", "PreferredAuthentications=none",
+                                      "-o", "IdentityFile=none",
+                                      "-o", "IdentityAgent=none",
+                                      "-o", "StrictHostKeyChecking=accept-new",
+                                      "-o", paste0("UserKnownHostsFile=", fileName),
+                                      "-o", paste0("GlobalKnownHostsFile=", fileName),
+                                      "-o", paste0("ConnectTimeout=", as.integer(timeout)),
+                                      "-o", paste0("HostKeyAlgorithms=", algorithms),
+                                      "--", shQuote(host), "exit"),
+                               stderr = TRUE, timeout = timeout + 5)
+    if (file.exists(fileName)) {
+      lines <- c(lines, readLines(fileName, warn = FALSE))
+      unlink(fileName) # A known key of another type would stop the next run from adding its key.
+    } else if (length(lines) == 0 && !any(grepl("no matching host key type", output, fixed = TRUE, useBytes = TRUE))) {
+      # The server did not answer. The other key types would only wait for the same timeout again.
+      unreachable <- any(grepl("ssh: connect to host |ssh: Could not resolve hostname ", output, useBytes = TRUE))
+      break
+    }
+  }
+  structure(lines, unreachable = unreachable)
+}
+
+#' Get the host public keys of an SFTP server with the OpenSSH client of the machine.
+#' ssh-keyscan is asked first and ssh second. On Windows the order is reversed, because the ssh-keyscan of
+#' Windows waits for the whole timeout before it fails.
 #' @param host SFTP server host name or IP address.
 #' @param port SFTP server port.
 #' @param timeout Timeout in seconds.
+#' @param user User name of the connection. Used only with ssh, so that the server log does not show an unknown user.
 #' @return Data frame with keyType, key, fingerprint columns.
 #' @export
-getSFTPHostKeys <- function(host, port = SFTP_DEFAULT_PORT, timeout = 10) {
+getSFTPHostKeys <- function(host, port = SFTP_DEFAULT_PORT, timeout = 10, user = "") {
   if (is.null(host) || is.na(host) || !nzchar(host) || stringr::str_detect(host, "^-")) {
     stop(paste0('EXP-DATASRC-41 :: ', jsonlite::toJSON(host), ' :: Could not connect to the SFTP server.'))
   }
-  keyscan <- Sys.which("ssh-keyscan")
-  if (!nzchar(keyscan) && .Platform$OS.type == "windows") {
-    windowsKeyscan <- file.path(Sys.getenv("SystemRoot", "C:/Windows"), "System32", "OpenSSH", "ssh-keyscan.exe")
-    if (file.exists(windowsKeyscan)) {
-      keyscan <- windowsKeyscan
+  commandNames <- if (sftp_is_windows()) c("ssh", "ssh-keyscan") else c("ssh-keyscan", "ssh")
+  found <- FALSE
+  keys <- sftp_parse_keyscan_output(character(0))
+  for (name in commandNames) {
+    command <- sftp_find_openssh_command(name)
+    if (!nzchar(command)) {
+      next
+    }
+    found <- TRUE
+    lines <- if (name == "ssh") {
+      sftp_get_known_hosts_with_ssh(command, host, port, user, timeout)
+    } else {
+      sftp_get_known_hosts_with_keyscan(command, host, port, timeout)
+    }
+    keys <- sftp_parse_keyscan_output(lines)
+    if (nrow(keys) > 0 || isTRUE(attr(lines, "unreachable"))) {
+      break
     }
   }
-  if (!nzchar(keyscan)) {
+  if (!found) {
     stop('EXP-DATASRC-37 :: [] :: ssh-keyscan is not available. Please enter the host key manually.')
   }
-  lines <- suppressWarnings(system2(keyscan, c("-T", as.integer(timeout), "-p", as.integer(port), "-t", "ed25519,ecdsa,rsa", "--", shQuote(host)),
-                                    stdout = TRUE, stderr = FALSE))
-  keys <- sftp_parse_keyscan_output(lines)
   if (nrow(keys) == 0) {
     stop(paste0('EXP-DATASRC-41 :: ', jsonlite::toJSON(host), ' :: Could not connect to the SFTP server.'))
   }
