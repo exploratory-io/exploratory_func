@@ -167,7 +167,7 @@ test_that("a lower-is-better metric ranks the lowest cv_score first", {
   expect_false(result$metric$higher_is_better)
 })
 
-test_that("ranking breaks ties by sd, then the earlier candidate, and ranks only ok rows", {
+test_that("ranking breaks ties by sd, then the shorter training time, and ranks only ok rows (PRD 8.4)", {
   lb <- data.frame(candidate_index = 1:6, model = "xgboost", kind = "search",
                    cv_score = c(0.80, 0.90, 0.90, 0.90, NA, 0.99),
                    cv_sd = c(0.01, 0.02, 0.01, 0.01, NA, 0.01),
@@ -175,25 +175,84 @@ test_that("ranking breaks ties by sd, then the earlier candidate, and ranks only
                    status = c("ok", "ok", "ok", "ok", "error", "incomplete"),
                    stringsAsFactors = FALSE)
   higher <- auto_fit_rank_leaderboard(lb, higher_is_better = TRUE)
-  expect_equal(higher$candidate_index, c(3, 4, 2, 1, 5, 6))
+  expect_equal(higher$candidate_index, c(4, 3, 2, 1, 5, 6)) # 4 trained faster than 3.
   expect_equal(higher$rank, c(1, 2, 3, 4, NA, NA))
   lower <- auto_fit_rank_leaderboard(lb, higher_is_better = FALSE)
-  expect_equal(lower$candidate_index, c(1, 3, 4, 2, 5, 6))
+  expect_equal(lower$candidate_index, c(1, 4, 3, 2, 5, 6))
 })
 
-test_that("ranks that tie on the CV score and SD do not depend on the wall-clock time", {
+test_that("ranks that tie on the CV score and SD go to the shorter training time, then the earlier candidate", {
   lb <- data.frame(candidate_index = c(4L, 2L, 7L, 3L), model = "lightgbm", kind = "search",
                    cv_score = 0.5, cv_sd = 0.02, elapsed_seconds = 1,
                    status = "ok", stringsAsFactors = FALSE)
-  by_index <- c(2, 3, 4, 7)
   for (higher_is_better in c(TRUE, FALSE)) {
-    for (elapsed in list(c(1, 2, 3, 4), c(4, 3, 2, 1), c(2, 4, 1, 3), c(0.5, 0.5, 0.5, 0.5))) {
-      lb$elapsed_seconds <- elapsed
-      ranked <- auto_fit_rank_leaderboard(lb, higher_is_better)
-      expect_equal(ranked$candidate_index, by_index)
-      expect_equal(ranked$rank, 1:4)
-    }
+    lb$elapsed_seconds <- c(3, 1, 4, 2)
+    ranked <- auto_fit_rank_leaderboard(lb, higher_is_better)
+    expect_equal(ranked$candidate_index, c(2, 3, 4, 7))
+    lb$elapsed_seconds <- c(1, 4, 2, 3)
+    expect_equal(auto_fit_rank_leaderboard(lb, higher_is_better)$candidate_index, c(4, 7, 3, 2))
+    lb$elapsed_seconds <- 0.5 # Equal times: the earlier candidate.
+    ranked <- auto_fit_rank_leaderboard(lb, higher_is_better)
+    expect_equal(ranked$candidate_index, c(2, 3, 4, 7))
+    expect_equal(ranked$rank, 1:4)
   }
+})
+
+test_that("a target with one value, or fewer training rows than folds, refuses to run with the reason and a fix (PRD 17)", {
+  dat <- data.frame(target = TRUE, x = rnorm(40), z = rnorm(40))
+  dat$target[1:3] <- NA # NA is not a second value.
+  run <- function(df, ...) exp_auto_fit(df, target, x, z, models = "xgboost", automatic_features = character(0),
+                                        feature_selection = "none", time_limit = 60, trials_per_model = 0, ...)
+  expect_error(run(dat), "only one value \\(TRUE\\).*Choose a target with at least two values")
+  dat$target <- 5
+  expect_error(run(dat), "only one value (5)", fixed = TRUE)
+  dat$target <- NA_real_
+  expect_error(run(dat), "has no value")
+  dat$target <- rnorm(40)
+  # 40 rows, 30% test: 28 training rows, fewer than 30 folds.
+  expect_error(run(dat, cv_folds = 30), "There are 28 training rows, fewer than the 30 cross-validation folds. Use fewer folds")
+  expect_error(run(dat, cv_folds = 28), NA) # As many rows as folds still runs.
+})
+
+test_that("LightGBM search draws lambda_l1 and lambda_l2 from 0 to 10 and keeps the earlier draws (PRD 11.2)", {
+  for (seed in 1:20) {
+    params <- auto_fit_random_params("lightgbm", c("a", "b"), seed)
+    expect_true(params$lambda_l1 >= 0 && params$lambda_l1 <= 10)
+    expect_true(params$lambda_l2 >= 0 && params$lambda_l2 <= 10)
+    expect_identical(tail(names(params), 2), c("lambda_l1", "lambda_l2"))
+  }
+  # The settings drawn before them are what the same seed gave before they were added.
+  expect_equal(auto_fit_random_params("lightgbm", c("a", "b"), 3)$num_leaves,
+               with_split_seed(3, base::round(exp(runif(1, log(15), log(255))))))
+})
+
+test_that("stratified CV folds spread each quantile bin of a numeric target over the folds (PRD 8.2)", {
+  set.seed(2)
+  n <- 200
+  data <- data.frame(.row_id = seq_len(n), y = rexp(n))
+  folds <- auto_fit_make_folds(data, "y", 4, list(method = "stratified"), seed = 1)
+  bins <- stratum_ids_for_sampling(data$y)
+  for (fold in folds) {
+    per_bin <- table(factor(bins[data$.row_id %in% fold$test_row_ids], levels = 1:5))
+    expect_true(all(per_bin == 10)) # 40 rows per bin, 4 folds.
+  }
+})
+
+test_that("a model whose package cannot be loaded is left out and named in the checks (PRD 17)", {
+  dat <- data.frame(target = rnorm(60), x = rnorm(60), z = rnorm(60))
+  testthat::local_mocked_bindings(auto_fit_model_available = function(model_name) model_name != "catboost",
+                                  .package = "exploratory")
+  result <- exp_auto_fit(dat, target, x, z, models = c("xgboost", "catboost"), cv_folds = 2, trials_per_model = 0,
+                         automatic_features = character(0), feature_selection = "none", time_limit = 60, seed = 1)
+  expect_identical(unique(result$leaderboard$model), "xgboost")
+  expect_identical(result$settings$models, "xgboost")
+  expect_identical(result$settings$unavailable_models, "catboost")
+  checks <- tidy_auto_fit(result, type = "checks", pretty.name = FALSE)
+  expect_identical(checks$message[checks$check == "Model failures"],
+                   "CatBoost: the package could not be loaded, so the model was left out of the run.")
+  expect_error(exp_auto_fit(dat, target, x, z, models = "catboost", automatic_features = character(0),
+                            feature_selection = "none", time_limit = 60),
+               "None of the selected models can run: the package of CatBoost could not be loaded")
 })
 
 test_that("no CV, selection or target-encoding fit sees a holdout row (AC3, random split)", {
@@ -242,7 +301,7 @@ test_that("search errors keep their index and the winner is the ok baseline", {
   original <- auto_fit_call_model
   testthat::local_mocked_bindings(
     auto_fit_call_model = function(data, target_col, predictor_cols, model_name, params, ...) {
-      if (!is.null(params$eta)) stop("search failed") # Only search trials draw eta.
+      if (identical(params$nrounds, 1000)) stop("search failed") # Only search trials draw a 1000-round cap.
       original(data, target_col, predictor_cols, model_name, params, ...)
     },
     .package = "exploratory")
@@ -462,6 +521,35 @@ test_that("models take turns, so a short budget still tries every model (PRD 11.
   expect_true(all(short$leaderboard$kind == "baseline"))
 })
 
+test_that("the default settings are what a new analytics sends from tam (C12)", {
+  # tam's CommandGeneratorBase.js sends these for a new XGBoost, LightGBM and CatBoost analytics, and nothing
+  # of its own for Random Forest. The R formals differ (xgboost 10 rounds at eta 0.3), so the table must not.
+  expect_equal(AUTO_FIT_MODEL_DEFAULTS, list(
+    xgboost = list(nrounds = 200, eta = 0.1),
+    lightgbm = list(nrounds = 200, learning_rate = 0.1),
+    catboost = list(iterations = 200, learning_rate = 0.1),
+    random_forest = list()))
+  dat <- data.frame(target = rnorm(40), x = rnorm(40), z = rnorm(40))
+  dat$x[c(3, 9)] <- NA
+  calls <- list()
+  testthat::local_mocked_bindings(
+    auto_fit_call_model = function(data, target_col, predictor_cols, model_name, params, feature_specs, split, seed,
+                                   score_only = TRUE) {
+      calls[[length(calls) + 1L]] <<- list(model = model_name, params = params, score_only = score_only)
+      stop("boom")
+    },
+    .package = "exploratory")
+  result <- exp_auto_fit(dat, target, x, z, models = AUTO_FIT_MODELS, cv_folds = 2, trials_per_model = 1,
+                         automatic_features = "missing_flag", feature_selection = "permutation",
+                         time_limit = 60, seed = 1)
+  for (model_name in AUTO_FIT_MODELS) {
+    model_calls <- Filter(function(call) call$model == model_name, calls)
+    # Baseline, the selection fits (score_only = FALSE) and the first search trial all use the defaults.
+    expect_true(any(!vapply(model_calls, function(call) call$score_only, logical(1))), info = model_name)
+    for (call in model_calls) expect_equal(call$params, AUTO_FIT_MODEL_DEFAULTS[[model_name]], info = model_name)
+  }
+})
+
 test_that("the first search trial uses the default settings with the selected features (PRD 11.2)", {
   dat <- data.frame(target = rnorm(30), x = rnorm(30))
   dat$x[c(3, 9)] <- NA
@@ -472,7 +560,8 @@ test_that("the first search trial uses the default settings with the selected fe
                          time_limit = 60, seed = 1)
   kinds <- function(recipe) vapply(recipe$features, function(spec) spec$kind, character(1))
   expect_length(result$recipes, 3)
-  expect_equal(result$recipes[[2]]$params, list())
+  expect_equal(result$recipes[[1]]$params, AUTO_FIT_MODEL_DEFAULTS$xgboost)
+  expect_equal(result$recipes[[2]]$params, AUTO_FIT_MODEL_DEFAULTS$xgboost)
   expect_equal(kinds(result$recipes[[2]]), "missing_flag")
   expect_false(is.null(result$recipes[[3]]$params$eta))
   expect_equal(kinds(result$recipes[[3]]), "missing_flag")
@@ -492,7 +581,7 @@ test_that("a recipe keeps its search seed, so a rebuilt analytics matches the ho
   original <- auto_fit_call_model
   testthat::local_mocked_bindings(
     auto_fit_call_model = function(data, target_col, predictor_cols, model_name, params, ...) {
-      if (length(params) == 0) stop("baseline off") # The winner must be a search trial.
+      if (identical(params, AUTO_FIT_MODEL_DEFAULTS[[model_name]])) stop("baseline off") # The winner must be a search trial.
       original(data, target_col, predictor_cols, model_name, params, ...)
     },
     .package = "exploratory")

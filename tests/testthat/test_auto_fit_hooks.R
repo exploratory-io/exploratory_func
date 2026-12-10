@@ -71,7 +71,9 @@ test_that("E2: every progress row and leaderboard row carries params_summary, fe
   baseline <- rows[[1]]
   expect_equal(baseline$kind, "baseline")
   expect_equal(baseline$feature_set_size, 0L) # 0 = original columns.
-  expect_equal(baseline$params_summary, paste("rounds", baseline$rounds)) # Defaults: no settings to list.
+  # The default settings (tam's nrounds 200, eta 0.1) and the formal defaults of the other main settings.
+  expect_equal(baseline$params_summary, paste0("max_depth 6, eta 0.1, subsample 1, rounds ", baseline$rounds))
+  expect_equal(rows[[2]]$params_summary, paste0("max_depth 6, eta 0.1, subsample 1, rounds ", rows[[2]]$rounds))
   expect_equal(rows[[2]]$feature_set_size, 1L)
   search <- rows[[3]] # A drawn-settings trial (the first search trial may use the defaults).
   expect_equal(search$feature_set_size, 1L)
@@ -91,6 +93,18 @@ test_that("E2: random forest has no round count, so its summary lists settings o
   expect_equal(details$params_summary, "ntree 300, mtry 2, nodesize 5")
   expect_true(is.na(details$rounds))
   expect_equal(details$feature_set_size, 0L)
+})
+
+test_that("E2: a default-settings candidate shows the settings it runs with, never an empty cell", {
+  # Random Forest's default settings send nothing, so the cell shows exp's formal defaults.
+  rf <- auto_fit_row_details("random_forest", AUTO_FIT_MODEL_DEFAULTS$random_forest,
+                             list(list(name = "auto_a_missing", kind = "missing_flag", source = "a", params = list())),
+                             numeric(0))
+  expect_equal(rf$params_summary, "ntree 200, nodesize 12")
+  expect_equal(auto_fit_row_details("catboost", AUTO_FIT_MODEL_DEFAULTS$catboost, NULL, 40)$params_summary,
+               "depth 6, learning_rate 0.1, l2_leaf_reg 3, rounds 40")
+  expect_equal(auto_fit_row_details("lightgbm", AUTO_FIT_MODEL_DEFAULTS$lightgbm, NULL, 40)$params_summary,
+               "num_leaves 31, learning_rate 0.1, min_data_in_leaf 20, rounds 40")
 })
 
 test_that("E3: phase_callback announces feature selection per model and the holdout evaluation", {

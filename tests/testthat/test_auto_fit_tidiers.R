@@ -496,7 +496,9 @@ test_that("winner_params: the winner's settings and rounds as text", {
     expect_gt(nrow(out), 0)
     expect_true(is.character(out$value))
     params <- x$winner_recipe$params
-    if (length(params) > 0) expect_true(all(names(params) %in% out$setting))
+    # A round-count setting is named as the cap early stopping works under.
+    shown <- sub(" (upper limit; early stopping picks the rounds)", "", out$setting, fixed = TRUE)
+    if (length(params) > 0) expect_true(all(names(params) %in% shown))
     # A boosting winner's round count says how it was chosen.
     if (x$winner_recipe$model == "xgboost") {
       expect_true("rounds (median of each fold early stop)" %in% out$setting, info = target_type)
@@ -726,7 +728,7 @@ check_row <- function(x, name) {
   out[out$check == name, , drop = FALSE]
 }
 
-test_that("checks: improvement over the best baseline against the winner's CV SD", {
+test_that("checks: improvement over the best baseline against that baseline's CV SD (PRD 17)", {
   x <- TIDIER_RESULTS$numeric # RMSE: lower is better.
   lb <- x$leaderboard
   win <- which(lb$rank %in% 1L)
@@ -739,15 +741,15 @@ test_that("checks: improvement over the best baseline against the winner's CV SD
   x$leaderboard <- lb
   row <- check_row(x, "Improvement vs noise")
   expect_identical(row$result, "pass")
-  # An improvement smaller than the SD: warn, naming the noise.
-  lb$cv_sd[win] <- 5
+  # An improvement smaller than the baseline's SD: warn, naming the noise.
+  lb$cv_sd[base] <- 5
   x$leaderboard <- lb
   row <- check_row(x, "Improvement vs noise")
   expect_identical(row$result, "warn")
   expect_match(row$message, "within the noise", fixed = TRUE)
   # The numbers quoted in a check message have 2 decimals (user decision 2026-12-06), not 3 and not 4 significant digits.
-  lb$cv_score[win] <- 1.2345; lb$cv_sd[win] <- 0.4567
-  lb$cv_score[base] <- 1.5
+  lb$cv_score[win] <- 1.2345; lb$cv_sd[win] <- 9
+  lb$cv_score[base] <- 1.5; lb$cv_sd[base] <- 0.4567
   x$leaderboard <- lb
   row <- check_row(x, "Improvement vs noise")
   expect_match(row$message, "(improvement 0.266, SD between folds 0.457)", fixed = TRUE)
@@ -762,8 +764,8 @@ test_that("checks: improvement over the best baseline against the winner's CV SD
   base <- setdiff(which(lb$kind == "baseline"), win)
   expect_gt(length(base), 0)
   lb$kind[win] <- "search"
-  lb$cv_score[win] <- 0.8; lb$cv_sd[win] <- 0.01
-  lb$cv_score[base] <- 0.7
+  lb$cv_score[win] <- 0.8; lb$cv_sd[win] <- 0.5 # The winner's own SD is not the noise.
+  lb$cv_score[base] <- 0.7; lb$cv_sd[base] <- 0.01
   y$leaderboard <- lb
   expect_identical(check_row(y, "Improvement vs noise")$result, "pass")
   lb$cv_score[base] <- 0.795
@@ -820,6 +822,62 @@ test_that("checks: a date predictor with a random split is an info, other splits
   expect_equal(nrow(check_row(x, "Date column")), 0)
 })
 
+test_that("checks: the date column advice is something the dialog can do (sort, then the ordered split)", {
+  x <- TIDIER_RESULTS$numeric
+  x$settings$date_predictors <- "when"
+  message <- check_row(x, "Date column")$message
+  expect_match(message, "sort the rows by the date column and use the ordered split", fixed = TRUE)
+  expect_false(grepl("ordered split on the date column", message, fixed = TRUE)) # The dialog has no date column for it.
+  ja <- tidy_auto_fit(x, type = "checks", pretty.name = FALSE, language = "ja")
+  expect_match(ja$message[ja$check == "\u65e5\u4ed8\u5217"], "\u4e26\u3079\u66ff\u3048", fixed = TRUE)
+})
+
+test_that("checks and settings: rows removed for a missing target are counted, never 'all rows' (PRD 6, 17)", {
+  x <- TIDIER_RESULTS$numeric
+  x$sampled <- FALSE
+  x$settings$rows_total <- 1300
+  x$settings$rows_used <- 150
+  x$settings$rows_missing_target <- 1150
+  checks <- checks_of(x)
+  sampling <- checks[checks$check == "Sampling", ]
+  expect_identical(sampling$result, "pass")
+  expect_identical(sampling$message, "No sampling: all 150 rows with a target value were used.")
+  missing <- checks[checks$check == "Missing target", ]
+  expect_identical(missing$result, "info")
+  expect_identical(missing$message, "1,150 rows with a missing target were removed before the run.")
+  expect_identical(which(checks$check == "Missing target"), which(checks$check == "Sampling") + 1L)
+  settings <- tidy_auto_fit(x, type = "settings", pretty.name = FALSE)
+  expect_identical(tail(settings$item, 1), "Rows removed (missing target)")
+  expect_identical(tail(settings$value, 1), "1,150")
+  ja <- tidy_auto_fit(x, type = "checks", pretty.name = FALSE, language = "ja")
+  expect_match(ja$message[ja$check == "\u76ee\u7684\u5909\u6570\u306e\u6b20\u640d"], "1,150", fixed = TRUE)
+  # A sampled run also says how many sampled rows had no target.
+  x$sampled <- TRUE
+  checks <- checks_of(x)
+  expect_identical(checks$result[checks$check == "Sampling"], "info")
+  expect_identical(nrow(checks[checks$check == "Missing target", ]), 1L)
+  # None removed, or a result made before the count existed: the old texts, no extra rows.
+  for (removed in list(0, NULL)) {
+    x$sampled <- FALSE
+    x$settings["rows_missing_target"] <- list(removed)
+    checks <- checks_of(x)
+    expect_identical(checks$message[checks$check == "Sampling"], "All 150 rows were used.")
+    expect_false("Missing target" %in% checks$check)
+    expect_identical(nrow(tidy_auto_fit(x, type = "settings", pretty.name = FALSE)), 15L)
+  }
+})
+
+test_that("exp_auto_fit counts the rows it removed for a missing target (PRD 6 step 1)", {
+  dat <- tidier_data()
+  dat$y[1:20] <- NA
+  x <- suppressWarnings(exp_auto_fit(dat, y, a, models = "xgboost", cv_folds = 2, trials_per_model = 0,
+                                     automatic_features = character(0), feature_selection = "none",
+                                     time_limit = 60, seed = 1))
+  checks <- checks_of(x)
+  expect_identical(checks$message[checks$check == "Sampling"], "No sampling: all 130 rows with a target value were used.")
+  expect_identical(checks$message[checks$check == "Missing target"], "20 rows with a missing target were removed before the run.")
+})
+
 test_that("auto_fit_date_predictors finds Date and POSIXct predictors only", {
   df <- data.frame(d = as.Date("2024-01-01") + 0:2, t = as.POSIXct("2024-01-01", tz = "UTC") + 0:2, n = 1:3,
                    s = c("a", "b", "c"), stringsAsFactors = FALSE)
@@ -848,6 +906,13 @@ test_that("checks: failed trials per model, all failed, and a model that never r
   out <- check_row(x, "Model failures")
   expect_equal(nrow(out), 2)
   expect_match(out$message[[2]], paste0("Random Forest: all trials failed (", length(rf), " of ", length(rf), ")."), fixed = TRUE)
+  # A model left out because its package could not be loaded is named first.
+  x$settings$unavailable_models <- "lightgbm"
+  out <- check_row(x, "Model failures")
+  expect_equal(nrow(out), 3)
+  expect_identical(out$message[[1]], "LightGBM: the package could not be loaded, so the model was left out of the run.")
+  expect_identical(out$result[[1]], "warn")
+  x$settings$unavailable_models <- NULL
   # A model with no row at all: its package could not run.
   x$settings$models <- c(x$settings$models, "catboost")
   out <- check_row(x, "Model failures")
@@ -1184,4 +1249,58 @@ test_that("language: ja leak share has one decimal, the model name is Japanese, 
   ja_summary <- tidy_auto_fit(y, type = "summary_numbers", pretty.name = FALSE, language = "ja")
   expect_match(ja_summary$value_text[[1]], "^\u30e9\u30f3\u30c0\u30e0\u30d5\u30a9\u30ec\u30b9\u30c8")
   expect_match(tidy_auto_fit(y, type = "summary_numbers", pretty.name = FALSE)$value_text[[1]], "^Random Forest")
+})
+
+test_that("features: the date parts description names the parts the model makes, the hour only for a date-time", {
+  set.seed(8)
+  n <- 120
+  dat <- data.frame(x = rnorm(n))
+  dat$day <- as.Date("2022-01-01") + sample(0:700, n, replace = TRUE)
+  dat$stamp <- as.POSIXct("2022-01-01", tz = "UTC") + sample(0:2000, n, replace = TRUE) * 3600
+  dat$y <- dat$x + as.integer(format(dat$day, "%m")) / 6 + rnorm(n, sd = 0.2)
+  x <- suppressWarnings(exp_auto_fit(dat, y, x, day, stamp, models = "xgboost", cv_folds = 2, trials_per_model = 1,
+                                     automatic_features = "date_parts", feature_selection = "none",
+                                     time_limit = 60, seed = 1))
+  expect_identical(x$settings$datetime_predictors, "stamp")
+  # A winner that fitted the features (the fitted description) and one that did not (the kind description).
+  for (fitted in c(TRUE, FALSE)) {
+    y <- x
+    if (!fitted) y$winner_recipe$feature_state <- NULL
+    for (language in c("en", "ja")) {
+      out <- tidy_auto_fit(y, type = "features", pretty.name = FALSE, language = language)
+      day <- out$description[out$feature == "auto_day_date_parts"]
+      stamp <- out$description[out$feature == "auto_stamp_date_parts"]
+      if (language == "en") {
+        expect_match(day, "the date as a number, year, month, day, day of week and day of year of day", fixed = TRUE)
+        expect_match(stamp, "the date as a number, year, month, day, day of week, day of year and hour of stamp", fixed = TRUE)
+        expect_false(grepl("hour", day, fixed = TRUE))
+      } else {
+        expect_false(grepl("時$", day)) # No hour for a date.
+        expect_match(stamp, "時$")
+        expect_match(day, "時間（数値）", fixed = TRUE) # The date as a number.
+      }
+    }
+  }
+  # A result made before the source type was recorded keeps the hedged text.
+  old <- x
+  old$settings$datetime_predictors <- NULL
+  old$winner_recipe$feature_state <- NULL
+  out <- tidy_auto_fit(old, type = "features", pretty.name = FALSE)
+  expect_match(out$description[[1]], "hour (date-time only)", fixed = TRUE)
+})
+
+test_that("settings: a time limit that is not whole minutes has two decimals, like the time used", {
+  x <- TIDIER_RESULTS$numeric
+  x$settings$time_limit <- 100
+  expect_identical(tidy_auto_fit(x, type = "settings", pretty.name = FALSE)$value[[6]], "1.67")
+  x$settings$time_limit <- 600
+  expect_identical(tidy_auto_fit(x, type = "settings", pretty.name = FALSE)$value[[6]], "10")
+})
+
+test_that("a result saved by an older package (no new settings fields) still gives every type", {
+  x <- TIDIER_RESULTS$logical
+  for (field in c("unavailable_models", "datetime_predictors", "rows_missing_target")) x$settings[[field]] <- NULL
+  for (type in setdiff(AUTO_FIT_TIDY_TYPES, "recipe")) {
+    expect_error(tidy_auto_fit(x, type = type), NA, info = type)
+  }
 })

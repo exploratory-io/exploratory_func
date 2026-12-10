@@ -122,7 +122,9 @@ test_that("auto_fit_recipe_args returns the contract's JSON with full-digit numb
     }
   }
   baseline <- jsonlite::fromJSON(auto_fit_recipe_args(result, 1), simplifyVector = FALSE)
-  expect_equal(baseline$args$eta, 0.3) # exp_xgboost's formal default, which the baseline used.
+  # tam's default settings, which the baseline used (C12), not exp_xgboost's formals (10 rounds at eta 0.3).
+  expect_equal(baseline$args$eta, 0.1)
+  expect_equal(baseline$args$nrounds, 200)
 })
 
 test_that("auto_fit_recipe_args rejects a candidate without a recipe", {
