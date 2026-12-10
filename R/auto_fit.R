@@ -137,6 +137,10 @@ exp_auto_fit <- function(df,
   selected <- list() # Model -> its selected feature specs, chosen on its first search turn.
   selection <- list() # Model -> what selection saw (candidates, per-fold importance), for tidy_auto_fit.
   stopped <- FALSE
+  # When the baselines and the feature selection ended (seconds from the start), for the history chart's
+  # first segment (PRD 12.1). Selection runs on each model's first search turn, so it is the later of the two.
+  setup_end_seconds <- NA_real_
+  elapsed_now <- function() as.numeric(difftime(Sys.time(), started, units = "secs"))
   end_reason <- NULL # How the run ended, saved in the result (auto_fit_end_reason).
   for (step in seq(0L, trials_per_model)) {
     for (model_name in models) {
@@ -160,6 +164,7 @@ exp_auto_fit <- function(df,
             fold_importance <- attr(specs, "fold_importance")
             output_columns <- attr(specs, "output_columns")
             attributes(specs) <- NULL
+            setup_end_seconds <- elapsed_now()
           }
           selection[[model_name]] <- list(candidates = candidates, kept = vapply(specs, function(s) s$name, character(1)),
                                           importance = fold_importance, output_columns = output_columns)
@@ -185,6 +190,7 @@ exp_auto_fit <- function(df,
       rows[[length(rows) + 1L]] <- evaluated$row
       recipes[[length(recipes) + 1L]] <- evaluated$recipe
     }
+    if (step == 0L) setup_end_seconds <- elapsed_now()
     if (stopped) break
   }
 
@@ -237,6 +243,7 @@ exp_auto_fit <- function(df,
     sampled = auto_fit_is_sampled(df, max_nrow), # Rows dropped for a missing target are not sampling (tam#41427 F3).
     elapsed_seconds = as.numeric(difftime(Sys.time(), started, units = "secs")),
     cancelled = !is.null(cancel_callback) && isTRUE(cancel_callback()),
+    setup_end_seconds = setup_end_seconds,
     end_reason = end_reason, # "trials_done", "time_limit" or "stopped" (the user's stop signal).
     # What tidy_auto_fit reads besides the above (tam#41427 R-8).
     settings = settings,

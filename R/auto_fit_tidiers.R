@@ -27,7 +27,7 @@ AUTO_FIT_TIDY_COLUMNS <- list(
   model_best = c(model = "Model", kind = "Kind", cv_score = "CV Score", cv_sd = "CV SD", folds = "Folds",
                  baseline_cv_score = "Baseline CV Score"),
   history = c(elapsed_seconds = "Elapsed Seconds", model = "Model", best_cv_score = "Best CV Score",
-              last_improvement = "Last Improvement", search_end = "Search End"),
+              last_improvement = "Last Improvement", search_end = "Search End", setup_end = "Setup End Seconds"),
   fold_scores = c(candidate = "Candidate", model = "Model", fold = "Fold", fold_score = "Fold Score"),
   features = c(feature = "Feature", kind = "Kind", description = "Description", status = "Status",
                importance_mean = "Importance Mean", importance_sd = "Importance SD"),
@@ -423,7 +423,7 @@ auto_fit_tidy_history <- function(x) {
   listed <- auto_fit_tidy_listed(x)
   lb <- if (is.null(listed)) NULL else listed[listed$status == "ok" & is.finite(listed$cv_score), , drop = FALSE]
   if (is.null(lb) || nrow(lb) == 0) {
-    return(auto_fit_tidy_empty("history", c("elapsed_seconds", "best_cv_score"), c("last_improvement", "search_end")))
+    return(auto_fit_tidy_empty("history", c("elapsed_seconds", "best_cv_score", "setup_end"), c("last_improvement", "search_end")))
   }
   direction <- if (auto_fit_tidy_higher_is_better(x)) -1 else 1
   rows <- lapply(unique(lb$model), function(model_name) {
@@ -449,6 +449,10 @@ auto_fit_tidy_history <- function(x) {
   # Per model in time order, the models in the order they first appear.
   out <- out[order(match(out$model, unique(out$model)), out$elapsed_seconds, out$search_end), , drop = FALSE]
   rownames(out) <- NULL
+  # The same on every row: the chart shades 0 to this time as the baselines and feature selection (PRD 12.1).
+  # NA for a result without it (an older package, or a partial result).
+  setup_end <- x$setup_end_seconds
+  out$setup_end <- if (is.numeric(setup_end) && length(setup_end) == 1) setup_end else NA_real_
   out[, names(AUTO_FIT_TIDY_COLUMNS$history), drop = FALSE]
 }
 

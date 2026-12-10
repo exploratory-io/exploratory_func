@@ -12,7 +12,7 @@ AUTO_FIT_REPORT_COLUMNS <- list(
   settings = c("Item", "Value"),
   target_distribution = c("Category", "Data Type", "Rows", "Ratio"),
   model_best = c("Model", "Kind", "CV Score", "CV SD", "Folds", "Baseline CV Score"),
-  history = c("Elapsed Seconds", "Model", "Best CV Score", "Last Improvement", "Search End"),
+  history = c("Elapsed Seconds", "Model", "Best CV Score", "Last Improvement", "Search End", "Setup End Seconds"),
   fold_scores = c("Candidate", "Model", "Fold", "Fold Score"),
   features = c("Feature", "Kind", "Description", "Status", "Importance Mean", "Importance SD"),
   feature_effect = c("Feature Set", "CV Score", "Improvement over Baseline", "Model"),
@@ -1303,4 +1303,31 @@ test_that("a result saved by an older package (no new settings fields) still giv
   for (type in setdiff(AUTO_FIT_TIDY_TYPES, "recipe")) {
     expect_error(tidy_auto_fit(x, type = type), NA, info = type)
   }
+})
+
+test_that("history: every row carries when the baselines and feature selection ended, for the chart's first segment (PRD 12.1)", {
+  x <- TIDIER_RESULTS$numeric # Feature selection ran (permutation).
+  out <- tidy_auto_fit(x, type = "history", pretty.name = FALSE)
+  setup_end <- unique(out$setup_end)
+  expect_length(setup_end, 1)
+  expect_true(is.finite(setup_end))
+  lb <- x$leaderboard
+  # After every baseline, before the last first-search trial (selection runs just before each model's one).
+  expect_gte(setup_end, max(lb$finished_seconds[lb$kind == "baseline"]))
+  first_search <- lb[lb$kind == "search", ]
+  first_search <- first_search[!duplicated(first_search$model), ]
+  expect_lte(setup_end, max(first_search$finished_seconds))
+  expect_identical(tidy_auto_fit(x, type = "history")[["Setup End Seconds"]], out$setup_end)
+  # Without selection the segment is the baselines alone.
+  dat <- tidier_data()
+  plain <- suppressWarnings(exp_auto_fit(dat, y, a, b, models = "xgboost", cv_folds = 2, trials_per_model = 1,
+                                         automatic_features = character(0), feature_selection = "none",
+                                         time_limit = 60, seed = 1))
+  plain_lb <- plain$leaderboard
+  expect_gte(plain$setup_end_seconds, plain_lb$finished_seconds[plain_lb$kind == "baseline"])
+  expect_lte(plain$setup_end_seconds, plain_lb$finished_seconds[plain_lb$kind == "search"])
+  # An older result has no time: NA, with the column kept.
+  old <- x
+  old$setup_end_seconds <- NULL
+  expect_true(all(is.na(tidy_auto_fit(old, type = "history", pretty.name = FALSE)$setup_end)))
 })
