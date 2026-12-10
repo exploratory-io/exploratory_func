@@ -398,6 +398,10 @@ auto_fit_make_folds <- function(data, target_col, k, split, seed) {
   }
   if (split$method == "ordered") {
     # k + 1 blocks in split order; fold i trains on blocks 1..i and validates block i + 1.
+    if (n <= k) {
+      stop("Ordered cross-validation with ", k, " folds needs more than ", n, " training rows. ",
+           "Use fewer folds or a lower test rate, or use data with more rows.")
+    }
     block <- integer(n)
     block[split_row_order(n, if (is.null(split$order_col)) NULL else data[[split$order_col]])] <-
       cut(seq_len(n), breaks = k + 1L, labels = FALSE)

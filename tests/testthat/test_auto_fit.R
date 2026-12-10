@@ -214,6 +214,15 @@ test_that("a target with one value, or fewer training rows than folds, refuses t
   expect_error(run(dat, cv_folds = 28), NA) # As many rows as folds still runs.
 })
 
+test_that("ordered CV refuses when there are not enough rows for k plus one time blocks", {
+  data <- data.frame(.row_id = seq_len(5), y = seq_len(5), order = seq_len(5))
+
+  expect_error(
+    auto_fit_make_folds(data, "y", 5, list(method = "ordered", order_col = "order"), seed = 1),
+    "Ordered cross-validation with 5 folds needs more than 5 training rows"
+  )
+})
+
 test_that("LightGBM search draws lambda_l1 and lambda_l2 from 0 to 10 and keeps the earlier draws (PRD 11.2)", {
   for (seed in 1:20) {
     params <- auto_fit_random_params("lightgbm", c("a", "b"), seed)
