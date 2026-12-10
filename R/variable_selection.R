@@ -504,20 +504,44 @@ vs_refit <- function(ctx, units, train_rows, pred_rows) {
   if (any(known)) {
     pred[known] <- unname(suppressWarnings(stats::predict(fit, newdata[known, , drop = FALSE], type = "response")))
   }
-  list(error = NULL, pred = pred,
-       singular = any(is.na(stats::coef(fit))) && vs_dependent_across_units(ctx, units, train_rows),
+  if (length(stats::coef(fit)) >= nrow(train)) {
+    return(list(error = paste0("The refit model has ", length(stats::coef(fit)), " parameters for ", nrow(train),
+                               " training rows, so it cannot be estimated."),
+                pred = rep(NA_real_, length(pred_rows))))
+  }
+  dependency <- if (any(is.na(stats::coef(fit)))) vs_dependency_message(ctx, units, train_rows) else NULL
+  list(error = NULL, pred = pred, singular = !is.null(dependency), dependency = dependency,
        separation = any(grepl("fitted probabilities numerically 0 or 1", warnings)),
        not_converged = ctx$regression_type == "logistic" && !isTRUE(fit$converged))
 }
 
-# TRUE when the selected units are linearly dependent on each other. Dependence inside one unit is not counted:
-# the parts of a raw Date (preprocess_regression_data_after_sample) are aliased by construction, since _abs_time
-# is a linear function of _year and _day_of_year, and lm drops the aliased column as build_lm.fast does.
-vs_dependent_across_units <- function(ctx, units, train_rows) {
+# Message naming the selected units that are linearly dependent on earlier ones, or NULL when there are none.
+# Dependence inside one unit is not counted: the parts of a raw Date (preprocess_regression_data_after_sample)
+# are aliased by construction, since _abs_time is a linear function of _year and _day_of_year. In both cases
+# lm drops the aliased column (NA coefficient) as build_lm.fast does, and predictions still work.
+vs_dependency_message <- function(ctx, units, train_rows) {
   x <- ctx$design$x[train_rows, , drop = FALSE]
-  unit_cols <- ctx$design$unit_cols[units]
+  variable_of <- function(u) ctx$units[[u]]$variable
   rank_of <- function(cols) qr(x[, c(1L, cols), drop = FALSE])$rank - 1L
-  rank_of(unlist(unit_cols)) < sum(vapply(unit_cols, rank_of, integer(1)))
+  prev_cols <- integer(0)
+  parts <- character(0)
+  for (u in units) {
+    cols <- ctx$design$unit_cols[[u]]
+    if (length(prev_cols) > 0 && rank_of(c(prev_cols, cols)) < rank_of(prev_cols) + rank_of(cols)) {
+      # Earlier units whose columns carry the dependency: nonzero coefficients when regressing this unit on them.
+      prev_x <- x[, c(1L, prev_cols), drop = FALSE]
+      b <- qr.coef(qr(prev_x), x[, cols, drop = FALSE])
+      b <- matrix(b, nrow = ncol(prev_x))[-1, , drop = FALSE]
+      used <- !is.na(b) & abs(b) > 1e-8
+      partners <- unique(ctx$design$col_unit[prev_cols][rowSums(used) > 0])
+      parts <- c(parts, paste0(variable_of(u), " is a linear combination of ",
+                               paste(vapply(partners, variable_of, character(1)), collapse = ", ")))
+    }
+    prev_cols <- c(prev_cols, cols)
+  }
+  if (length(parts) == 0) return(NULL)
+  paste0("Linearly dependent variables (", paste(parts, collapse = "; "),
+         "). The aliased coefficients are NA and the model is still evaluated.")
 }
 
 vs_rmse <- function(actual, predicted) sqrt(mean((actual - predicted)^2))
@@ -541,7 +565,6 @@ vs_auc <- function(actual, predicted) {
 }
 
 vs_reason_messages <- c(
-  singular = "The refit model is rank deficient (linearly dependent variables).",
   not_converged = "The refit logistic model did not converge.",
   separation = "Complete or quasi-complete separation in the refit logistic model.",
   cv_incomplete = "Some validation fold rows could not be predicted (for example, a category not in its training rows), so CV is incomplete.",
@@ -580,8 +603,6 @@ vs_candidate_record <- function(id, ctx, fold_runs, final_run, folds, train_y, t
   refit <- final$refit
   if (!is.null(refit$error)) {
     add_reason("refit_failed", refit$error)
-  } else if (refit$singular) {
-    add_reason("singular")
   } else if (refit$not_converged && !refit$separation) {
     add_reason("not_converged")
   }
@@ -603,6 +624,7 @@ vs_candidate_record <- function(id, ctx, fold_runs, final_run, folds, train_y, t
   }
   rec$oof_pred <- oof
   rec$test_pred <- refit$pred
+  if (refit$singular) add_reason("singular", refit$dependency)
   if (separation) add_reason("separation")
   metric <- if (ctx$regression_type == "linear") vs_rmse else vs_log_loss
   secondary <- if (ctx$regression_type == "linear") vs_r_squared else vs_auc

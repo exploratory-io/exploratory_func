@@ -475,16 +475,30 @@ test_that("stress column name works as target and as predictor", {
   expect_true(vs_cand(vs_model(res2), "step_bic")$status == "ok")
 })
 
-test_that("full model rank deficiency: Full fails and is excluded, the others continue", {
+test_that("linearly dependent variables: the candidate is evaluated with a warning naming the dependency", {
   d <- vs_linear_data()
   d$x1_in_cents <- d$x1 * 100
   m <- vs_model(exp_variable_selection(d, y, x1, x2, x1_in_cents, n1))
   full <- vs_cand(m, "full")
-  expect_equal(full$status, "failed")
+  expect_equal(full$status, "warning")
   expect_match(full$reason_code, "singular")
+  expect_match(full$reason, "x1_in_cents")
+  expect_match(full$reason, "x1[^_]")
+  expect_false(is.na(full$cv_primary))
+  expect_false(is.na(full$test_primary))
+  expect_true(vs_cand(m, "step_bic")$status %in% c("ok", "warning"))
+})
+
+test_that("a candidate with at least as many parameters as training rows fails", {
+  set.seed(3)
+  n <- 30
+  d <- as.data.frame(matrix(rnorm(n * 40), n))
+  d$y <- d$V1 + rnorm(n)
+  m <- vs_model(exp_variable_selection(d, y, dplyr::starts_with("V"), test_rate = 0.2))
+  full <- vs_cand(m, "full")
+  expect_equal(full$status, "failed")
   expect_true(is.na(full$cv_primary))
   expect_true(m$recommendation$best_id != "full")
-  expect_true(vs_cand(m, "step_bic")$status == "ok")
 })
 
 test_that("complete separation is evaluated with a warning and stays in the ranking", {
