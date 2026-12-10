@@ -311,3 +311,54 @@ test_that("a model trained with split$prepare predicts new data without sampling
   expect_equal(nrow(predicted), 200)
   expect_false(".row_id" %in% colnames(predicted))
 })
+
+test_that("an ordered split by a date column holds out the latest rows, and every model's recipe replays it (PRD 8.2)", {
+  dat <- auto_fit_recipe_data()
+  set.seed(9)
+  # Dates out of row order, so the order column and the row order give different holdouts.
+  dat[[paste(RECIPE_STRESS, "date")]] <- as.Date("2023-01-01") + sample(0:899, nrow(dat))
+  order_col <- paste(RECIPE_STRESS, "date")
+  for (model in c("xgboost", "random_forest", "lightgbm", "catboost")) {
+    if (model %in% c("lightgbm", "catboost") && !requireNamespace(model, quietly = TRUE)) next
+    result <- run_recipe_auto_fit(dat, model, test_split_type = "ordered", order_col = order_col)
+    prepared <- auto_fit_prepare_data(dat, y, max_nrow = result$max_nrow, seed = result$seed)
+    held <- prepared[[order_col]][prepared$.row_id %in% result$holdout_row_ids]
+    kept <- prepared[[order_col]][!prepared$.row_id %in% result$holdout_row_ids]
+    expect_gt(min(held), max(kept)) # The holdout is the latest rows by the date.
+    expect_equal(length(held), floor(nrow(prepared) * 0.25))
+    for (fold in result$fold_row_ids) {
+      train <- setdiff(prepared$.row_id[!prepared$.row_id %in% result$holdout_row_ids], fold)
+      fold_dates <- prepared[[order_col]][prepared$.row_id %in% fold]
+      train_dates <- prepared[[order_col]][prepared$.row_id %in% train]
+      expect_gt(min(fold_dates), min(train_dates))
+    }
+    recipe <- jsonlite::fromJSON(auto_fit_recipe_args(result, 1), simplifyVector = FALSE)
+    expect_identical(recipe$split$order_col, order_col)
+    expect_recipes_replay(dat, result)
+  }
+})
+
+test_that("an ordered split's order column must be a date, date-time or number without NA", {
+  dat <- data.frame(y = rnorm(40), x = rnorm(40), when = as.Date("2023-01-01") + 0:39, label = letters[1:20])
+  run <- function(df, ...) exp_auto_fit(df, y, x, models = "xgboost", automatic_features = character(0),
+                                        feature_selection = "none", trials_per_model = 0, time_limit = 60, ...)
+  expect_error(run(dat, order_col = "when"), "only for the ordered split")
+  expect_error(run(dat, test_split_type = "ordered", order_col = "label"), "must be a date, date-time or number")
+  dat$when[c(2, 5)] <- NA
+  expect_error(run(dat, test_split_type = "ordered", order_col = "when"), "has 2 missing values.*Filter out the rows")
+  dat$y[c(2, 5)] <- NA # Rows without a target are removed first, so their missing dates do not matter.
+  expect_error(run(dat, test_split_type = "ordered", order_col = "when"), NA)
+  # A number orders too, and the column may also be a predictor.
+  dat$seq <- rev(seq_len(40))
+  result <- exp_auto_fit(dat, y, x, seq, models = "xgboost", automatic_features = character(0), feature_selection = "none",
+                         trials_per_model = 0, time_limit = 60, test_split_type = "ordered", order_col = "seq")
+  prepared <- auto_fit_prepare_data(dat, y)
+  expect_true(all(prepared$seq[prepared$.row_id %in% result$holdout_row_ids] > max(prepared$seq[!prepared$.row_id %in% result$holdout_row_ids])))
+  expect_identical(tidy_auto_fit(result, type = "settings", pretty.name = FALSE)$value[[4]], "ordered by seq, test rate 0.3")
+  # The model functions check the same things on their own split.
+  dat$y[c(2, 5)] <- rnorm(2)
+  expect_error(exp_xgboost(dat, y, x, split = list(method = "ordered", order_col = "when"), test_rate = 0.3),
+               "has 2 missing values")
+  expect_error(exp_xgboost(dat, y, x, split = list(method = "random", order_col = "seq"), test_rate = 0.3),
+               "only for the \"ordered\" split")
+})

@@ -822,14 +822,13 @@ test_that("checks: a date predictor with a random split is an info, other splits
   expect_equal(nrow(check_row(x, "Date column")), 0)
 })
 
-test_that("checks: the date column advice is something the dialog can do (sort, then the ordered split)", {
+test_that("checks: the date column advice points to the ordered split by the date column", {
   x <- TIDIER_RESULTS$numeric
   x$settings$date_predictors <- "when"
   message <- check_row(x, "Date column")$message
-  expect_match(message, "sort the rows by the date column and use the ordered split", fixed = TRUE)
-  expect_false(grepl("ordered split on the date column", message, fixed = TRUE)) # The dialog has no date column for it.
+  expect_match(message, "use the ordered split with the date column as its order column", fixed = TRUE)
   ja <- tidy_auto_fit(x, type = "checks", pretty.name = FALSE, language = "ja")
-  expect_match(ja$message[ja$check == "\u65e5\u4ed8\u5217"], "\u4e26\u3079\u66ff\u3048", fixed = TRUE)
+  expect_match(ja$message[ja$check == "\u65e5\u4ed8\u5217"], "\u4e26\u3073\u9806\u306e\u5217", fixed = TRUE)
 })
 
 test_that("checks and settings: rows removed for a missing target are counted, never 'all rows' (PRD 6, 17)", {

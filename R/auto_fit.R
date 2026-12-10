@@ -60,6 +60,9 @@ AUTO_FIT_DEFAULT_METRICS <- c(regression = "rmse", binary = "auc", multiclass = 
 #' @param test_split_type random, stratified, ordered, group or column.
 #' @param group_col Column used by a group split.
 #' @param split_col Logical or "test" marker column used by a column split.
+#' @param order_col Optional for an ordered split: a date, date-time or number column without NA. The
+#'   holdout is the last test_rate of the rows by it, and the CV folds train on earlier rows by it. It may
+#'   also be a predictor. NULL keeps the row order.
 #' @param cv_folds Number of cross-validation folds.
 #' @param time_limit Maximum number of seconds spent on search and selection.
 #' @param trials_per_model Maximum search trials per model, excluding the baseline. The first
@@ -88,6 +91,7 @@ exp_auto_fit <- function(df,
                          test_split_type = "random",
                          group_col = NULL,
                          split_col = NULL,
+                         order_col = NULL,
                          cv_folds = AUTO_FIT_DEFAULT_FOLDS,
                          time_limit = AUTO_FIT_DEFAULT_TIME_LIMIT,
                          trials_per_model = AUTO_FIT_DEFAULT_TRIALS_PER_MODEL,
@@ -102,7 +106,7 @@ exp_auto_fit <- function(df,
   predictor_cols <- tidyselect::vars_select(names(df), !!!rlang::quos(...))
   validate_auto_fit_args(df, target_col, predictor_cols, models, eval_metric, test_rate,
                          test_split_type, group_col, split_col, cv_folds, time_limit,
-                         trials_per_model, automatic_features, feature_selection)
+                         trials_per_model, automatic_features, feature_selection, order_col)
   metric <- auto_fit_resolve_metric(df[[target_col]], eval_metric)
   # PRD 17: a model whose package cannot be loaded is left out of the run and named in the checks.
   unavailable_models <- models[!vapply(models, auto_fit_model_available, logical(1))]
@@ -114,7 +118,7 @@ exp_auto_fit <- function(df,
   }
 
   prepared <- auto_fit_prepare_data(df, !!rlang::sym(target_col), max_nrow = max_nrow, seed = seed)
-  split <- auto_fit_split_spec(test_split_type, test_rate, group_col, split_col, seed)
+  split <- auto_fit_split_spec(test_split_type, test_rate, group_col, split_col, seed, order_col)
   holdout_index <- resolve_test_index(prepared, split = split, target_col = target_col)
   holdout_ids <- if (length(holdout_index) == 0) numeric(0) else prepared$.row_id[holdout_index]
   # Every fit before the winner's holdout evaluation (CV, feature selection, the target
@@ -213,7 +217,7 @@ exp_auto_fit <- function(df,
   settings <- list(target = unname(target_col), predictors = unname(predictor_cols), models = models,
                    metric = metric$name, test_rate = test_rate, test_split_type = test_split_type,
                    unavailable_models = unavailable_models,
-                   group_col = group_col, split_col = split_col, cv_folds = length(folds),
+                   group_col = group_col, split_col = split_col, order_col = order_col, cv_folds = length(folds),
                    time_limit = time_limit, trials_per_model = trials_per_model,
                    automatic_features = automatic_features, feature_selection = feature_selection,
                    seed = seed, max_nrow = max_nrow, rows_total = nrow(df), rows_used = nrow(prepared),
@@ -262,7 +266,7 @@ print.auto_fit_result <- function(x, ...) {
 
 validate_auto_fit_args <- function(df, target_col, predictor_cols, models, eval_metric, test_rate,
                                    test_split_type, group_col, split_col, cv_folds, time_limit,
-                                   trials_per_model, automatic_features, feature_selection) {
+                                   trials_per_model, automatic_features, feature_selection, order_col = NULL) {
   if (!is.data.frame(df) || nrow(df) < 2) stop("df must contain at least two rows.")
   if (length(target_col) != 1 || !target_col %in% names(df)) stop("target must name one column in df.")
   if (!(is.numeric(df[[target_col]]) || is.logical(df[[target_col]]) || is.character(df[[target_col]]) || is.factor(df[[target_col]]))) {
@@ -286,6 +290,12 @@ validate_auto_fit_args <- function(df, target_col, predictor_cols, models, eval_
   if (!test_split_type %in% c("random", "stratified", "ordered", "group", "column")) stop("unsupported test_split_type.")
   if (test_split_type == "group" && (is.null(group_col) || !group_col %in% names(df))) stop("group_col is required for a group split.")
   if (test_split_type == "column" && (is.null(split_col) || !split_col %in% names(df))) stop("split_col is required for a column split.")
+  if (!is.null(order_col)) {
+    if (test_split_type != "ordered") stop("order_col is only for the ordered split.")
+    if (!is.character(order_col) || length(order_col) != 1 || !order_col %in% names(df)) stop("order_col must name one column in df.")
+    target_known <- !is.na(df[[target_col]]) # Rows without a target are removed before the split.
+    check_order_values(df[[order_col]][target_known], order_col)
+  }
   if (!is.numeric(cv_folds) || length(cv_folds) != 1 || cv_folds < 2 || cv_folds != base::round(cv_folds)) stop("cv_folds must be a whole number >= 2.")
   if (!is.numeric(time_limit) || length(time_limit) != 1 || time_limit <= 0) stop("time_limit must be positive.")
   if (!is.numeric(trials_per_model) || length(trials_per_model) != 1 || trials_per_model < 0 || trials_per_model != base::round(trials_per_model)) stop("trials_per_model must be a non-negative integer.")
@@ -362,16 +372,18 @@ auto_fit_rank_leaderboard <- function(leaderboard, higher_is_better) {
   ranked
 }
 
-auto_fit_split_spec <- function(method, test_rate, group_col, split_col, seed) {
+auto_fit_split_spec <- function(method, test_rate, group_col, split_col, seed, order_col = NULL) {
   spec <- list(method = method, test_rate = test_rate, seed = seed)
   if (method == "group") spec$group_col <- group_col
   if (method == "column") spec$split_col <- split_col
+  if (method == "ordered" && !is.null(order_col)) spec$order_col <- order_col
   spec
 }
 
 #' The CV fold plan on the training rows (PRD 8.2). Each fold is
 #' list(train_row_ids, test_row_ids). A group split keeps every group on one side of
-#' each fold; an ordered split trains on the rows before each validation block. The
+#' each fold; an ordered split trains on the rows before each validation block, in row order or by
+#' split$order_col (ties keep the row order). The
 #' holdout rows are not in data, so they are never in a fold.
 #' @param split The split spec from auto_fit_split_spec (method, group_col).
 #' @noRd
@@ -385,8 +397,10 @@ auto_fit_make_folds <- function(data, target_col, k, split, seed) {
          "Use fewer folds or a lower test rate, or use data with more rows.")
   }
   if (split$method == "ordered") {
-    # k + 1 blocks in row order; fold i trains on blocks 1..i and validates block i + 1.
-    block <- cut(seq_len(n), breaks = k + 1L, labels = FALSE)
+    # k + 1 blocks in split order; fold i trains on blocks 1..i and validates block i + 1.
+    block <- integer(n)
+    block[split_row_order(n, if (is.null(split$order_col)) NULL else data[[split$order_col]])] <-
+      cut(seq_len(n), breaks = k + 1L, labels = FALSE)
     return(lapply(seq_len(k), function(i) list(train_row_ids = ids[block <= i], test_row_ids = ids[block == i + 1L])))
   }
   if (split$method == "group") {

@@ -684,6 +684,11 @@ auto_fit_split_text <- function(s, language = "en") {
   switch(s$test_split_type,
     group = auto_fit_tr("group by {group}, test rate {rate}", language, group = s$group_col, rate = s$test_rate),
     column = auto_fit_tr("by column {column}", language, column = s$split_col),
+    ordered = if (!is.null(s$order_col)) {
+      auto_fit_tr("ordered by {column}, test rate {rate}", language, column = s$order_col, rate = s$test_rate)
+    } else {
+      auto_fit_tr("{split}, test rate {rate}", language, split = auto_fit_tr(s$test_split_type, language), rate = s$test_rate)
+    },
     auto_fit_tr("{split}, test rate {rate}", language, split = auto_fit_tr(s$test_split_type, language), rate = s$test_rate)
   )
 }
@@ -820,7 +825,7 @@ auto_fit_checks_spec17 <- function(x, winner, language = "en") {
   if (length(dates) > 0 && s$test_split_type %in% AUTO_FIT_RANDOM_SPLITS) {
     rows[[length(rows) + 1L]] <- auto_fit_check_row(
       auto_fit_tr("Date column", language), "info",
-      auto_fit_tr("The date column {columns} is used with a {split} split. To predict future rows, sort the rows by the date column and use the ordered split: it tests on the latest rows, which gives a more realistic test score.",
+      auto_fit_tr("The date column {columns} is used with a {split} split. To predict future rows, use the ordered split with the date column as its order column: it tests on the latest rows, which gives a more realistic test score.",
                   language, columns = paste(dates, collapse = ", "), split = auto_fit_tr(s$test_split_type, language)))
   }
   gap <- auto_fit_check_gap(x, winner, language)
