@@ -505,9 +505,19 @@ vs_refit <- function(ctx, units, train_rows, pred_rows) {
     pred[known] <- unname(suppressWarnings(stats::predict(fit, newdata[known, , drop = FALSE], type = "response")))
   }
   list(error = NULL, pred = pred,
-       singular = any(is.na(stats::coef(fit))),
+       singular = any(is.na(stats::coef(fit))) && vs_dependent_across_units(ctx, units, train_rows),
        separation = any(grepl("fitted probabilities numerically 0 or 1", warnings)),
        not_converged = ctx$regression_type == "logistic" && !isTRUE(fit$converged))
+}
+
+# TRUE when the selected units are linearly dependent on each other. Dependence inside one unit is not counted:
+# the parts of a raw Date (preprocess_regression_data_after_sample) are aliased by construction, since _abs_time
+# is a linear function of _year and _day_of_year, and lm drops the aliased column as build_lm.fast does.
+vs_dependent_across_units <- function(ctx, units, train_rows) {
+  x <- ctx$design$x[train_rows, , drop = FALSE]
+  unit_cols <- ctx$design$unit_cols[units]
+  rank_of <- function(cols) qr(x[, c(1L, cols), drop = FALSE])$rank - 1L
+  rank_of(unlist(unit_cols)) < sum(vapply(unit_cols, rank_of, integer(1)))
 }
 
 vs_rmse <- function(actual, predicted) sqrt(mean((actual - predicted)^2))

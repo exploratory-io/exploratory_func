@@ -326,6 +326,8 @@ test_that("all candidates failing: recommendation is NA and the summary still re
   m <- vs_model(res)
   expect_true(all(vapply(m$candidates, function(c) c$status, "") == "failed"))
   expect_true(is.na(m$recommendation$best_id))
+  expect_equal(vs_cand(m, "step_bic")$reason_code, "not_estimable")
+  expect_match(vs_cand(m, "step_bic")$reason, "Forward")
   s <- res %>% tidy_rowwise(model, type = "summary")
   expect_true("Best Prediction Model" %in% s$Metric)
   expect_match(s$Value[s$Metric == "Successfully Evaluated"], "0 / 2")
@@ -435,7 +437,11 @@ test_that("Date predictor is one selection unit: raw Date and predictor_funs lis
   for (c in vs_ok(m)) {
     expect_true(all(c$selected %in% c("x1", "order_date")), info = c$id)
   }
+  # The raw Date parts are aliased among themselves (_abs_time is linear in _year and _day_of_year);
+  # that is not a dependence between variables, so Full is evaluated.
+  expect_equal(vs_cand(m, "full")$status, "ok")
   expect_true("order_date" %in% vs_cand(m, "full")$selected)
+  expect_false(is.na(vs_cand(m, "full")$cv_primary))
 
   res2 <- exp_variable_selection(d, y, x1, order_date,
                                  predictor_funs = list(x1 = "none", list(order_date_y = "year", order_date_m = "monname", order_date_dow = "wday")))
@@ -562,4 +568,24 @@ test_that("input validation errors before fitting", {
   d$const <- 1
   expect_error(exp_variable_selection(d, y, x1, const, always_include = "const"), "const")
   expect_error(exp_variable_selection(dplyr::group_by(d, grp), y, x1, x2), "Repeat By")
+})
+
+test_that("sampling keeps row_id mapped to input rows; stratified split; numeric 0/1 logistic target", {
+  d <- vs_linear_data(n = 300)
+  m <- vs_model(exp_variable_selection(d, y, x1, x2, grp, max_nrow = 200, methods = "step_bic"))
+  expect_equal(nrow(m$data), 200)
+  expect_equal(m$data_audit$n_before_sample, 300)
+  expect_equal(m$data[[vs_members(m, "x1")]], d$x1[m$row_id])
+  expect_equal(m$actual$train_y, d$y[m$row_id[m$split$train_ids]])
+
+  ld <- vs_logistic_data()
+  ld$churn01 <- as.numeric(ld$churn)
+  res <- exp_variable_selection(ld, churn01, x1, x2, grp, regression_type = "logistic", test_split_type = "stratified",
+                                methods = "step_bic")
+  m <- vs_model(res)
+  share_test <- mean(m$actual$test_y)
+  share_train <- mean(m$actual$train_y)
+  expect_true(abs(share_test - share_train) < 0.03)
+  s <- res %>% tidy_rowwise(model, type = "summary")
+  expect_equal(s$Value[s$Metric == "Positive Class"], "1")
 })
