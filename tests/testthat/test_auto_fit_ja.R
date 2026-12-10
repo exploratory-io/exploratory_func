@@ -136,6 +136,14 @@ test_that("the Japanese text uses the product's terms and full-width parentheses
   expect_match(AUTO_FIT_JA[["The test rows may differ from the training rows (for example a change over time). Try an order or group split."]], td, fixed = TRUE)
 })
 
+test_that("RMSE is a statistic's name and stays English in the Japanese report", {
+  expect_identical(auto_fit_tr("RMSE", "ja"), "RMSE")
+  expect_identical(AUTO_FIT_MODEL_METRICS_JA[["RMSE"]], "RMSE")
+  # The spelled out Japanese name appears nowhere, also not inside a longer text.
+  spelled_out <- "\u4e8c\u4e57\u5e73\u5747\u5e73\u65b9\u6839\u8aa4\u5dee"
+  expect_false(any(grepl(spelled_out, c(AUTO_FIT_JA, AUTO_FIT_MODEL_METRICS_JA), fixed = TRUE)))
+})
+
 test_that("check messages quote scores with 3 decimals, like every score in the report", {
   expect_identical(AUTO_FIT_CHECK_DECIMALS, 3)
   expect_identical(auto_fit_number_text(1.23456, AUTO_FIT_CHECK_DECIMALS), "1.235")

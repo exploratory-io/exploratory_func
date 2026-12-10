@@ -630,7 +630,7 @@ test_that("winner_model_metrics: language ja words the metric columns, with the 
                      tidy_auto_fit(x, type = "winner_model_metrics", pretty.name = FALSE))
   }
   expect_identical(names(tidy_auto_fit(TIDIER_RESULTS$numeric, type = "winner_model_metrics", language = "ja")),
-                   c("Data Type", "R2\u4e57", "\u4e8c\u4e57\u5e73\u5747\u5e73\u65b9\u6839\u8aa4\u5dee", "\u884c\u6570", "MAE", "\u5e73\u5747\u8aa4\u5dee"))
+                   c("Data Type", "R2\u4e57", "RMSE", "\u884c\u6570", "MAE", "\u5e73\u5747\u8aa4\u5dee"))
   expect_true(all(names(AUTO_FIT_MODEL_METRICS_JA) %in% names(AUTO_FIT_MODEL_METRICS_RAW)))
 })
 
@@ -1022,7 +1022,7 @@ test_that("language: ja words the metric names of winner_metrics, with the same 
     expect_identical(names(ja), names(en))
     expect_identical(ja[setdiff(names(ja), "Metric")], en[setdiff(names(en), "Metric")])
     expect_identical(ja$Metric, vapply(en$Metric, auto_fit_tr, character(1), language = "ja", USE.NAMES = FALSE), info = target_type)
-    if (target_type == "numeric") expect_identical(ja$Metric[[1]], "\u4e8c\u4e57\u5e73\u5747\u5e73\u65b9\u6839\u8aa4\u5dee") # RMSE
+    if (target_type == "numeric") expect_identical(ja$Metric[[1]], "RMSE")
     if (target_type == "multiclass") expect_true(any(grepl("^\u30de\u30af\u30ed", ja$Metric))) # Macro F1 Score
   }
 })
