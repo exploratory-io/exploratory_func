@@ -11,8 +11,8 @@
 # entry here is shown as it is.
 
 AUTO_FIT_JA <- c(
-  # Metric names, as the property dialog words them (MAE, AUC and PR AUC read the same in Japanese).
-  "RMSE" = "\u4e8c\u4e57\u5e73\u5747\u5e73\u65b9\u6839\u8aa4\u5dee",
+  # Metric names, as the property dialog words them. RMSE, MAE, AUC and PR AUC are statistics' names
+  # that stay English in Japanese, so they have no entry.
   "R Squared" = "R2\u4e57",
   "F1 Score" = "F1\u30b9\u30b3\u30a2",
   "Accuracy" = "\u6b63\u89e3\u7387",

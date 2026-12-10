@@ -79,7 +79,7 @@ AUTO_FIT_MODEL_METRICS_JA <- c(
   "Misclass. Rate" = "\u8aa4\u5206\u985e\u7387", "Precision" = "\u9069\u5408\u7387 (Precision)",
   "Recall" = "\u518d\u73fe\u7387 (Recall)", "Specificity" = "\u7279\u7570\u5ea6 (Specificity)",
   "Rows (TRUE)" = "\u884c\u6570 (TRUE)", "Rows (FALSE)" = "\u884c\u6570 (FALSE)", "Rows" = "\u884c\u6570",
-  "R Squared" = "R2\u4e57", "RMSE" = "\u4e8c\u4e57\u5e73\u5747\u5e73\u65b9\u6839\u8aa4\u5dee", "MAE" = "MAE",
+  "R Squared" = "R2\u4e57", "RMSE" = "RMSE", "MAE" = "MAE",
   "Mean Error" = "\u5e73\u5747\u8aa4\u5dee", "Micro-Averaged F Score" = "F\u5024 (\u30de\u30a4\u30af\u30ed\u5e73\u5747)",
   "Macro-Averaged F Score" = "\u30de\u30af\u30edF1\u30b9\u30b3\u30a2", "Macro ROC AUC" = "\u30de\u30af\u30edROC AUC",
   "Macro PR AUC" = "\u30de\u30af\u30edPR AUC")
