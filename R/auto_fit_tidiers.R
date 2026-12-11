@@ -104,8 +104,11 @@ AUTO_FIT_ROUNDS_SETTING <- "rounds (median of each fold early stop)"
 # works under, not the rounds the winner trains (that is the rounds row), so the table says so.
 AUTO_FIT_ROUNDS_CAP_PARAMS <- c("nrounds", "iterations", "num_iterations")
 AUTO_FIT_ROUNDS_CAP_SETTING <- "{name} (upper limit; early stopping picks the rounds)"
-# Significant digits of a numeric setting in the winner_params table (the leaderboard summary keeps 3).
-AUTO_FIT_PARAMS_TABLE_DIGITS <- 4
+# Decimals of a numeric setting in the winner_params table (H3: 2 for numbers; the leaderboard summary
+# keeps 3 significant digits). A learning rate gets 3: its values (0.01 to 0.3) need the third decimal.
+AUTO_FIT_PARAMS_TABLE_DECIMALS <- 2
+AUTO_FIT_LEARNING_RATE_DECIMALS <- 3
+AUTO_FIT_LEARNING_RATE_PARAMS <- c("eta", "learning_rate")
 # Report names of the models, for the messages of the checks.
 AUTO_FIT_MODEL_LABELS <- c(xgboost = "XGBoost", lightgbm = "LightGBM", catboost = "CatBoost",
                            random_forest = "Random Forest")
@@ -168,6 +171,18 @@ auto_fit_param_text <- function(value, digits) {
     return(format(signif(value, digits), trim = TRUE, scientific = FALSE))
   }
   format(value, trim = TRUE)
+}
+
+#' A winner_params setting value as text: a fractional number to `decimals` decimals ("1.99"), or to one
+#' significant digit when those decimals would round it to zero ("0.004", "0.00001"), so a small nonzero
+#' setting never reads as 0. A whole number and anything else are written as auto_fit_param_text writes them.
+#' @noRd
+auto_fit_param_decimals_text <- function(value, decimals) {
+  if (is.numeric(value) && length(value) == 1 && is.finite(value) && value != base::round(value)) {
+    if (base::round(value, decimals) == 0) return(format(signif(value, 1), trim = TRUE, scientific = FALSE))
+    return(auto_fit_number_text(value, decimals))
+  }
+  auto_fit_param_text(value, decimals)
 }
 
 #' The report name of a model in the report language ("Random Forest" is the katakana name in "ja").
@@ -587,8 +602,13 @@ auto_fit_tidy_winner_params <- function(x, language = "en") {
   winner <- auto_fit_tidy_winner_row(x)
   if (is.null(winner)) return(auto_fit_tidy_empty("winner_params"))
   params <- x$winner_recipe$params
-  text <- function(value) if (is.null(value)) auto_fit_tr("none", language) else auto_fit_param_text(value, AUTO_FIT_PARAMS_TABLE_DIGITS)
-  rows <- data.frame(setting = as.character(names(params)), value = vapply(params, text, character(1), USE.NAMES = FALSE),
+  text <- function(value, name) {
+    if (is.null(value)) return(auto_fit_tr("none", language))
+    decimals <- if (name %in% AUTO_FIT_LEARNING_RATE_PARAMS) AUTO_FIT_LEARNING_RATE_DECIMALS else AUTO_FIT_PARAMS_TABLE_DECIMALS
+    auto_fit_param_decimals_text(value, decimals)
+  }
+  rows <- data.frame(setting = as.character(names(params)),
+                     value = vapply(seq_along(params), function(i) text(params[[i]], names(params)[[i]]), character(1)),
                      stringsAsFactors = FALSE)
   rounds <- auto_fit_tidy_col(winner, "rounds", NA_integer_)
   if (!is.na(rounds[[1]])) {

@@ -1279,17 +1279,32 @@ test_that("settings: a data frame name is the first row, row counts are thousand
   expect_identical(out$value[out$item == "Test rows"], "3,600")
 })
 
-test_that("winner_params: numbers have 4 significant digits, the round cap says it is a cap", {
+test_that("winner_params: numbers have 2 decimals, a learning rate 3, the round cap says it is a cap", {
   x <- TIDIER_RESULTS$numeric
   x$winner_recipe$params <- list(nrounds = 1000, learning_rate = 0.01947789, feature_fraction = 0.9349151, num_leaves = 110L,
-                                 lambda_l2 = 0.00001234, objective = "reg", bagging = TRUE)
+                                 lambda_l2 = 0.00001234, min_gain = 0.004, bagging_fraction = 0.5, lambda_l1 = 1.987,
+                                 objective = "reg", bagging = TRUE)
   x$leaderboard$rounds[x$leaderboard$rank %in% 1L] <- 194L
   out <- tidy_auto_fit(x, type = "winner_params", pretty.name = FALSE)
   value <- function(setting) out$value[out$setting == setting]
-  expect_identical(value("learning_rate"), "0.01948")
-  expect_identical(value("feature_fraction"), "0.9349")
+  expect_identical(value("learning_rate"), "0.019")
+  expect_identical(value("feature_fraction"), "0.93")
+  expect_identical(value("lambda_l1"), "1.99")
+  expect_identical(value("bagging_fraction"), "0.50")
   expect_identical(value("num_leaves"), "110")
-  expect_identical(value("lambda_l2"), "0.00001234")
+  # A small nonzero setting keeps one significant digit instead of reading as 0.00.
+  expect_identical(value("lambda_l2"), "0.00001")
+  expect_identical(value("min_gain"), "0.004")
+  # XGBoost names its learning rate eta: 3 decimals as well.
+  x$winner_recipe$params <- list(eta = 0.2164, max_depth = 6, subsample = 0.8123, eta2 = 0.2164)
+  out <- tidy_auto_fit(x, type = "winner_params", pretty.name = FALSE)
+  expect_identical(value("eta"), "0.216")
+  expect_identical(value("subsample"), "0.81")
+  expect_identical(value("eta2"), "0.22")
+  expect_identical(value("max_depth"), "6")
+  x$winner_recipe$params <- list(nrounds = 1000, learning_rate = 0.01947789, feature_fraction = 0.9349151, num_leaves = 110L,
+                                 lambda_l2 = 0.00001234, objective = "reg", bagging = TRUE)
+  out <- tidy_auto_fit(x, type = "winner_params", pretty.name = FALSE)
   expect_identical(value("objective"), "reg")
   expect_identical(value("bagging"), "TRUE")
   # The fixed round count is the median of the folds' early stops; nrounds is only the cap.
@@ -1307,6 +1322,12 @@ test_that("the leaderboard main settings and winner_params share one number help
   expect_identical(auto_fit_param_text(12345, 3), "12345")
   expect_identical(auto_fit_param_text(NULL, 3), format(NULL, trim = TRUE))
   expect_identical(auto_fit_param_text("x", 3), "x")
+  # winner_params writes fixed decimals; a value they would round to zero keeps one significant digit.
+  expect_identical(auto_fit_param_decimals_text(4.9251, 2), "4.93")
+  expect_identical(auto_fit_param_decimals_text(0.0004, 3), "0.0004")
+  expect_identical(auto_fit_param_decimals_text(-0.004, 2), "-0.004")
+  expect_identical(auto_fit_param_decimals_text(34, 2), "34")
+  expect_identical(auto_fit_param_decimals_text(TRUE, 2), "TRUE")
 })
 
 test_that("feature_effect: the improvement is positive when the model got better, in either direction", {
