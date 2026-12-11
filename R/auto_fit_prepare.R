@@ -49,11 +49,18 @@ auto_fit_is_sampled <- function(df, max_nrow) {
 #' @param df The data frame given to the model function.
 #' @param split NULL or a split list (see parse_model_spec_arg).
 #' @param target_col Target column name.
-#' @return list(df, split): df is prepared and split has no prepare when split$prepare was
-#'   given; both are returned unchanged otherwise.
+#' The split's date_part_names field (the short date part names Auto Fit uses, R/date_part_names.R)
+#' comes off here too, before the split is validated.
+#' @return list(df, split, short_date_part_names): df is prepared and split has no prepare when
+#'   split$prepare was given; both are returned unchanged otherwise. short_date_part_names is TRUE
+#'   when split$date_part_names asked for the short names.
 #' @noRd
 apply_split_prepare <- function(df, split, target_col) {
-  if (!is.list(split) || is.null(split$prepare)) return(list(df = df, split = split))
+  names_ret <- take_split_date_part_names(split)
+  split <- names_ret$split
+  if (!is.list(split) || is.null(split$prepare)) {
+    return(list(df = df, split = split, short_date_part_names = names_ret$short))
+  }
   prepare <- split$prepare
   valid_number <- function(x) is.numeric(x) && length(x) == 1 && !is.na(x)
   if (!is.list(prepare) || !valid_number(prepare$max_nrow) || prepare$max_nrow < 1 ||
@@ -63,5 +70,5 @@ apply_split_prepare <- function(df, split, target_col) {
   if (dplyr::is_grouped_df(df)) stop("split$prepare cannot be used on a grouped data frame.")
   split$prepare <- NULL
   list(df = auto_fit_prepare_data(df, !!rlang::sym(target_col), max_nrow = prepare$max_nrow, seed = prepare$seed),
-       split = split)
+       split = split, short_date_part_names = names_ret$short)
 }

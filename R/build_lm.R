@@ -506,10 +506,14 @@ preprocess_regression_data_before_sample <- function(df, target_col, predictor_c
 #' @param predictor_n
 #' @param name_map
 #' @param other_level - Level for "Other" group. Default is "Other".
+#' @param date_part_names - NULL for the original date part names (<date>_abs_time, <date>_w_, ...), or the
+#'   short names Auto Fit uses (date_part_short_names(), keyed by the original column name). Only the names
+#'   in name_map change; the columns and their values are the same either way.
 preprocess_regression_data_after_sample <- function(df, target_col, predictor_cols,
                                                     predictor_n = 12, # so that at least months can fit in it.
                                                     name_map = NULL, 
-                                                    other_level = "Other") {
+                                                    other_level = "Other",
+                                                    date_part_names = NULL) {
   c_cols <- predictor_cols
   for(col in predictor_cols){
     if(lubridate::is.Date(df[[col]]) || lubridate::is.POSIXct(df[[col]])) {
@@ -522,45 +526,27 @@ preprocess_regression_data_after_sample <- function(df, target_col, predictor_co
       month_col <- avoid_conflict(colnames(df), paste0(col, "_m_"))
       year_col <- avoid_conflict(colnames(df), paste0(col, "_year"))
       new_name <- c(absolute_time_col, wday_col, day_col, yday_col, month_col, year_col)
-      names(new_name) <- paste(
-        names(name_map)[name_map == col],
-        c(
-          "_abs_time",
-          "_w_",
-          "_day_of_month",
-          "_day_of_year",
-          "_m_",
-          "_year"
-        ), sep="")
+      names(new_name) <- date_part_display_names(names(name_map)[name_map == col],
+                                                 c("abs", "dow", "dom", "doy", "m", "y"), date_part_names)
 
       name_map <- c(name_map, new_name)
 
       c_cols <- c(c_cols, absolute_time_col, wday_col, day_col, yday_col, month_col, year_col)
-      df[[absolute_time_col]] <- as.numeric(df[[col]])
-      # turn it into unordered factor since if it is ordered factor,
-      # lm/glm takes polynomial terms (Linear, Quadratic, Cubic, and so on) and use them as variables,
-      # which we do not want for this function.
-      # Reference: https://hlplab.wordpress.com/2008/01/28/the-mysterious-l-q-and-c/
-      df[[wday_col]] <- factor(lubridate::wday(df[[col]], label=TRUE), ordered=FALSE)
-      # lubridate::day returns integer.
-      # Convert integer to numeric. mmpf::marginalPrediction we use for partial dependence throws assertion error, if the data is integer and specified grid points are not integer.
-      df[[day_col]] <- as.numeric(lubridate::day(df[[col]]))
-      df[[yday_col]] <- lubridate::yday(df[[col]])
-      # turn it into unordered factor for the same reason as wday.
-      df[[month_col]] <- factor(lubridate::month(df[[col]], label=TRUE), ordered=FALSE)
-      df[[year_col]] <- lubridate::year(df[[col]])
+      parts <- date_part_values(df[[col]]) # The same values add_model_date_parts() makes on new data.
+      df[[absolute_time_col]] <- parts$abs
+      df[[wday_col]] <- parts$dow
+      df[[day_col]] <- parts$dom
+      df[[yday_col]] <- parts$doy
+      df[[month_col]] <- parts$m
+      df[[year_col]] <- parts$y
       if(lubridate::is.POSIXct(df[[col]])) {
         hour_col <- avoid_conflict(colnames(df), paste0(col, "_hour"))
         new_name <- c(hour_col)
-        names(new_name) <- paste(
-          names(name_map)[name_map == col],
-          c(
-            "_hour"
-          ), sep="")
+        names(new_name) <- date_part_display_names(names(name_map)[name_map == col], "hr", date_part_names)
         name_map <- c(name_map, new_name)
 
         c_cols <- c(c_cols, hour_col)
-        df[[hour_col]] <- factor(lubridate::hour(df[[col]])) # treat hour as category
+        df[[hour_col]] <- parts$hr
       }
       df[[col]] <- NULL # drop original Date/POSIXct column to pass SMOTE later.
     } else if(is.factor(df[[col]])) {

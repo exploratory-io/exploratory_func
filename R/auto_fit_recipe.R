@@ -63,7 +63,9 @@ auto_fit_recipe <- function(x, candidate) {
   list(
     `function` = fn_name,
     args = args,
-    split = c(x$split, list(prepare = list(max_nrow = x$max_nrow, seed = x$seed))),
+    split = c(x$split, list(prepare = list(max_nrow = x$max_nrow, seed = x$seed)),
+              # A result made before the short date part names (17.0.19 and older) replays its original names.
+              if (identical(x$settings$date_part_names, DATE_PART_NAMES_SHORT)) stats::setNames(list(DATE_PART_NAMES_SHORT), DATE_PART_NAMES_SPLIT_FIELD)),
     features = if (is.null(recipe$features)) list() else recipe$features,
     expected = list(metric = x$metric$name, column = AUTO_FIT_METRICS[[x$metric$name]]$column,
                     holdout_score = if (is_winner) x$winner$score else NULL)
@@ -92,8 +94,9 @@ auto_fit_recipe <- function(x, candidate) {
 #'     \item args: every setting of the fit: the candidate's params, seed (the seed of its
 #'       holdout fit), nrounds_fixed, watchlist_rate and early_stopping_rounds (od_wait for
 #'       CatBoost) for the boosters, and the round count and learning rate even at their defaults.
-#'     \item split: method, test_rate, seed, group_col or split_col, and prepare
-#'       (max_nrow and seed). Pass it to the model whole, prepare included.
+#'     \item split: method, test_rate, seed, group_col or split_col, prepare
+#'       (max_nrow and seed), and date_part_names ("short") for a result whose fits named date
+#'       parts like the column settings dialog. Pass it to the model whole, prepare included.
 #'     \item features: the automatic feature definitions, [] for none.
 #'     \item expected: metric, column (of rf_evaluation_training_and_test) and holdout_score,
 #'       which is null except for the winner.
