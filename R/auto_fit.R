@@ -13,6 +13,16 @@ AUTO_FIT_DEFAULT_FOLDS <- 5L
 AUTO_FIT_ENCODING_MIN_DISTINCT <- 12L
 # Patience of early stopping inside each CV fold (PRD 8.3).
 AUTO_FIT_EARLY_STOPPING_ROUNDS <- 20L
+# "The default settings" of each model (PRD 11.2, design C12): what a new analytics of that model sends
+# from tam (CommandGeneratorBase.js: nrounds or iterations 200, eta or learning_rate 0.1; Random Forest
+# sends none, so its R formals apply). The baseline, the first search trial and feature selection use
+# them, so "improvement over the default settings" is measured against the analytics a user would make.
+AUTO_FIT_MODEL_DEFAULTS <- list(
+  xgboost = list(nrounds = 200, eta = 0.1),
+  lightgbm = list(nrounds = 200, learning_rate = 0.1),
+  catboost = list(iterations = 200, learning_rate = 0.1),
+  random_forest = list()
+)
 
 # The single source of truth for eval_metric: the rf_evaluation_training_and_test column
 # it reads, the target types it applies to (PRD 7) and which way is better (PRD 8.4).
@@ -31,7 +41,7 @@ AUTO_FIT_METRICS <- list(
   macro_auc = list(column = "macro_auc", target_types = "multiclass", higher_is_better = TRUE, report = TRUE)
 )
 # What a report_metrics evaluation adds to the default columns (renames aside): auto_fit_test_evaluation
-# drops all of them but the run's own column, so every run keeps the same winner_metrics rows.
+# drops all of them but the run's own column, so every run's cv_metrics has the same columns.
 AUTO_FIT_REPORT_ONLY_COLUMNS <- c("mean_absolute_error", "mean_error", "pr_auc", "average_precision",
                                   "balanced_accuracy", "specificity", "macro_roc_auc", "macro_pr_auc")
 # The report_metrics evaluation names these differently from the default one; the default name is kept.
@@ -50,6 +60,9 @@ AUTO_FIT_DEFAULT_METRICS <- c(regression = "rmse", binary = "auc", multiclass = 
 #' @param test_split_type random, stratified, ordered, group or column.
 #' @param group_col Column used by a group split.
 #' @param split_col Logical or "test" marker column used by a column split.
+#' @param order_col Optional for an ordered split: a date, date-time or number column without NA. The
+#'   holdout is the last test_rate of the rows by it, and the CV folds train on earlier rows by it. It may
+#'   also be a predictor. NULL keeps the row order.
 #' @param cv_folds Number of cross-validation folds.
 #' @param time_limit Maximum number of seconds spent on search and selection.
 #' @param trials_per_model Maximum search trials per model, excluding the baseline. The first
@@ -78,6 +91,7 @@ exp_auto_fit <- function(df,
                          test_split_type = "random",
                          group_col = NULL,
                          split_col = NULL,
+                         order_col = NULL,
                          cv_folds = AUTO_FIT_DEFAULT_FOLDS,
                          time_limit = AUTO_FIT_DEFAULT_TIME_LIMIT,
                          trials_per_model = AUTO_FIT_DEFAULT_TRIALS_PER_MODEL,
@@ -92,11 +106,19 @@ exp_auto_fit <- function(df,
   predictor_cols <- tidyselect::vars_select(names(df), !!!rlang::quos(...))
   validate_auto_fit_args(df, target_col, predictor_cols, models, eval_metric, test_rate,
                          test_split_type, group_col, split_col, cv_folds, time_limit,
-                         trials_per_model, automatic_features, feature_selection)
+                         trials_per_model, automatic_features, feature_selection, order_col)
   metric <- auto_fit_resolve_metric(df[[target_col]], eval_metric)
+  # PRD 17: a model whose package cannot be loaded is left out of the run and named in the checks.
+  unavailable_models <- models[!vapply(models, auto_fit_model_available, logical(1))]
+  models <- setdiff(models, unavailable_models)
+  if (length(models) == 0) {
+    stop("None of the selected models can run: the package of ",
+         paste(vapply(unavailable_models, function(m) AUTO_FIT_MODEL_LABELS[[m]], character(1)), collapse = ", "),
+         " could not be loaded. Reinstall the package, or select another model.")
+  }
 
   prepared <- auto_fit_prepare_data(df, !!rlang::sym(target_col), max_nrow = max_nrow, seed = seed)
-  split <- auto_fit_split_spec(test_split_type, test_rate, group_col, split_col, seed)
+  split <- auto_fit_split_spec(test_split_type, test_rate, group_col, split_col, seed, order_col)
   holdout_index <- resolve_test_index(prepared, split = split, target_col = target_col)
   holdout_ids <- if (length(holdout_index) == 0) numeric(0) else prepared$.row_id[holdout_index]
   # Every fit before the winner's holdout evaluation (CV, feature selection, the target
@@ -119,6 +141,10 @@ exp_auto_fit <- function(df,
   selected <- list() # Model -> its selected feature specs, chosen on its first search turn.
   selection <- list() # Model -> what selection saw (candidates, per-fold importance), for tidy_auto_fit.
   stopped <- FALSE
+  # When the baselines and the feature selection ended (seconds from the start), for the history chart's
+  # first segment (PRD 12.1). Selection runs on each model's first search turn, so it is the later of the two.
+  setup_end_seconds <- NA_real_
+  elapsed_now <- function() as.numeric(difftime(Sys.time(), started, units = "secs"))
   end_reason <- NULL # How the run ended, saved in the result (auto_fit_end_reason).
   for (step in seq(0L, trials_per_model)) {
     for (model_name in models) {
@@ -128,7 +154,7 @@ exp_auto_fit <- function(df,
         break
       }
       specs <- NULL
-      params <- list()
+      params <- AUTO_FIT_MODEL_DEFAULTS[[model_name]]
       kind <- "baseline"
       if (step > 0L) {
         kind <- "search"
@@ -142,6 +168,7 @@ exp_auto_fit <- function(df,
             fold_importance <- attr(specs, "fold_importance")
             output_columns <- attr(specs, "output_columns")
             attributes(specs) <- NULL
+            setup_end_seconds <- elapsed_now()
           }
           selection[[model_name]] <- list(candidates = candidates, kept = vapply(specs, function(s) s$name, character(1)),
                                           importance = fold_importance, output_columns = output_columns)
@@ -162,11 +189,12 @@ exp_auto_fit <- function(df,
       }
       candidate_seed <- if (step == 0L) seed else seed + trial_number
       evaluated <- auto_fit_evaluate_candidate(run, model_name, params, specs, candidate_seed,
-                                               trial_number + 1L, kind)
+                                               trial_number + 1L, kind, auto_fit_best_cv_score(rows, metric))
       trial_number <- trial_number + 1L
       rows[[length(rows) + 1L]] <- evaluated$row
       recipes[[length(recipes) + 1L]] <- evaluated$recipe
     }
+    if (step == 0L) setup_end_seconds <- elapsed_now()
     if (stopped) break
   }
 
@@ -188,13 +216,15 @@ exp_auto_fit <- function(df,
   }
   settings <- list(target = unname(target_col), predictors = unname(predictor_cols), models = models,
                    metric = metric$name, test_rate = test_rate, test_split_type = test_split_type,
-                   group_col = group_col, split_col = split_col, cv_folds = length(folds),
+                   unavailable_models = unavailable_models,
+                   group_col = group_col, split_col = split_col, order_col = order_col, cv_folds = length(folds),
                    time_limit = time_limit, trials_per_model = trials_per_model,
                    automatic_features = automatic_features, feature_selection = feature_selection,
                    seed = seed, max_nrow = max_nrow, rows_total = nrow(df), rows_used = nrow(prepared),
                    rows_missing_target = min(nrow(df), max_nrow) - nrow(prepared), # Rows left after sampling that had no target.
                    rows_with_missing_numeric = auto_fit_rows_with_missing_numeric(train_data, predictor_cols),
-                   date_predictors = auto_fit_date_predictors(df, predictor_cols))
+                   date_predictors = auto_fit_date_predictors(df, predictor_cols),
+                   datetime_predictors = auto_fit_datetime_predictors(df, predictor_cols))
   if (nrow(leaderboard) > 0) {
     leaderboard$holdout_score <- NA_real_
     leaderboard$holdout_score[winner_index] <- winner$score
@@ -217,11 +247,13 @@ exp_auto_fit <- function(df,
     sampled = auto_fit_is_sampled(df, max_nrow), # Rows dropped for a missing target are not sampling (tam#41427 F3).
     elapsed_seconds = as.numeric(difftime(Sys.time(), started, units = "secs")),
     cancelled = !is.null(cancel_callback) && isTRUE(cancel_callback()),
+    setup_end_seconds = setup_end_seconds,
     end_reason = end_reason, # "trials_done", "time_limit" or "stopped" (the user's stop signal).
     # What tidy_auto_fit reads besides the above (tam#41427 R-8).
     settings = settings,
     selection = selection,
-    target_counts = auto_fit_target_counts(prepared, target_col, holdout_ids)
+    target_counts = auto_fit_target_counts(prepared, target_col, holdout_ids),
+    target_statistics = auto_fit_target_statistics(prepared, target_col, holdout_ids)
   )
   class(result) <- c("auto_fit_result", "list")
   result
@@ -235,11 +267,19 @@ print.auto_fit_result <- function(x, ...) {
 
 validate_auto_fit_args <- function(df, target_col, predictor_cols, models, eval_metric, test_rate,
                                    test_split_type, group_col, split_col, cv_folds, time_limit,
-                                   trials_per_model, automatic_features, feature_selection) {
+                                   trials_per_model, automatic_features, feature_selection, order_col = NULL) {
   if (!is.data.frame(df) || nrow(df) < 2) stop("df must contain at least two rows.")
   if (length(target_col) != 1 || !target_col %in% names(df)) stop("target must name one column in df.")
   if (!(is.numeric(df[[target_col]]) || is.logical(df[[target_col]]) || is.character(df[[target_col]]) || is.factor(df[[target_col]]))) {
     stop("target must be a numeric, logical, character or factor column, not a Date or datetime.")
+  }
+  values <- unique(df[[target_col]][!is.na(df[[target_col]])])
+  if (length(values) < 2) {
+    # PRD 17: refuse to run, with the reason and the fix. Every candidate would fail otherwise.
+    stop("The target column ", target_col, " has ",
+         if (length(values) == 0) "no value" else paste0("only one value (", format(values[[1]]), ")"),
+         " in the rows where it is not missing, so there is nothing to predict. ",
+         "Choose a target with at least two values, or check a filter that leaves only one.")
   }
   if (length(predictor_cols) == 0) stop("at least one predictor is required.")
   if (any(predictor_cols == ROW_ID_COL)) stop(".row_id is reserved by Auto Fit and cannot be a predictor.")
@@ -251,6 +291,12 @@ validate_auto_fit_args <- function(df, target_col, predictor_cols, models, eval_
   if (!test_split_type %in% c("random", "stratified", "ordered", "group", "column")) stop("unsupported test_split_type.")
   if (test_split_type == "group" && (is.null(group_col) || !group_col %in% names(df))) stop("group_col is required for a group split.")
   if (test_split_type == "column" && (is.null(split_col) || !split_col %in% names(df))) stop("split_col is required for a column split.")
+  if (!is.null(order_col)) {
+    if (test_split_type != "ordered") stop("order_col is only for the ordered split.")
+    if (!is.character(order_col) || length(order_col) != 1 || !order_col %in% names(df)) stop("order_col must name one column in df.")
+    target_known <- !is.na(df[[target_col]]) # Rows without a target are removed before the split.
+    check_order_values(df[[order_col]][target_known], order_col)
+  }
   if (!is.numeric(cv_folds) || length(cv_folds) != 1 || cv_folds < 2 || cv_folds != base::round(cv_folds)) stop("cv_folds must be a whole number >= 2.")
   if (!is.numeric(time_limit) || length(time_limit) != 1 || time_limit <= 0) stop("time_limit must be positive.")
   if (!is.numeric(trials_per_model) || length(trials_per_model) != 1 || trials_per_model < 0 || trials_per_model != base::round(trials_per_model)) stop("trials_per_model must be a non-negative integer.")
@@ -269,6 +315,23 @@ validate_auto_fit_args <- function(df, target_col, predictor_cols, models, eval_
 auto_fit_date_predictors <- function(df, predictor_cols) {
   is_date <- vapply(predictor_cols, function(col) inherits(df[[col]], c("Date", "POSIXct")), logical(1))
   unname(predictor_cols[is_date])
+}
+
+#' The predictors that are date-time (POSIXct) columns: their date parts include the hour.
+#' @noRd
+auto_fit_datetime_predictors <- function(df, predictor_cols) {
+  is_datetime <- vapply(predictor_cols, function(col) inherits(df[[col]], "POSIXct"), logical(1))
+  unname(predictor_cols[is_datetime])
+}
+
+# The package each model needs.
+AUTO_FIT_MODEL_PACKAGES <- c(xgboost = "xgboost", lightgbm = "lightgbm", catboost = "catboost",
+                             random_forest = "ranger")
+
+#' Whether a model's package can be loaded (PRD 17). A function of its own, so tests can stand in for it.
+#' @noRd
+auto_fit_model_available <- function(model_name) {
+  requireNamespace(AUTO_FIT_MODEL_PACKAGES[[model_name]], quietly = TRUE)
 }
 
 #' Regression, binary (logical, as the models treat it) or multiclass.
@@ -293,9 +356,9 @@ auto_fit_resolve_metric <- function(target, eval_metric) {
 }
 
 #' Sort the leaderboard and number the ok rows (PRD 8.4): the better mean cv_score
-#' first, ties to the smaller cv_sd, then the earlier candidate. The wall-clock time is
-#' not a key: it differs between two runs of the same seed, so a tie on score and SD
-#' (two identically underfit trials) would take a different rank each time (tam#41427).
+#' first, ties to the smaller cv_sd, then the shorter training time (elapsed_seconds), then the
+#' earlier candidate. The time differs between two runs of the same seed, so two candidates that
+#' tie on score and SD can swap ranks between runs (the user chose the PRD rule, 2026-12-10).
 #' error and incomplete rows follow in candidate order and get no rank.
 #' @noRd
 auto_fit_rank_leaderboard <- function(leaderboard, higher_is_better) {
@@ -303,34 +366,46 @@ auto_fit_rank_leaderboard <- function(leaderboard, higher_is_better) {
   ranked_key <- function(x) ifelse(ok, x, 0)
   direction <- if (higher_is_better) -1 else 1
   ord <- order(!ok, ranked_key(direction * leaderboard$cv_score), ranked_key(leaderboard$cv_sd),
-               leaderboard$candidate_index)
+               ranked_key(leaderboard$elapsed_seconds), leaderboard$candidate_index)
   ranked <- leaderboard[ord, , drop = FALSE]
   rownames(ranked) <- NULL
   ranked$rank <- ifelse(ranked$status == "ok", cumsum(ranked$status == "ok"), NA_integer_)
   ranked
 }
 
-auto_fit_split_spec <- function(method, test_rate, group_col, split_col, seed) {
+auto_fit_split_spec <- function(method, test_rate, group_col, split_col, seed, order_col = NULL) {
   spec <- list(method = method, test_rate = test_rate, seed = seed)
   if (method == "group") spec$group_col <- group_col
   if (method == "column") spec$split_col <- split_col
+  if (method == "ordered" && !is.null(order_col)) spec$order_col <- order_col
   spec
 }
 
 #' The CV fold plan on the training rows (PRD 8.2). Each fold is
 #' list(train_row_ids, test_row_ids). A group split keeps every group on one side of
-#' each fold; an ordered split trains on the rows before each validation block. The
+#' each fold; an ordered split trains on the rows before each validation block, in row order or by
+#' split$order_col (ties keep the row order). The
 #' holdout rows are not in data, so they are never in a fold.
 #' @param split The split spec from auto_fit_split_spec (method, group_col).
 #' @noRd
 auto_fit_make_folds <- function(data, target_col, k, split, seed) {
   n <- nrow(data)
   ids <- data$.row_id
-  k <- min(as.integer(k), n - 1L)
-  if (k < 2) stop("not enough training rows for cross-validation.")
+  k <- as.integer(k)
+  if (n < k) {
+    # PRD 17: refuse to run, with the reason and the fix, instead of lowering the fold count silently.
+    stop("There are ", n, " training rows, fewer than the ", k, " cross-validation folds. ",
+         "Use fewer folds or a lower test rate, or use data with more rows.")
+  }
   if (split$method == "ordered") {
-    # k + 1 blocks in row order; fold i trains on blocks 1..i and validates block i + 1.
-    block <- cut(seq_len(n), breaks = k + 1L, labels = FALSE)
+    # k + 1 blocks in split order; fold i trains on blocks 1..i and validates block i + 1.
+    if (n <= k) {
+      stop("Ordered cross-validation with ", k, " folds needs more than ", n, " training rows. ",
+           "Use fewer folds or a lower test rate, or use data with more rows.")
+    }
+    block <- integer(n)
+    block[split_row_order(n, if (is.null(split$order_col)) NULL else data[[split$order_col]])] <-
+      cut(seq_len(n), breaks = k + 1L, labels = FALSE)
     return(lapply(seq_len(k), function(i) list(train_row_ids = ids[block <= i], test_row_ids = ids[block == i + 1L])))
   }
   if (split$method == "group") {
@@ -339,10 +414,14 @@ auto_fit_make_folds <- function(data, target_col, k, split, seed) {
     if (n_groups < 2) stop("a group split needs at least 2 groups in the training rows for cross-validation.")
     k <- min(k, n_groups)
     fold <- with_split_seed(seed, sample(rep_len(seq_len(k), n_groups)))[group]
-  } else if (split$method == "stratified" && !is.numeric(data[[target_col]])) {
+  } else if (split$method == "stratified") {
+    # Each class, or for a numeric target each of the quantile bins the holdout is stratified by, is spread
+    # over the folds (PRD 8.2).
+    target <- data[[target_col]]
+    strata <- if (is.numeric(target)) stratum_ids_for_sampling(target) else target
     fold <- integer(n)
     with_split_seed(seed, {
-      for (idx in split(seq_len(n), data[[target_col]])) fold[idx] <- sample(rep_len(seq_len(k), length(idx)))
+      for (idx in split(seq_len(n), strata)) fold[idx] <- sample(rep_len(seq_len(k), length(idx)))
     })
   } else {
     fold <- with_split_seed(seed, sample(rep_len(seq_len(k), n)))
@@ -489,7 +568,7 @@ auto_fit_call_within_budget <- function(run, model_name, params, feature_specs, 
   list(model_df = model_df, timed_out = FALSE)
 }
 
-AUTO_FIT_CATBOOST_DEFAULT_ITERATIONS <- 100 # exp_catboost's default.
+AUTO_FIT_CATBOOST_DEFAULT_ITERATIONS <- 100 # exp_catboost's formal default, for a fit given no iterations.
 AUTO_FIT_CATBOOST_DEFAULT_DEPTH <- 6 # exp_catboost's default.
 
 auto_fit_catboost_depth <- function(params) {
@@ -616,10 +695,12 @@ auto_fit_order_model_metrics <- function(evaluation) {
 #' overstates the model and leaves the SD undefined. F1 stays undefined when the fold has no
 #' positive row at all (recall is undefined too).
 #' @noRd
-auto_fit_fill_undefined_f1 <- function(evaluation) {
-  if (!all(c("f_score", "n_true") %in% names(evaluation))) return(evaluation)
-  undefined <- is.na(evaluation$f_score) & evaluation$n_true %in% seq_len(max(evaluation$n_true, 0L, na.rm = TRUE))
-  evaluation$f_score[undefined] <- 0
+#' @param f_col,n_col The F1 and positive-row-count columns: raw names, or the Model Metrics names.
+auto_fit_fill_undefined_f1 <- function(evaluation, f_col = "f_score", n_col = "n_true") {
+  if (!all(c(f_col, n_col) %in% names(evaluation))) return(evaluation)
+  n_true <- evaluation[[n_col]]
+  undefined <- is.na(evaluation[[f_col]]) & n_true %in% seq_len(max(n_true, 0L, na.rm = TRUE))
+  evaluation[[f_col]][undefined] <- 0
   evaluation
 }
 
@@ -655,13 +736,17 @@ auto_fit_macro_aucs <- function(target, test_prediction) {
 #' short, "ok" otherwise; elapsed_seconds is the candidate's own time.
 #' @param run The run context built in exp_auto_fit.
 #' @param candidate_index Position of this candidate in the recipes list.
+#' @param best_cv_score The best CV score of the earlier "ok" candidates (NA when none): a candidate
+#'   not worse than it could still win, so its folds also get the report's metrics.
 #' @return list(row = one leaderboard row, recipe).
 #' @noRd
-auto_fit_evaluate_candidate <- function(run, model_name, params, feature_specs, seed, candidate_index, kind) {
+auto_fit_evaluate_candidate <- function(run, model_name, params, feature_specs, seed, candidate_index, kind,
+                                        best_cv_score = NA_real_) {
   candidate_started <- Sys.time()
   scores <- numeric(0)
   rounds <- numeric(0)
-  fold_metrics <- list() # Each fold's test evaluation row, for the winner_metrics tidier.
+  fold_metrics <- list() # Each fold's test evaluation row (the score's evaluation).
+  fold_models <- list() # Each fold's model, until the candidate's score says whether it could win.
   feature_state <- NULL
   error <- NA_character_
   for (fold_plan in run$folds) {
@@ -686,6 +771,7 @@ auto_fit_evaluate_candidate <- function(run, model_name, params, feature_specs, 
     scores <- c(scores, fold$score)
     rounds <- c(rounds, auto_fit_model_rounds(fold$model_df))
     fold_metrics[[length(fold_metrics) + 1L]] <- fold$evaluation
+    fold_models[[length(fold_models) + 1L]] <- fold$model_df
   }
   status <- if (!is.na(error)) {
     "error"
@@ -700,17 +786,48 @@ auto_fit_evaluate_candidate <- function(run, model_name, params, feature_specs, 
   recipe <- list(model = model_name, params = params, features = feature_specs, feature_state = feature_state, seed = seed,
                  cv_scores = scores, cv_rounds = rounds, holdout_row_ids = run$holdout_ids,
                  cv_metrics = if (length(fold_metrics) == 0) data.frame() else as.data.frame(dplyr::bind_rows(fold_metrics)))
+  cv_score <- if (status == "error" || length(scores) == 0) NA_real_ else mean(scores, na.rm = TRUE)
   row <- data.frame(candidate_index = candidate_index, model = model_name, kind = kind,
                     metric = run$metric$name, higher_is_better = run$metric$higher_is_better,
-                    cv_score = if (status == "error" || length(scores) == 0) NA_real_ else mean(scores, na.rm = TRUE),
+                    cv_score = cv_score,
                     cv_sd = if (status == "error") NA_real_ else stats::sd(scores, na.rm = TRUE), # The mean skips an undefined fold too.
                     folds = length(scores),
                     elapsed_seconds = as.numeric(difftime(Sys.time(), candidate_started, units = "secs")),
                     finished_seconds = as.numeric(difftime(Sys.time(), run$started, units = "secs")),
                     status = status, error = error, stringsAsFactors = FALSE)
   row <- cbind(row, auto_fit_row_details(model_name, params, feature_specs, rounds))
+  # The winner's CV mean +/- SD of every Model Metrics metric (PRD 12.1) needs each fold's full
+  # evaluation. Only a candidate not worse than every earlier one can win, so only its folds pay
+  # for it; the winner always qualifies. Measured after elapsed_seconds, which ranks ties.
+  could_win <- status == "ok" && (is.na(best_cv_score) ||
+    (if (run$metric$higher_is_better) cv_score >= best_cv_score else cv_score <= best_cv_score))
+  recipe$cv_model_metrics <- if (could_win) auto_fit_fold_model_metrics(fold_models) else data.frame()
   if (!is.null(run$progress_callback)) run$progress_callback(c(row, list(trial = candidate_index - 1L)))
   list(row = row, recipe = recipe)
+}
+
+#' The best CV score of the "ok" leaderboard rows so far, in the metric's direction; NA when none.
+#' @noRd
+auto_fit_best_cv_score <- function(rows, metric) {
+  scores <- vapply(rows, function(row) if (identical(row$status, "ok")) row$cv_score else NA_real_, numeric(1))
+  scores <- scores[is.finite(scores)]
+  if (length(scores) == 0) return(NA_real_)
+  if (metric$higher_is_better) max(scores) else min(scores)
+}
+
+#' Each fold's Test row of the Model Metrics table (auto_fit_model_metrics, pretty names), one row per
+#' fold; a fold whose evaluation fails gives an NA row, so the mean skips it.
+#' @noRd
+auto_fit_fold_model_metrics <- function(fold_models) {
+  rows <- lapply(fold_models, function(model_df) {
+    evaluation <- auto_fit_model_metrics(model_df)
+    if (nrow(evaluation) == 0) return(data.frame(`Data Type` = "Test", check.names = FALSE, stringsAsFactors = FALSE))
+    evaluation[evaluation[["Data Type"]] %in% "Test", , drop = FALSE]
+  })
+  if (length(rows) == 0) return(data.frame())
+  out <- as.data.frame(dplyr::bind_rows(rows), stringsAsFactors = FALSE, check.names = FALSE)
+  rownames(out) <- NULL
+  out
 }
 
 auto_fit_model_features <- function(feature_specs, model_name) {
@@ -751,7 +868,7 @@ auto_fit_select_features <- function(run, model_name, feature_specs, seed) {
     fit <- auto_fit_fold_fit(run$data, fold_plan)
     fit_run <- run
     fit_run$data <- fit$data
-    budget_fit <- tryCatch(auto_fit_call_within_budget(fit_run, model_name, list(), feature_specs,
+    budget_fit <- tryCatch(auto_fit_call_within_budget(fit_run, model_name, AUTO_FIT_MODEL_DEFAULTS[[model_name]], feature_specs,
                                                        fit$split, seed, score_only = FALSE),
                            error = function(e) NULL)
     if (is.null(budget_fit) || isTRUE(budget_fit$timed_out)) break
@@ -795,7 +912,9 @@ auto_fit_random_params <- function(model_name, predictor_cols, seed) {
                    gamma = runif(1, 0, 5), lambda = exp(runif(1, log(.1), log(10))), alpha = runif(1, 0, 1)),
     lightgbm = list(nrounds = 1000, num_leaves = base::round(exp(runif(1, log(15), log(255)))), max_depth = sample(c(-1, 4:12), 1),
                    learning_rate = exp(runif(1, log(.01), log(.3))), min_data_in_leaf = sample(5:100, 1),
-                   feature_fraction = runif(1, .5, 1), bagging_fraction = runif(1, .5, 1), bagging_freq = 1),
+                   feature_fraction = runif(1, .5, 1), bagging_fraction = runif(1, .5, 1), bagging_freq = 1,
+                   # Drawn last, so the settings above keep the values a seed drew before they were added.
+                   lambda_l1 = runif(1, 0, 10), lambda_l2 = runif(1, 0, 10)),
     catboost = list(iterations = 1000, depth = sample(4:10, 1), learning_rate = exp(runif(1, log(.01), log(.3))),
                     l2_leaf_reg = exp(runif(1, log(1), log(10))), random_strength = runif(1, 0, 5), bagging_temperature = runif(1, 0, 1)),
     random_forest = list(ntree = sample(200:500, 1), mtry = max(1, base::round(runif(1, .1, .7) * length(predictor_cols))),
@@ -835,6 +954,28 @@ auto_fit_rows_with_missing_numeric <- function(data, predictor_cols) {
   numeric_cols <- predictor_cols[vapply(predictor_cols, function(col) is.numeric(data[[col]]), logical(1))]
   if (length(numeric_cols) == 0) return(0L)
   sum(!stats::complete.cases(data[, numeric_cols, drop = FALSE]))
+}
+
+#' Mean, median, SD and row count of a numeric target in the training rows and in the holdout,
+#' for the target distribution of a numeric target (PRD 12.1; the model analytics' Target
+#' Statistics table). A categorical target gets no rows (it has target_counts instead).
+#' @return data.frame(data_type ("Training" or "Test"), mean, median, sd, rows).
+#' @noRd
+auto_fit_target_statistics <- function(prepared, target_col, holdout_ids) {
+  target <- prepared[[target_col]]
+  if (!is.numeric(target)) {
+    return(data.frame(data_type = character(0), mean = numeric(0), median = numeric(0), sd = numeric(0),
+                      rows = integer(0), stringsAsFactors = FALSE))
+  }
+  is_test <- prepared$.row_id %in% holdout_ids
+  data_types <- if (any(is_test)) c("Training", "Test") else "Training"
+  rows <- lapply(data_types, function(data_type) {
+    values <- target[if (data_type == "Test") is_test else !is_test]
+    data.frame(data_type = data_type, mean = mean(values), median = stats::median(values),
+               sd = if (length(values) > 1) stats::sd(values) else NA_real_, rows = length(values),
+               stringsAsFactors = FALSE)
+  })
+  do.call(rbind, rows)
 }
 
 #' Rows per target class in the training rows and in the holdout, for the target distribution

@@ -186,3 +186,19 @@ test_that("invalid split specs stop with a clear message", {
   }
   expect_error(resolve_test_index(d, list(method = "random", test_rate = 0.3, seed = "a"), target_col = "y"), "seed")
 })
+
+test_that("an ordered split with order_col holds out the last rows by that column, ties in row order", {
+  df <- data.frame(when = as.Date("2024-01-01") + c(5, 1, 9, 3, 9, 0, 7, 2, 8, 4))
+  idx <- resolve_test_index(df, list(method = "ordered", test_rate = 0.3, order_col = "when"))
+  expect_identical(sort(idx), c(3L, 5L, 9L)) # The 9th, 9th and 8th days.
+  # Without order_col the last rows of the data, as before.
+  expect_equal(resolve_test_index(df, list(method = "ordered", test_rate = 0.3)), 8:10)
+  # Through a key column, as the model functions call it.
+  keyed <- data.frame(.split_key = df$when)
+  expect_identical(sort(resolve_test_index(keyed, list(method = "ordered", test_rate = 0.3, order_col = "when"),
+                                           key_col = ".split_key")), c(3L, 5L, 9L))
+  df$when[2] <- NA
+  expect_error(resolve_test_index(df, list(method = "ordered", test_rate = 0.3, order_col = "when")), "1 missing values")
+  expect_error(resolve_test_index(df, list(method = "group", test_rate = 0.3, group_col = "when", order_col = "when")),
+               "only for the \"ordered\" split")
+})

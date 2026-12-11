@@ -919,7 +919,7 @@ watchlist_validation_index <- function(y, rate, size = ceiling(length(y) * rate)
 SPLIT_METHODS <- c("random", "stratified", "ordered", "group", "column", "row_ids")
 
 #' Fields a split spec may have.
-SPLIT_FIELDS <- c("method", "test_rate", "seed", "group_col", "split_col", "test_row_ids")
+SPLIT_FIELDS <- c("method", "test_rate", "seed", "group_col", "split_col", "order_col", "test_row_ids")
 
 #' Split methods whose test set size comes from test_rate.
 SPLIT_RATE_METHODS <- c("random", "stratified", "ordered", "group")
@@ -975,6 +975,11 @@ validate_split <- function(split, test_rate = NULL, data = NULL, key_col = NULL,
   }
   if (method == "group") check_col_field("group_col")
   if (method == "column") check_col_field("split_col")
+  if (!is.null(split$order_col)) {
+    if (method != "ordered") stop("split$order_col is only for the \"ordered\" split.")
+    check_col_field("order_col")
+    if (!is.null(data) && is.null(key_col)) check_order_values(data[[split$order_col]], split$order_col)
+  }
   if (method == "row_ids") {
     ids <- split$test_row_ids
     if (is.null(ids) || length(ids) == 0) {
@@ -1068,6 +1073,29 @@ column_test_index <- function(key, col_name) {
   which(is_test)
 }
 
+#' Check the values of an ordered split's order column: a date, date-time or number, with no NA (a row
+#' without a time cannot be put before or after the others).
+#' @noRd
+check_order_values <- function(values, col_name) {
+  if (!(inherits(values, c("Date", "POSIXct")) || is.numeric(values))) {
+    stop(paste0("The order column `", col_name, "` must be a date, date-time or number column."))
+  }
+  n_na <- sum(is.na(values))
+  if (n_na > 0) {
+    stop(paste0("The order column `", col_name, "` has ", n_na, " missing values, so those rows cannot be ordered. ",
+                "Filter out the rows with a missing `", col_name, "`, or use another column."))
+  }
+}
+
+#' Row indices in split order: by the order column's values when one is given (ties keep the row
+#' order), else the row order itself.
+#' @param n Number of rows.
+#' @param order_values NULL, or the order column's values, one per row.
+#' @noRd
+split_row_order <- function(n, order_values = NULL) {
+  if (is.null(order_values)) seq_len(n) else order(order_values, seq_len(n))
+}
+
 #' Resolve which rows of the data are test rows.
 #'
 #' This is the one place the model functions (exp_xgboost, exp_lightgbm, exp_catboost,
@@ -1083,6 +1111,9 @@ column_test_index <- function(key, col_name) {
 #'       less than 1). Defaults to the test_rate argument.
 #'     \item seed: seed of the random draw. Defaults to the seed argument. The draw is made right
 #'       after set.seed(seed) and the caller's RNG state is restored afterwards.
+#'     \item order_col: optional for "ordered": a date, date-time or number column without NA. The test
+#'       rows are the last test_rate of the rows sorted by it (ties keep the row order) instead of the
+#'       last rows of the data.
 #'     \item group_col: for "group", the column whose values are held out together. Groups are
 #'       shuffled and the first k groups whose row count is closest to nrow * test_rate are the test
 #'       rows, with at least one group on each side.
@@ -1118,7 +1149,14 @@ resolve_test_index <- function(source_data, split = NULL, test_rate = 0, test_sp
     random = with_split_seed(split_seed, sample_df_index(source_data, rate = split$test_rate)),
     stratified = with_split_seed(split_seed, sample_df_index(source_data, rate = split$test_rate,
                                                              stratify_by = source_data[[target_col]])),
-    ordered = sample_df_index(source_data, rate = split$test_rate, ordered = TRUE),
+    ordered = if (is.null(split$order_col)) {
+      sample_df_index(source_data, rate = split$test_rate, ordered = TRUE)
+    } else {
+      order_values <- key_of(split$order_col)
+      if (!is.null(key_col)) check_order_values(order_values, split$order_col)
+      positions <- sample_df_index(source_data, rate = split$test_rate, ordered = TRUE)
+      sort(split_row_order(nrow(source_data), order_values)[positions])
+    },
     group = with_split_seed(split_seed, group_test_index(key_of(split$group_col), split$test_rate)),
     column = column_test_index(key_of(split$split_col), split$split_col),
     row_ids = {
@@ -1167,7 +1205,7 @@ exclude_split_predictors <- function(cols, predictor_funs, split) {
 #' @noRd
 split_key_values <- function(df, split) {
   src <- if (is.null(split)) NULL else switch(split$method,
-    group = split$group_col, column = split$split_col, row_ids = ROW_ID_COL, NULL)
+    group = split$group_col, column = split$split_col, row_ids = ROW_ID_COL, ordered = split$order_col, NULL)
   if (is.null(src)) NULL else df[[src]]
 }
 

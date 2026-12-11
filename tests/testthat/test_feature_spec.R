@@ -339,3 +339,16 @@ test_that("invalid specs fail with clear messages", {
     list(name = "a", kind = "frequency_encoding", source = "region")
   ), df, "spend"), "duplicate")
 })
+
+test_that("the date parts description lists the date as a number and gives the hour to a date-time only", {
+  dat <- data.frame(day = as.Date("2020-01-01") + 0:2,
+                    stamp = as.POSIXct("2020-01-01", tz = "UTC") + c(0, 3600, 7200))
+  state <- fit_feature_spec(list(list(name = "day_parts", kind = "date_parts", source = "day"),
+                                 list(name = "stamp_parts", kind = "date_parts", source = "stamp")), dat)
+  desc <- describe_feature_spec(state)$description
+  expect_identical(desc[[1]], "the date as a number, year, month, day, day of week and day of year of day, computed by the model's date preprocessing")
+  expect_identical(desc[[2]], "the date as a number, year, month, day, day of week, day of year and hour of stamp, computed by the model's date preprocessing")
+  # A state fitted before the source type was recorded keeps the hedged text.
+  state$features[[1]]$learned <- list()
+  expect_match(describe_feature_spec(state)$description[[1]], "hour (date-time only) of day", fixed = TRUE)
+})
