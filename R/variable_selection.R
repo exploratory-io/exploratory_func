@@ -234,7 +234,7 @@ vs_validate_args <- function(units, regression_type, methods, always_include, di
   if ("enet" %in% methods && !(is.numeric(enet_alpha) && length(enet_alpha) == 1 && enet_alpha > 0 && enet_alpha < 1)) {
     stop("Elastic Net alpha must be greater than 0 and less than 1.")
   }
-  if (!(is.numeric(cv_folds) && length(cv_folds) == 1 && cv_folds >= 2 && cv_folds == round(cv_folds))) {
+  if (!(is.numeric(cv_folds) && length(cv_folds) == 1 && cv_folds >= 2 && cv_folds == base::round(cv_folds))) {
     stop("Cross Validation Folds must be an integer of 2 or more.")
   }
   if (predictor_n < 2) stop("Max # of categories for explanatory vars must be at least 2.")
