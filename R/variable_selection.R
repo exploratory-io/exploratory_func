@@ -146,7 +146,7 @@ exp_variable_selection <- function(df, target, ...,
 
   candidate_ids <- VS_CANDIDATE_IDS[VS_CANDIDATE_IDS %in% c("full", unlist(VS_METHOD_CANDIDATES[methods]))]
   fixed <- which(vapply(units, function(u) u$variable %in% always_include, logical(1)))
-  design <- vs_design(df, clean_target, units)
+  design <- vs_design(df, clean_target, units, train_ids)
   ctx <- list(df = df, target = clean_target, y = y, units = units, design = design, fixed = fixed,
               regression_type = regression_type, methods = methods, direction = stepwise_direction,
               alpha = enet_alpha, n_candidates_user = length(units_info$all_sources),
@@ -181,7 +181,8 @@ exp_variable_selection <- function(df, target, ...,
                       n_before_sample = n_before_sample, n_after_sample = nrow(df),
                       sampled = nrow(df) < n_before_sample, lumped_columns = lumped,
                       expanded_dates = vapply(Filter(function(u) u$date_unit, units), function(u) u$variable, character(1))),
-    split = list(train_ids = train_ids, test_ids = test_ids, fold_of_train_row = fold_of_train_row),
+    split = list(train_ids = train_ids, test_ids = test_ids, fold_of_train_row = fold_of_train_row,
+                 inner_full = inner_full),
     actual = list(train_y = y[train_ids], test_y = y[test_ids]),
     units = tibble::tibble(variable = vapply(units, function(u) u$variable, character(1)),
                            members = lapply(units, function(u) u$members),
@@ -330,20 +331,45 @@ vs_make_folds <- function(n, k, strata = NULL) {
   folds
 }
 
-# Design matrix with treatment contrasts on all rows. Every member column is one term (a factor member is one
-# term with all its dummy columns). Returns the unit and the member of each design column (0 for the intercept),
-# the design columns of each unit and of each member, and the unit of each member.
-vs_design <- function(df, target, units) {
+# Design matrix with treatment contrasts. The categorical levels (and so the reference level) are those of the
+# training rows, the same levels the refits and vs_training_terms see; a row with a level the training rows lack
+# gets NA, and is never used because only training rows enter a fit. Every member column is one term (a factor member is one
+# term with all its dummy columns). Returns the unit, the member and the category level (NA for a numeric member)
+# of each design column (unit and member 0 for the intercept), the design columns of each unit and of each member,
+# and the unit of each member.
+vs_design <- function(df, target, units, train_ids) {
   cols <- unlist(lapply(units, function(u) u$members))
+  col_levels <- lapply(cols, function(col) {
+    v <- df[[col]][train_ids]
+    vs_member_levels(if (is.factor(v)) droplevels(v) else v)
+  })
+  for (j in seq_along(cols)) {
+    if (is.null(col_levels[[j]])) next
+    v <- df[[cols[j]]]
+    df[[cols[j]]] <- factor(as.character(v), levels = col_levels[[j]], ordered = is.ordered(v))
+  }
   fml <- stats::as.formula(paste0("~ ", paste0("`", cols, "`", collapse = " + ")))
-  x <- stats::model.matrix(fml, data = df)
+  x <- stats::model.matrix(fml, data = stats::model.frame(fml, data = df, na.action = stats::na.pass))
   member_unit <- rep(seq_along(units), vapply(units, function(u) length(u$members), integer(1)))
   col_member <- attr(x, "assign")
   col_unit <- c(0L, member_unit[col_member[-1]])
   unit_cols <- lapply(seq_along(units), function(i) which(col_unit == i))
   member_cols <- lapply(seq_along(cols), function(j) which(col_member == j))
+  col_level <- rep(NA_character_, ncol(x))
+  for (j in seq_along(cols)) {
+    levels <- col_levels[[j]]
+    if (!is.null(levels)) col_level[member_cols[[j]]] <- levels[-1][seq_along(member_cols[[j]])]
+  }
   list(x = x, col_unit = col_unit, unit_cols = unit_cols, members = cols, member_unit = member_unit,
-       member_cols = member_cols)
+       member_cols = member_cols, col_member = col_member, col_level = col_level)
+}
+
+# Levels model.matrix expands a categorical column into (the first one is the treatment-contrast reference),
+# or NULL for a numeric column.
+vs_member_levels <- function(v) {
+  if (is.factor(v)) return(levels(v))
+  if (is.character(v) || is.logical(v)) return(levels(factor(v)))
+  NULL
 }
 
 # Runs every selection method on one training row set, then refits each candidate and predicts pred_rows.
@@ -495,11 +521,20 @@ vs_glmnet_select <- function(ctx, x, y, alpha, foldid) {
   measure <- if (ctx$regression_type == "linear") "mse" else "deviance"
   cv <- suppressWarnings(glmnet::cv.glmnet(xg, y, family = family, alpha = alpha, foldid = foldid,
                                            penalty.factor = penalty, type.measure = measure, standardize = TRUE))
-  n_units_path <- apply(as.matrix(cv$glmnet.fit$beta) != 0, 2, function(nz) {
-    length(unique(c(ctx$fixed, col_unit[nz[seq_along(col_unit)]])))
-  })
-  path <- list(alpha = alpha, lambda = cv$lambda, cvm = cv$cvm, cvsd = cv$cvsd, n_vars = unname(n_units_path),
-               lambda_min = cv$lambda.min, lambda_1se = cv$lambda.1se, beta = cv$glmnet.fit$beta)
+  # The path of the fit, without the padding column. The internal CV error is matched by lambda value, so that a
+  # lambda the CV did not evaluate keeps NA (tam#41636 section 6.5: no interpolation).
+  beta <- as.matrix(cv$glmnet.fit$beta)[seq_along(col_unit), , drop = FALSE]
+  lambda <- cv$glmnet.fit$lambda
+  n_units_path <- apply(beta != 0, 2, function(nz) length(unique(c(ctx$fixed, col_unit[nz]))))
+  # Matched within a relative tolerance, so that a last-bit difference never turns an evaluated lambda into NA.
+  cv_pos <- vapply(lambda, function(l) {
+    i <- which.min(abs(cv$lambda - l))
+    if (length(i) == 1 && abs(cv$lambda[i] - l) <= 1e-8 * abs(l)) i else NA_integer_
+  }, integer(1))
+  path <- list(alpha = alpha, lambda = lambda, cvm = cv$cvm[cv_pos], cvsd = cv$cvsd[cv_pos],
+               n_vars = as.integer(unname(n_units_path)), lambda_min = cv$lambda.min, lambda_1se = cv$lambda.1se,
+               beta = unname(beta), col_member = ctx$design$members[ctx$design$col_member[-1]],
+               col_level = ctx$design$col_level[-1], col_fixed = col_unit %in% ctx$fixed)
   pick <- function(s) {
     beta <- as.vector(stats::coef(cv, s = s))[-1][seq_along(col_unit)]
     nz_units <- col_unit[beta != 0]
@@ -519,12 +554,13 @@ vs_glmnet_select <- function(ctx, x, y, alpha, foldid) {
 vs_refit_cached <- function(ctx, key, units, train_rows, pred_rows) {
   cache_key <- paste0(key, "|", paste(sort(units), collapse = ","))
   if (!is.null(ctx$cache[[cache_key]])) return(ctx$cache[[cache_key]])
-  ret <- vs_refit(ctx, units, train_rows, pred_rows)
+  ret <- vs_refit(ctx, units, train_rows, pred_rows, keep_coefs = key == "train")
   assign(cache_key, ret, envir = ctx$cache)
   ret
 }
 
-vs_refit <- function(ctx, units, train_rows, pred_rows) {
+# keep_coefs: keep the coefficient table (only the full-training refit's is reported).
+vs_refit <- function(ctx, units, train_rows, pred_rows, keep_coefs = FALSE) {
   cols <- unlist(lapply(ctx$units[units], function(u) u$members))
   rhs <- if (length(cols) == 0) "1" else paste0("`", cols, "`", collapse = " + ")
   fml <- stats::as.formula(paste0("`", ctx$target, "` ~ ", rhs))
@@ -578,7 +614,23 @@ vs_refit <- function(ctx, units, train_rows, pred_rows) {
   }
   list(error = NULL, pred = pred, rank_deficient = rank_deficient, date_aliased = date_aliased, dependency = dependency,
        separation = any(grepl("fitted probabilities numerically 0 or 1", warnings)),
-       not_converged = ctx$regression_type == "logistic" && !isTRUE(fit$converged))
+       not_converged = ctx$regression_type == "logistic" && !isTRUE(fit$converged),
+       coefs = if (keep_coefs) vs_coef_table(fit, cols) else NULL)
+}
+
+# Coefficients of a refit lm / glm without the intercept: member column, category level (NA for a numeric member)
+# and estimate (NA where the fit could not estimate it). Mapped by the model matrix's assign, not by name.
+vs_coef_table <- function(fit, cols) {
+  coefs <- stats::coef(fit)
+  assign <- attr(stats::model.matrix(fit), "assign")
+  keep <- assign > 0
+  member <- cols[assign[keep]]
+  level <- rep(NA_character_, length(member))
+  for (col in unique(member)) {
+    levels <- fit$xlevels[[col]]
+    if (!is.null(levels)) level[member == col] <- levels[-1][seq_len(sum(member == col))]
+  }
+  data.frame(member = member, level = level, estimate = unname(coefs[keep]), stringsAsFactors = FALSE)
 }
 
 # Text naming the selected units that are linearly dependent on earlier ones ("b is a linear combination of a"),
@@ -655,7 +707,10 @@ vs_candidate_record <- function(id, ctx, fold_runs, final_run, folds, train_y, t
               test_primary = NA_real_, test_secondary = NA_real_,
               n_cv_folds_completed = 0L, n_cv_folds_expected = n_folds,
               history = final$history, termination = if (is.null(final$termination)) NA_character_ else final$termination,
-              path = final$path)
+              path = final$path, selection_status = final$status,
+              selection_reason_code = if (final$status == "failed") final$reason_code else NA_character_,
+              selection_reason = if (final$status == "failed") final$reason else NA_character_,
+              coefficients = NULL)
   rec$fold_selected <- lapply(fold_runs, function(r) {
     if (r[[id]]$status == "failed") NA_character_ else variable_of(r[[id]]$units)
   })
@@ -675,6 +730,7 @@ vs_candidate_record <- function(id, ctx, fold_runs, final_run, folds, train_y, t
     return(rec)
   }
 
+  rec$coefficients <- refit$coefs
   rec$selected <- variable_of(final$units)
   rec$partial <- variable_of(final$partial)
   rec$selected_terms <- final$terms
@@ -752,8 +808,9 @@ vs_recommend <- function(candidates) {
 
 #' Tidy method for the Regression Variable Selection model.
 #' @param x Model object from exp_variable_selection.
-#' @param type "summary", "model_comparison", "complexity_error", "selection_matrix", "analysis_conditions"
-#'   or "candidates".
+#' @param type "summary", "model_comparison", "complexity_error", "selection_matrix", "analysis_conditions",
+#'   "candidates", or the P0b types (tam#41636 sections 6 and 7) "step_history", "selection_process",
+#'   "regularization_path", "lambda_metrics", "lambda_table", "refit_coefficients" and "coefficient_table".
 #' @export
 tidy.variable_selection_exploratory <- function(x, type = "summary", ...) {
   switch(type,
@@ -763,6 +820,13 @@ tidy.variable_selection_exploratory <- function(x, type = "summary", ...) {
          selection_matrix = vs_tidy_selection_matrix(x),
          analysis_conditions = vs_tidy_analysis_conditions(x),
          candidates = vs_tidy_candidates(x),
+         step_history = vs_tidy_step_history(x),
+         selection_process = vs_tidy_selection_process(x),
+         regularization_path = vs_tidy_regularization_path(x),
+         lambda_metrics = vs_tidy_lambda_metrics(x),
+         lambda_table = vs_tidy_lambda_table(x),
+         refit_coefficients = vs_tidy_refit_coefficients(x),
+         coefficient_table = vs_tidy_coefficient_table(x),
          stop(paste0("Unknown type: ", type)))
 }
 
@@ -978,4 +1042,307 @@ vs_tidy_candidates <- function(x) {
                    status_code = c$status)
   })
   dplyr::bind_rows(rows)
+}
+
+# ---- P0b: Selection Process and Coefficients tabs (tam#41636 sections 2.5, 2.6, 6 and 7) ----
+
+VS_TERMINATION_LABELS <- c(no_improvement = "No further improvement", parameter_limit = "Parameter limit reached",
+                           initial_fit_failed = "Failed to fit initial model", other_failure = "Other failure")
+VS_COEF_STATE_LABELS <- c(estimated = "Estimated", not_selected = "Not Selected", unavailable = "Unavailable")
+# The Coefficient Path chart draws this many terms, ranked by |standardized coefficient| at Lambda Min.
+VS_COEF_PATH_MAX_TERMS <- 20
+# Lambda is formatted in exponent notation below this value (tam#41636 section 6.5 Viz 4: 0.0312, 1.23e-04).
+VS_LAMBDA_EXPONENT_BELOW <- 1e-3
+VS_GLMNET_CANDIDATE <- c(lasso = "lasso_min", enet = "enet_min")
+VS_GLMNET_FAMILY <- c(lasso = "Lasso", enet = "Elastic Net")
+
+# Methods that were run, in the Selection Process order (Stepwise AIC, Stepwise BIC, Lasso, Elastic Net).
+vs_methods_run <- function(x) VS_METHODS[VS_METHODS %in% x$meta$settings$methods]
+
+# Lambda as text with 3 significant digits, in exponent notation below VS_LAMBDA_EXPONENT_BELOW, so that a small
+# lambda never shows as 0.00 (tam#41636 section 6.5). sprintf, not format(), so that options(scipen) has no effect.
+vs_format_lambda <- function(lambda) {
+  small <- lambda < VS_LAMBDA_EXPONENT_BELOW
+  ret <- ifelse(small, sprintf("%.2e", lambda), sprintf("%.3g", lambda))
+  # "%.3g" switches to exponent notation from 1000 (1.5e+04 at 15000, 1e+03 at 1000); a large lambda is shown as a whole number.
+  big <- !small & !is.na(lambda) & grepl("e+", ret, fixed = TRUE)
+  ret[big] <- sprintf("%.0f", signif(lambda[big], 3))
+  ret
+}
+
+vs_empty_step_history <- function() {
+  tibble::tibble(candidate = character(0), Model = character(0), direction = character(0), step_index = integer(0),
+                 operation = character(0), term_label = character(0), variable_name = character(0),
+                 n_selected = integer(0), criterion_name = character(0), criterion_value = numeric(0),
+                 criterion_delta = numeric(0), is_final = logical(0))
+}
+
+# Accepted Stepwise moves on the full training rows, one block per Stepwise candidate in display order, steps
+# ascending (tam#41636 section 2.5 step_history). criterion_value is the engine's criterion, which is extractAIC():
+# n * log(RSS / n) + k * rank for lm, deviance + k * rank for logistic glm. A failed search has no rows.
+vs_tidy_step_history <- function(x) {
+  rows <- lapply(intersect(c("step_aic", "step_bic"), names(x$candidates)), function(id) {
+    h <- x$candidates[[id]]$history
+    if (is.null(h) || nrow(h) == 0) return(NULL)
+    tibble::tibble(candidate = id, Model = unname(VS_CANDIDATE_LABELS[id]), direction = x$meta$settings$stepwise_direction,
+                   step_index = as.integer(h$step), operation = h$operation, term_label = h$term,
+                   variable_name = h$variable, n_selected = as.integer(h$n_vars),
+                   criterion_name = if (id == "step_aic") "AIC" else "BIC", criterion_value = h$criterion,
+                   criterion_delta = c(NA_real_, diff(h$criterion)), is_final = seq_len(nrow(h)) == nrow(h))
+  })
+  dplyr::bind_rows(c(list(vs_empty_step_history()), rows))
+}
+
+# Column of the Lambda Min (or 1-SE) on the path: the CV picks a lambda of the fit's own grid.
+vs_lambda_pos <- function(path, lambda) which.min(abs(path$lambda - lambda))
+
+# One row per selection method that was run: whether the selection on the full training rows succeeded, why
+# Stepwise stopped, and the Lasso / Elastic Net lambdas and path size the report text needs.
+vs_tidy_selection_process <- function(x) {
+  rows <- lapply(vs_methods_run(x), function(method) {
+    stepwise <- method %in% c("step_aic", "step_bic")
+    rec <- x$candidates[[if (stepwise) method else VS_GLMNET_CANDIDATE[[method]]]]
+    ok <- rec$selection_status != "failed"
+    reason_code <- rec$selection_reason_code
+    reason <- rec$selection_reason
+    termination <- NA_character_
+    if (stepwise) {
+      termination <- if (ok) rec$termination else if (identical(reason_code, "not_estimable")) "initial_fit_failed" else "other_failure"
+    }
+    path <- rec$path
+    if (!stepwise && ok && is.null(path)) {
+      reason_code <- "no_free_variables"
+      reason <- "Every candidate variable is in Always Include, so no coefficient is regularized."
+    }
+    n_terms <- if (is.null(path)) NA_integer_ else nrow(path$beta)
+    tibble::tibble(method = method, Method = unname(VS_METHOD_LABELS[method]), status = if (ok) "ok" else "failed",
+                   reason_code = reason_code, reason = reason, termination_code = termination,
+                   Termination = if (is.na(termination)) NA_character_ else unname(VS_TERMINATION_LABELS[termination]),
+                   direction = if (stepwise) x$meta$settings$stepwise_direction else NA_character_,
+                   alpha = if (stepwise) NA_real_ else if (method == "lasso") 1 else x$meta$settings$enet_alpha,
+                   n_steps = if (stepwise && ok && !is.null(rec$history)) nrow(rec$history) - 1L else NA_integer_,
+                   lambda_min = if (is.null(path)) NA_real_ else path$lambda_min,
+                   lambda_1se = if (is.null(path)) NA_real_ else path$lambda_1se,
+                   log_lambda_min = if (is.null(path)) NA_real_ else log(path$lambda_min),
+                   log_lambda_1se = if (is.null(path)) NA_real_ else log(path$lambda_1se),
+                   n_path_terms = n_terms, n_path_terms_shown = as.integer(min(n_terms, VS_COEF_PATH_MAX_TERMS)),
+                   coef_path_truncated = n_terms > VS_COEF_PATH_MAX_TERMS)
+  })
+  dplyr::bind_rows(rows)
+}
+
+# Labels of coefficient terms given by member column and category level (NA for a numeric member):
+# variable_name / variable_id (position among the requested candidate variables), term_id (unique display name,
+# "variable: level" for a category level), term_label (the level for a plain category, otherwise term_id) and
+# is_fixed. A Date part is named by its derived column name, as the Stepwise history names it.
+vs_term_labels <- function(x, member, level) {
+  member_var <- rep(x$units$variable, lengths(x$units$members))
+  member_date <- rep(x$units$date_unit, lengths(x$units$members))
+  pos <- match(member, unlist(x$units$members))
+  variable <- member_var[pos]
+  date_unit <- member_date[pos]
+  derived <- names(x$derived_names)[match(member, x$derived_names)]
+  base <- ifelse(date_unit, dplyr::coalesce(derived, member), variable)
+  term_id <- ifelse(is.na(level), base, paste0(base, ": ", level))
+  tibble::tibble(variable_id = match(variable, x$meta$candidates_requested), variable_name = variable,
+                 term_id = term_id, term_label = ifelse(!is.na(level) & !date_unit, level, term_id),
+                 level_label = level, is_fixed = variable %in% x$meta$always_include)
+}
+
+# Factor converting an original-scale coefficient to the standardized one, as the standardized coefficient of
+# build_lm (estimate * SD(x) / SD(y)) over the full training rows. A category level keeps its 0/1 indicator
+# unscaled (a comparison with the reference level, in SD(y) units), and a logistic target is not scaled. NA where
+# an SD is 0 or undefined.
+vs_std_scales <- function(x, member, level) {
+  train <- x$data[x$split$train_ids, , drop = FALSE]
+  sd_y <- if (x$meta$regression_type == "linear") stats::sd(x$actual$train_y) else 1
+  members <- unique(member[is.na(level)])
+  sd_member <- stats::setNames(vapply(members, function(m) stats::sd(train[[m]]), numeric(1)), members)
+  sd_x <- ifelse(is.na(level), unname(sd_member[member]), 1)
+  ret <- sd_x / sd_y
+  ret[is.na(ret) | sd_x == 0 | sd_y == 0] <- NA_real_
+  ret
+}
+
+vs_empty_lambda_metrics <- function() {
+  tibble::tibble(method = character(0), family = character(0), alpha = numeric(0), lambda = numeric(0),
+                 log_lambda = numeric(0), internal_cv_mean = numeric(0), internal_cv_se = numeric(0),
+                 internal_cv_low = numeric(0), internal_cv_high = numeric(0), n_selected_variables = integer(0),
+                 is_lambda_min = logical(0), is_lambda_1se = logical(0), log_lambda_min = numeric(0),
+                 log_lambda_1se = numeric(0), cv_1se_threshold = numeric(0))
+}
+
+vs_empty_regularization_path <- function() {
+  tibble::tibble(method = character(0), family = character(0), alpha = numeric(0), lambda = numeric(0),
+                 log_lambda = numeric(0), term_index = integer(0), term_id = character(0), term_label = character(0),
+                 variable_id = integer(0), variable_name = character(0), level_label = character(0),
+                 standardized_coef = numeric(0), raw_coef = numeric(0), is_fixed = logical(0), path_rank = integer(0),
+                 is_shown = logical(0), log_lambda_min = numeric(0), log_lambda_1se = numeric(0))
+}
+
+# The Lasso / Elastic Net path on the full training rows of each glmnet method that produced one.
+vs_glmnet_paths <- function(x) {
+  methods <- intersect(vs_methods_run(x), c("lasso", "enet"))
+  paths <- lapply(methods, function(m) x$candidates[[VS_GLMNET_CANDIDATE[[m]]]]$path)
+  names(paths) <- methods
+  Filter(Negate(is.null), paths)
+}
+
+# Internal CV error and selected variable count per lambda (tam#41636 section 2.5 lambda_metrics), log(lambda)
+# ascending. The count is over every coefficient of the path, in original variables, fixed ones included.
+vs_tidy_lambda_metrics <- function(x) {
+  paths <- vs_glmnet_paths(x)
+  rows <- lapply(names(paths), function(method) {
+    p <- paths[[method]]
+    o <- order(p$lambda)
+    i_min <- vs_lambda_pos(p, p$lambda_min)
+    tibble::tibble(method = method, family = unname(VS_GLMNET_FAMILY[method]), alpha = p$alpha, lambda = p$lambda[o],
+                   log_lambda = log(p$lambda[o]), internal_cv_mean = p$cvm[o], internal_cv_se = p$cvsd[o],
+                   internal_cv_low = p$cvm[o] - p$cvsd[o], internal_cv_high = p$cvm[o] + p$cvsd[o],
+                   n_selected_variables = p$n_vars[o], is_lambda_min = o == i_min,
+                   is_lambda_1se = o == vs_lambda_pos(p, p$lambda_1se), log_lambda_min = log(p$lambda_min),
+                   log_lambda_1se = log(p$lambda_1se), cv_1se_threshold = p$cvm[i_min] + p$cvsd[i_min])
+  })
+  dplyr::bind_rows(c(list(vs_empty_lambda_metrics()), rows))
+}
+
+# The full regularization path, term x lambda, without the intercept (tam#41636 section 2.5 regularization_path).
+# path_rank orders the terms by |standardized coefficient| at Lambda Min (ties: original column, then term order);
+# is_shown marks the top VS_COEF_PATH_MAX_TERMS the chart draws. Rows: method, path_rank, log(lambda) ascending.
+vs_tidy_regularization_path <- function(x) {
+  paths <- vs_glmnet_paths(x)
+  rows <- lapply(names(paths), function(method) {
+    p <- paths[[method]]
+    labels <- vs_term_labels(x, p$col_member, p$col_level)
+    scale <- vs_std_scales(x, p$col_member, p$col_level)
+    std <- p$beta * scale
+    at_min <- std[, vs_lambda_pos(p, p$lambda_min)]
+    by_rank <- order(-abs(at_min), seq_along(at_min))
+    rank <- integer(length(at_min))
+    rank[by_rank] <- seq_along(by_rank)
+    o <- order(p$lambda)
+    n_lambda <- length(o)
+    term <- rep(by_rank, each = n_lambda)
+    lam <- rep(o, times = length(by_rank))
+    tibble::tibble(method = method, family = unname(VS_GLMNET_FAMILY[method]), alpha = p$alpha,
+                   lambda = p$lambda[lam], log_lambda = log(p$lambda[lam]), term_index = term,
+                   term_id = labels$term_id[term], term_label = labels$term_label[term],
+                   variable_id = labels$variable_id[term], variable_name = labels$variable_name[term],
+                   level_label = labels$level_label[term], standardized_coef = std[cbind(term, lam)],
+                   raw_coef = p$beta[cbind(term, lam)], is_fixed = p$col_fixed[term], path_rank = rank[term],
+                   is_shown = rank[term] <= VS_COEF_PATH_MAX_TERMS, log_lambda_min = log(p$lambda_min),
+                   log_lambda_1se = log(p$lambda_1se))
+  })
+  dplyr::bind_rows(c(list(vs_empty_regularization_path()), rows))
+}
+
+# Lambda Comparison table (tam#41636 section 6.5 Viz 4): Lambda Min and Lambda 1-SE of each glmnet method, both
+# rows even when they are the same lambda. Display columns first; the error column is named by regression type.
+vs_tidy_lambda_table <- function(x) {
+  paths <- vs_glmnet_paths(x)
+  error_name <- if (x$meta$regression_type == "linear") "Internal CV MSE" else "Internal CV Deviance"
+  rows <- lapply(names(paths), function(method) {
+    p <- paths[[method]]
+    i <- c(vs_lambda_pos(p, p$lambda_min), vs_lambda_pos(p, p$lambda_1se))
+    tibble::tibble(Rule = c("Lambda Min", "Lambda 1-SE"), Lambda = vs_format_lambda(p$lambda[i]),
+                   `log(Lambda)` = log(p$lambda[i]), `Selected Variables` = p$n_vars[i], error = p$cvm[i],
+                   `Internal CV Standard Error` = p$cvsd[i], method = method,
+                   family = unname(VS_GLMNET_FAMILY[method]), rule_code = c("min", "1se"),
+                   candidate = paste0(method, c("_min", "_1se")))
+  })
+  ret <- dplyr::bind_rows(c(list(tibble::tibble(Rule = character(0), Lambda = character(0), `log(Lambda)` = numeric(0),
+                                                `Selected Variables` = integer(0), error = numeric(0),
+                                                `Internal CV Standard Error` = numeric(0), method = character(0),
+                                                family = character(0), rule_code = character(0),
+                                                candidate = character(0))), rows))
+  colnames(ret)[colnames(ret) == "error"] <- error_name
+  ret
+}
+
+# Coefficient terms of the full training rows: every member column of every variable in order, one term for a
+# numeric member and one per non-reference level of a category, with the levels the refits see (droplevels).
+vs_training_terms <- function(x) {
+  train <- x$data[x$split$train_ids, , drop = FALSE]
+  rows <- lapply(unlist(x$units$members), function(m) {
+    v <- train[[m]]
+    if (is.factor(v)) v <- droplevels(v)
+    levels <- vs_member_levels(v)
+    if (is.null(levels)) return(tibble::tibble(member = m, level = NA_character_, reference_level = NA_character_))
+    tibble::tibble(member = rep(m, length(levels) - 1), level = levels[-1], reference_level = rep(levels[1], length(levels) - 1))
+  })
+  dplyr::bind_rows(c(list(tibble::tibble(member = character(0), level = character(0), reference_level = character(0))), rows))
+}
+
+# Refit coefficients of every candidate x every term (tam#41636 section 2.6 refit_coefficients). Not Selected and
+# Unavailable terms have NA values; a failed candidate is Unavailable throughout. reason_code says why a value is
+# NA: candidate_failed, na_coefficient, non_finite, or odds_ratio_non_finite (the coefficient is estimated but its
+# exponent overflows). Rows: terms by the largest
+# |standardized coefficient| over the candidates (ties and all-NA terms in term order), candidates in display
+# order within a term (coef_rank, display_order).
+vs_tidy_refit_coefficients <- function(x) {
+  terms <- vs_training_terms(x)
+  labels <- vs_term_labels(x, terms$member, terms$level)
+  scale <- vs_std_scales(x, terms$member, terms$level)
+  key <- function(member, level) paste0(member, "\001", dplyr::coalesce(level, ""))
+  term_key <- key(terms$member, terms$level)
+  logistic <- x$meta$regression_type == "logistic"
+  cands <- unname(x$candidates)
+  blocks <- lapply(seq_along(cands), function(k) {
+    cand <- cands[[k]]
+    raw <- rep(NA_real_, nrow(terms))
+    reason <- rep(NA_character_, nrow(terms))
+    if (cand$status == "failed") {
+      state <- rep("unavailable", nrow(terms))
+      reason[] <- "candidate_failed"
+    } else {
+      selected <- labels$variable_name %in% cand$selected
+      est <- cand$coefficients$estimate[match(term_key, key(cand$coefficients$member, cand$coefficients$level))]
+      state <- ifelse(selected, "estimated", "not_selected")
+      reason[selected & is.na(est)] <- "na_coefficient"
+      reason[selected & !is.na(est) & !is.finite(est)] <- "non_finite"
+      state[!is.na(reason)] <- "unavailable"
+      raw[state == "estimated"] <- est[state == "estimated"]
+    }
+    odds <- if (logistic) exp(raw) else rep(NA_real_, nrow(terms))
+    reason[state == "estimated" & logistic & !is.finite(odds)] <- "odds_ratio_non_finite"
+    odds[!is.finite(odds)] <- NA_real_
+    tibble::tibble(candidate = cand$id, Model = cand$label, family = unname(VS_CANDIDATE_FAMILIES[cand$id]), display_order = k,
+                   variable_id = labels$variable_id, variable_name = labels$variable_name,
+                   term_index = seq_len(nrow(terms)), term_id = labels$term_id, term_label = labels$term_label,
+                   level_label = labels$level_label, reference_level = terms$reference_level,
+                   standardized_coef = raw * scale, raw_coef = raw, odds_ratio = odds, coefficient_state = state,
+                   reason_code = reason, is_fixed = labels$is_fixed)
+  })
+  ret <- dplyr::bind_rows(blocks)
+  if (nrow(terms) == 0 || nrow(ret) == 0) {
+    ret <- tibble::tibble(candidate = character(0), Model = character(0), family = character(0),
+                          display_order = integer(0), variable_id = integer(0), variable_name = character(0),
+                          term_index = integer(0), term_id = character(0), term_label = character(0),
+                          level_label = character(0), reference_level = character(0), standardized_coef = numeric(0),
+                          raw_coef = numeric(0), odds_ratio = numeric(0), coefficient_state = character(0),
+                          reason_code = character(0), is_fixed = logical(0))
+  }
+  by_term <- split(abs(ret$standardized_coef), factor(ret$term_index, levels = seq_len(nrow(terms))))
+  max_abs <- vapply(by_term, function(v) if (all(is.na(v))) NA_real_ else max(v, na.rm = TRUE), numeric(1))
+  by_rank <- order(-max_abs, seq_len(nrow(terms)))
+  rank <- integer(nrow(terms))
+  rank[by_rank] <- seq_along(by_rank)
+  ret$coef_rank <- rank[ret$term_index]
+  ret <- ret[order(ret$coef_rank, ret$display_order), , drop = FALSE]
+  ret[, c("candidate", "Model", "family", "display_order", "variable_id", "variable_name", "term_index", "term_id",
+          "term_label", "level_label", "reference_level", "coef_rank", "standardized_coef", "raw_coef", "odds_ratio",
+          "coefficient_state", "reason_code", "is_fixed")]
+}
+
+# Coefficient detail table (tam#41636 section 7.1 Viz 2): display columns in the spec order, Odds Ratio for
+# logistic regression only, then the code columns. Same rows and order as refit_coefficients.
+vs_tidy_coefficient_table <- function(x) {
+  rc <- vs_tidy_refit_coefficients(x)
+  ret <- tibble::tibble(Variable = rc$variable_name, `Term / Level` = rc$term_label, `Reference Level` = rc$reference_level,
+                        Model = rc$Model, `Standardized Coefficient` = rc$standardized_coef, Coefficient = rc$raw_coef,
+                        `Odds Ratio` = rc$odds_ratio, Status = unname(VS_COEF_STATE_LABELS[rc$coefficient_state]),
+                        candidate = rc$candidate, term_id = rc$term_id, coefficient_state = rc$coefficient_state,
+                        reason_code = rc$reason_code, is_fixed = rc$is_fixed, coef_rank = rc$coef_rank)
+  if (x$meta$regression_type != "logistic") ret$`Odds Ratio` <- NULL
+  ret
 }
