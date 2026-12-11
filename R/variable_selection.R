@@ -146,7 +146,7 @@ exp_variable_selection <- function(df, target, ...,
 
   candidate_ids <- VS_CANDIDATE_IDS[VS_CANDIDATE_IDS %in% c("full", unlist(VS_METHOD_CANDIDATES[methods]))]
   fixed <- which(vapply(units, function(u) u$variable %in% always_include, logical(1)))
-  design <- vs_design(df, clean_target, units)
+  design <- vs_design(df, clean_target, units, train_ids)
   ctx <- list(df = df, target = clean_target, y = y, units = units, design = design, fixed = fixed,
               regression_type = regression_type, methods = methods, direction = stepwise_direction,
               alpha = enet_alpha, n_candidates_user = length(units_info$all_sources),
@@ -331,14 +331,25 @@ vs_make_folds <- function(n, k, strata = NULL) {
   folds
 }
 
-# Design matrix with treatment contrasts on all rows. Every member column is one term (a factor member is one
+# Design matrix with treatment contrasts. The categorical levels (and so the reference level) are those of the
+# training rows, the same levels the refits and vs_training_terms see; a row with a level the training rows lack
+# gets NA, and is never used because only training rows enter a fit. Every member column is one term (a factor member is one
 # term with all its dummy columns). Returns the unit, the member and the category level (NA for a numeric member)
 # of each design column (unit and member 0 for the intercept), the design columns of each unit and of each member,
 # and the unit of each member.
-vs_design <- function(df, target, units) {
+vs_design <- function(df, target, units, train_ids) {
   cols <- unlist(lapply(units, function(u) u$members))
+  col_levels <- lapply(cols, function(col) {
+    v <- df[[col]][train_ids]
+    vs_member_levels(if (is.factor(v)) droplevels(v) else v)
+  })
+  for (j in seq_along(cols)) {
+    if (is.null(col_levels[[j]])) next
+    v <- df[[cols[j]]]
+    df[[cols[j]]] <- factor(as.character(v), levels = col_levels[[j]], ordered = is.ordered(v))
+  }
   fml <- stats::as.formula(paste0("~ ", paste0("`", cols, "`", collapse = " + ")))
-  x <- stats::model.matrix(fml, data = df)
+  x <- stats::model.matrix(fml, data = stats::model.frame(fml, data = df, na.action = stats::na.pass))
   member_unit <- rep(seq_along(units), vapply(units, function(u) length(u$members), integer(1)))
   col_member <- attr(x, "assign")
   col_unit <- c(0L, member_unit[col_member[-1]])
@@ -346,7 +357,7 @@ vs_design <- function(df, target, units) {
   member_cols <- lapply(seq_along(cols), function(j) which(col_member == j))
   col_level <- rep(NA_character_, ncol(x))
   for (j in seq_along(cols)) {
-    levels <- vs_member_levels(df[[cols[j]]])
+    levels <- col_levels[[j]]
     if (!is.null(levels)) col_level[member_cols[[j]]] <- levels[-1][seq_along(member_cols[[j]])]
   }
   list(x = x, col_unit = col_unit, unit_cols = unit_cols, members = cols, member_unit = member_unit,
@@ -515,7 +526,11 @@ vs_glmnet_select <- function(ctx, x, y, alpha, foldid) {
   beta <- as.matrix(cv$glmnet.fit$beta)[seq_along(col_unit), , drop = FALSE]
   lambda <- cv$glmnet.fit$lambda
   n_units_path <- apply(beta != 0, 2, function(nz) length(unique(c(ctx$fixed, col_unit[nz]))))
-  cv_pos <- match(lambda, cv$lambda)
+  # Matched within a relative tolerance, so that a last-bit difference never turns an evaluated lambda into NA.
+  cv_pos <- vapply(lambda, function(l) {
+    i <- which.min(abs(cv$lambda - l))
+    if (length(i) == 1 && abs(cv$lambda[i] - l) <= 1e-8 * abs(l)) i else NA_integer_
+  }, integer(1))
   path <- list(alpha = alpha, lambda = lambda, cvm = cv$cvm[cv_pos], cvsd = cv$cvsd[cv_pos],
                n_vars = as.integer(unname(n_units_path)), lambda_min = cv$lambda.min, lambda_1se = cv$lambda.1se,
                beta = unname(beta), col_member = ctx$design$members[ctx$design$col_member[-1]],
@@ -1047,7 +1062,12 @@ vs_methods_run <- function(x) VS_METHODS[VS_METHODS %in% x$meta$settings$methods
 # Lambda as text with 3 significant digits, in exponent notation below VS_LAMBDA_EXPONENT_BELOW, so that a small
 # lambda never shows as 0.00 (tam#41636 section 6.5). sprintf, not format(), so that options(scipen) has no effect.
 vs_format_lambda <- function(lambda) {
-  ifelse(lambda < VS_LAMBDA_EXPONENT_BELOW, sprintf("%.2e", lambda), sprintf("%.3g", lambda))
+  small <- lambda < VS_LAMBDA_EXPONENT_BELOW
+  ret <- ifelse(small, sprintf("%.2e", lambda), sprintf("%.3g", lambda))
+  # "%.3g" switches to exponent notation from 1000 (1.5e+04 at 15000, 1e+03 at 1000); a large lambda is shown as a whole number.
+  big <- !small & !is.na(lambda) & grepl("e+", ret, fixed = TRUE)
+  ret[big] <- sprintf("%.0f", signif(lambda[big], 3))
+  ret
 }
 
 vs_empty_step_history <- function() {
@@ -1100,7 +1120,7 @@ vs_tidy_selection_process <- function(x) {
                    Termination = if (is.na(termination)) NA_character_ else unname(VS_TERMINATION_LABELS[termination]),
                    direction = if (stepwise) x$meta$settings$stepwise_direction else NA_character_,
                    alpha = if (stepwise) NA_real_ else if (method == "lasso") 1 else x$meta$settings$enet_alpha,
-                   n_steps = if (stepwise && !is.null(rec$history)) nrow(rec$history) - 1L else NA_integer_,
+                   n_steps = if (stepwise && ok && !is.null(rec$history)) nrow(rec$history) - 1L else NA_integer_,
                    lambda_min = if (is.null(path)) NA_real_ else path$lambda_min,
                    lambda_1se = if (is.null(path)) NA_real_ else path$lambda_1se,
                    log_lambda_min = if (is.null(path)) NA_real_ else log(path$lambda_min),
@@ -1268,15 +1288,15 @@ vs_tidy_refit_coefficients <- function(x) {
   logistic <- x$meta$regression_type == "logistic"
   cands <- unname(x$candidates)
   blocks <- lapply(seq_along(cands), function(k) {
-    c <- cands[[k]]
+    cand <- cands[[k]]
     raw <- rep(NA_real_, nrow(terms))
     reason <- rep(NA_character_, nrow(terms))
-    if (c$status == "failed") {
+    if (cand$status == "failed") {
       state <- rep("unavailable", nrow(terms))
       reason[] <- "candidate_failed"
     } else {
-      selected <- labels$variable_name %in% c$selected
-      est <- c$coefficients$estimate[match(term_key, key(c$coefficients$member, c$coefficients$level))]
+      selected <- labels$variable_name %in% cand$selected
+      est <- cand$coefficients$estimate[match(term_key, key(cand$coefficients$member, cand$coefficients$level))]
       state <- ifelse(selected, "estimated", "not_selected")
       reason[selected & is.na(est)] <- "na_coefficient"
       reason[selected & !is.na(est) & !is.finite(est)] <- "non_finite"
@@ -1286,7 +1306,7 @@ vs_tidy_refit_coefficients <- function(x) {
     odds <- if (logistic) exp(raw) else rep(NA_real_, nrow(terms))
     reason[state == "estimated" & logistic & !is.finite(odds)] <- "odds_ratio_non_finite"
     odds[!is.finite(odds)] <- NA_real_
-    tibble::tibble(candidate = c$id, Model = c$label, family = unname(VS_CANDIDATE_FAMILIES[c$id]), display_order = k,
+    tibble::tibble(candidate = cand$id, Model = cand$label, family = unname(VS_CANDIDATE_FAMILIES[cand$id]), display_order = k,
                    variable_id = labels$variable_id, variable_name = labels$variable_name,
                    term_index = seq_len(nrow(terms)), term_id = labels$term_id, term_label = labels$term_label,
                    level_label = labels$level_label, reference_level = terms$reference_level,

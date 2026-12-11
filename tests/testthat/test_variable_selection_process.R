@@ -619,3 +619,18 @@ test_that("a failed glmnet selection is a failed section with its reason and no 
   rc <- res %>% tidy_rowwise(model, type = "refit_coefficients")
   expect_true(all(rc$coefficient_state[rc$candidate == "lasso_min"] == "unavailable"))
 })
+
+test_that("vs_format_lambda: a large lambda is a whole number, not exponent notation", {
+  expect_equal(exploratory:::vs_format_lambda(c(1000, 15000, 123456, 999)), c("1000", "15000", "123000", "999"))
+})
+
+test_that("vs_design: reference level and levels are those of the training rows (same as vs_training_terms)", {
+  df <- data.frame(y = c(1, 2, 3, 4, 5, 6, 7, 8), g = c("a", "b", "c", "b", "c", "b", "c", "a"),
+                   stringsAsFactors = FALSE)
+  train_ids <- c(2, 3, 4, 5, 6, 7) # "a" appears only in the test rows 1 and 8
+  units <- list(list(variable = "g", members = "g"))
+  d <- exploratory:::vs_design(df, "y", units, train_ids)
+  expect_equal(d$col_level, c(NA, "c"))
+  expect_equal(colnames(d$x), c("(Intercept)", "gc"))
+  expect_equal(unname(d$x[train_ids, "gc"]), as.numeric(df$g[train_ids] == "c"))
+})
