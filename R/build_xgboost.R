@@ -1256,6 +1256,8 @@ exp_xgboost <- function(df,
     selected_cols <- orig_selected_cols
   }
   feature_sources <- capture_feature_sources(df, features, target_col)
+  # NULL keeps the original date part names; Auto Fit's split asks for the short ones (R/date_part_names.R).
+  date_part_names <- model_date_part_names(prepared_input$short_date_part_names, df, selected_cols)
 
   grouped_cols <- grouped_by(df)
 
@@ -1335,7 +1337,7 @@ exp_xgboost <- function(df,
       # so the split picks the rows it picks on the data this function received.
       marked <- mark_split_test_rows(df, split, test_rate, seed, clean_target_col, split_key$key_col)
       df <- marked$df
-      clean_df_ret <- cleanup_df_per_group(df, clean_target_col, sample_size, clean_cols, name_map, predictor_n, filter_numeric_na=FALSE, convert_logical=FALSE, keep_na_cols=feature_na_cols)
+      clean_df_ret <- cleanup_df_per_group(df, clean_target_col, sample_size, clean_cols, name_map, predictor_n, filter_numeric_na=FALSE, convert_logical=FALSE, keep_na_cols=feature_na_cols, date_part_names=date_part_names)
       if (is.null(clean_df_ret)) {
         return(NULL) # skip this group
       }
@@ -1362,7 +1364,8 @@ exp_xgboost <- function(df,
       test_index <- marked_test_index(source_data, marked$flag_col, test_rate, test_split_type, clean_target_col)
       source_data <- drop_split_key(source_data, marked$flag_col)
       # Fit the feature spec on the training rows only, before SMOTE and training.
-      feature_ret <- add_feature_columns(feature_sources, source_data, test_index, feature_rows$row_col, c_cols, name_map, seed)
+      feature_ret <- add_feature_columns(feature_sources, source_data, test_index, feature_rows$row_col, c_cols, name_map, seed,
+                                         date_part_names = date_part_names)
       source_data <- feature_ret$source_data
       c_cols <- feature_ret$c_cols
       name_map <- feature_ret$name_map
@@ -1595,6 +1598,7 @@ exp_xgboost <- function(df,
       # these attributes are used in tidy of randomForest
       model$score_only <- score_only # Tells the tidiers that importance and partial dependence were skipped.
       model$feature_spec_state <- feature_ret$state # NULL without features. Re-applied by augment on new data.
+      model$date_part_columns <- date_part_names # NULL with the original names. add_model_date_parts() makes them on new data.
       model$classification_type <- classification_type
       model$orig_levels <- orig_levels
       model$terms_mapping <- names(name_map)

@@ -521,7 +521,8 @@ auto_fit_tidy_features <- function(x, language = "en") {
     at <- match(spec$name, fitted_names)
     cols <- if (!is.na(at)) feature_importance_columns(fitted[[at]])
             else if (!is.null(selection$output_columns[[spec$name]])) selection$output_columns[[spec$name]]
-            else if (spec$kind == "date_parts") paste0(spec$source, DATE_PART_SUFFIXES)
+            # Neither the winner nor a selection fold fitted it: either naming rule (one result has one of them).
+            else if (spec$kind == "date_parts") c(paste0(spec$source, DATE_PART_SHORT_SUFFIXES), legacy_date_part_columns(spec$source))
             else spec$name
     imp <- importance_of(cols)
     # The fitted description (training rows, smoothing) is the engine's English text; the Japanese

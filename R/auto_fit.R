@@ -224,7 +224,9 @@ exp_auto_fit <- function(df,
                    rows_missing_target = min(nrow(df), max_nrow) - nrow(prepared), # Rows left after sampling that had no target.
                    rows_with_missing_numeric = auto_fit_rows_with_missing_numeric(train_data, predictor_cols),
                    date_predictors = auto_fit_date_predictors(df, predictor_cols),
-                   datetime_predictors = auto_fit_datetime_predictors(df, predictor_cols))
+                   datetime_predictors = auto_fit_datetime_predictors(df, predictor_cols),
+                   # Every fit names date parts with the short rule (R/date_part_names.R); recipes replay it.
+                   date_part_names = DATE_PART_NAMES_SHORT)
   if (nrow(leaderboard) > 0) {
     leaderboard$holdout_score <- NA_real_
     leaderboard$holdout_score[winner_index] <- winner$score
@@ -477,6 +479,7 @@ auto_fit_model_function <- function(model_name) {
 }
 
 auto_fit_model_args <- function(model_name, params, feature_state, split, seed) {
+  if (is.list(split)) split[[DATE_PART_NAMES_SPLIT_FIELD]] <- DATE_PART_NAMES_SHORT # Short date part names (tam#41427).
   args <- c(params, list(seed = seed, split = split, score_only = TRUE,
                          features = feature_state))
   if (model_name %in% c("xgboost", "lightgbm")) {

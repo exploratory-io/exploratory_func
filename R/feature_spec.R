@@ -20,11 +20,6 @@
 
 FEATURE_SPEC_KINDS <- c("missing_flag", "frequency_encoding", "target_encoding", "date_parts")
 
-# Name suffixes of the columns the model preprocessing makes from a date or date-time column
-# (preprocess_regression_data_after_sample in R/build_lm.R; _hour only for date-time). Variable
-# importance names them <source><suffix>.
-DATE_PART_SUFFIXES <- c("_abs_time", "_w_", "_day_of_month", "_day_of_year", "_m_", "_year", "_hour")
-
 #' How date parts of a column are made (preprocess_regression_data_after_sample): the date as a number
 #' (_abs_time), year, month, day, day of week and day of year, plus the hour for a date-time column.
 #' @param datetime TRUE for a date-time source, FALSE for a date, NA when it is not known (a state made
@@ -42,10 +37,12 @@ date_parts_description <- function(datetime) {
 }
 
 #' The predictor names one learned feature shows in variable importance: its own output
-#' columns, or for date_parts the columns the model preprocessing makes from its source.
+#' columns, or for date_parts the columns the model preprocessing makes from its source: the
+#' names add_feature_columns() recorded, or the original names for a state made before them.
 #' @noRd
 feature_importance_columns <- function(feature) {
-  if (feature$kind == "date_parts") paste0(feature$source, DATE_PART_SUFFIXES) else feature$output_columns
+  if (feature$kind != "date_parts") return(feature$output_columns)
+  if (!is.null(feature$learned$columns)) unname(feature$learned$columns) else unname(legacy_date_part_columns(feature$source))
 }
 
 FEATURE_SPEC_DEFAULT_PARAMS <- list(
@@ -471,10 +468,12 @@ feature_keep_na_cols <- function(sources, name_map) {
 #' @param row_col The row column from attach_feature_rows().
 #' @param c_cols,name_map The cleaned predictors and the original-to-cleaned name map.
 #' @param seed Seed for the inner folds of target encoding.
+#' @param date_part_names NULL, or the short date part names (date_part_short_names()); a date_parts
+#'   feature then records its source's names as learned$columns.
 #' @return list(source_data (row column dropped, feature columns added, missing_flag
 #'   sources filled), c_cols, name_map, state (NULL without features)).
 #' @noRd
-add_feature_columns <- function(sources, source_data, test_index, row_col, c_cols, name_map, seed) {
+add_feature_columns <- function(sources, source_data, test_index, row_col, c_cols, name_map, seed, date_part_names = NULL) {
   if (is.null(sources)) {
     return(list(source_data = source_data, c_cols = c_cols, name_map = name_map, state = NULL))
   }
@@ -487,6 +486,10 @@ add_feature_columns <- function(sources, source_data, test_index, row_col, c_col
   df_fit <- sources$data[train_rows, , drop = FALSE]
   df_fit[[sources$target_col]] <- sources$target[train_rows]
   state <- fit_feature_spec(sources$features, df_fit, sources$target_col, seed = seed)
+  for (i in seq_along(state$features)) {
+    f <- state$features[[i]]
+    if (f$kind == "date_parts" && !is.null(date_part_names[[f$source]])) state$features[[i]]$learned$columns <- date_part_names[[f$source]]
+  }
   out_cols <- feature_spec_output_columns(state)
   clash <- intersect(out_cols, sources$all_cols)
   if (length(clash) > 0) stop("feature column name already exists in the data: ", paste(clash, collapse = ", "))
@@ -522,10 +525,12 @@ feature_spec_output_columns <- function(state) {
 }
 
 #' Apply a model's stored feature spec to new data, as augment() does before it
-#' selects the predictors. Feature columns are numeric, as in training. Returns df
-#' unchanged when the model has no feature spec.
+#' selects the predictors. Feature columns are numeric, as in training. The date parts
+#' the model learned from are added first (add_model_date_parts). Returns df unchanged
+#' when the model has neither.
 #' @noRd
 apply_model_feature_spec <- function(model, df) {
+  df <- add_model_date_parts(model, df)
   state <- model$feature_spec_state
   if (is.null(state)) {
     return(df)

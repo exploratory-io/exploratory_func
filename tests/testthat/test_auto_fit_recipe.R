@@ -105,7 +105,7 @@ test_that("auto_fit_recipe_args returns the contract's JSON with full-digit numb
       expect_identical(as.numeric(recipe$args[[key]]), as.numeric(engine$params[[key]]))
     }
     expect_equal(recipe$split, list(method = "random", test_rate = 0.25, seed = 7,
-                                    prepare = list(max_nrow = 200, seed = 7)))
+                                    prepare = list(max_nrow = 200, seed = 7), date_part_names = "short"))
     expect_equal(recipe$expected$metric, "rmse")
     expect_equal(recipe$expected$column, "root_mean_square_error")
     if (candidate == winner) {
