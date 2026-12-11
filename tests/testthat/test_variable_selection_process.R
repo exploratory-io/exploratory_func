@@ -70,7 +70,7 @@ REFIT_COLS <- c(candidate = "character", Model = "character", family = "characte
                 variable_id = "integer", variable_name = "character", term_index = "integer", term_id = "character",
                 term_label = "character", level_label = "character", reference_level = "character",
                 coef_rank = "integer", standardized_coef = "numeric", raw_coef = "numeric", odds_ratio = "numeric",
-                coefficient_state = "character", unavailable_reason = "character", is_fixed = "logical")
+                coefficient_state = "character", reason_code = "character", is_fixed = "logical")
 
 lin_df <- p_linear_data()
 lin_res <- exp_variable_selection(lin_df, y, x1, x2, x3, n1, n2, grp, always_include = "x3",
@@ -269,18 +269,19 @@ test_that("lambda_table: two rules per method, display columns by regression typ
   expect_equal(t[["log(Lambda)"]][1:2], log(c(cv$lambda.min, cv$lambda.1se)))
   expect_equal(t[["Internal CV MSE"]][1], cv$cvm[cv$lambda == cv$lambda.min])
   expect_equal(t[["Internal CV Standard Error"]][2], cv$cvsd[cv$lambda == cv$lambda.1se])
-  expect_equal(t$Lambda[1:2], vs_format_lambda(c(cv$lambda.min, cv$lambda.1se)))
+  expect_equal(t$Lambda[1:2], exploratory:::vs_format_lambda(c(cv$lambda.min, cv$lambda.1se)))
   cmp <- lin_res %>% tidy_rowwise(model, type = "model_comparison")
   for (id in t$candidate) {
     expect_equal(t[["Selected Variables"]][t$candidate == id], cmp$Variables[cmp$candidate == id])
   }
   tl <- log_res %>% tidy_rowwise(model, type = "lambda_table")
-  expect_true("Internal CV Deviance" %in% colnames(tl))
-  expect_false("Internal CV MSE" %in% colnames(tl))
+  expect_equal(colnames(tl), c("Rule", "Lambda", "log(Lambda)", "Selected Variables", "Internal CV Deviance",
+                               "Internal CV Standard Error", "method", "family", "rule_code", "candidate"))
+  expect_equal(unname(p_types(tl)), unname(p_types(t)))
 })
 
 test_that("vs_format_lambda: 3 significant digits, exponent below 0.001 (spec examples 0.0312 and 1.23e-04)", {
-  expect_equal(vs_format_lambda(c(0.0312, 1.23e-04, 0.08214, 2.345, 0.001, 0.000999)),
+  expect_equal(exploratory:::vs_format_lambda(c(0.0312, 1.23e-04, 0.08214, 2.345, 0.001, 0.000999)),
                c("0.0312", "1.23e-04", "0.0821", "2.35", "0.001", "9.99e-04"))
 })
 
@@ -298,6 +299,13 @@ test_that("Lambda Min equal to Lambda 1-SE with a 0-variable path: both rules ar
   expect_equal(t[["Selected Variables"]], c(0L, 0L))
   lmx <- res %>% tidy_rowwise(model, type = "lambda_metrics")
   expect_equal(which(lmx$is_lambda_min), which(lmx$is_lambda_1se))
+  # The 0-variable Lasso candidates refit an intercept-only model: every term is Not Selected with NA values.
+  rc <- res %>% tidy_rowwise(model, type = "refit_coefficients")
+  for (id in c("lasso_min", "lasso_1se")) {
+    s <- rc[rc$candidate == id, ]
+    expect_true(all(s$coefficient_state == "not_selected"), info = id)
+    expect_true(all(is.na(s$raw_coef) & is.na(s$standardized_coef) & is.na(s$reason_code)), info = id)
+  }
 })
 
 test_that("regularization_path: standardized path from the glmnet betas, top 20 by |coef| at Lambda Min", {
@@ -355,7 +363,8 @@ test_that("regularization_path: more than 20 terms keeps the full path and flags
   expect_equal(at_min$variable_name[expected][1:20], at_min$variable_name[at_min$is_shown][order(at_min$path_rank[at_min$is_shown])])
   # Zero coefficients at Lambda Min tie; the earlier column wins.
   zero <- at_min[at_min$standardized_coef == 0, ]
-  if (nrow(zero) > 1) expect_true(all(diff(zero$path_rank[order(zero$variable_id)]) > 0))
+  expect_true(nrow(zero) > 1)
+  expect_true(all(diff(zero$path_rank[order(zero$variable_id)]) > 0))
   # The variable count still comes from all 26 terms.
   lmx <- res %>% tidy_rowwise(model, type = "lambda_metrics")
   beta <- as.matrix(cv$glmnet.fit$beta)
@@ -433,9 +442,11 @@ test_that("refit_coefficients (logistic): log-odds scaled by SD(x) only; odds ra
 
 test_that("coefficient_table: long display table in the pivot order with status labels; no Odds Ratio for linear", {
   ct <- lin_res %>% tidy_rowwise(model, type = "coefficient_table")
-  expect_equal(colnames(ct), c("Variable", "Term / Level", "Reference Level", "Model", "Standardized Coefficient",
-                               "Coefficient", "Status", "candidate", "term_id", "coefficient_state",
-                               "unavailable_reason", "is_fixed", "coef_rank"))
+  expect_equal(p_types(ct), c(Variable = "character", `Term / Level` = "character", `Reference Level` = "character",
+                              Model = "character", `Standardized Coefficient` = "numeric", Coefficient = "numeric",
+                              Status = "character", candidate = "character", term_id = "character",
+                              coefficient_state = "character", reason_code = "character", is_fixed = "logical",
+                              coef_rank = "integer"))
   rc <- lin_res %>% tidy_rowwise(model, type = "refit_coefficients")
   expect_equal(ct$term_id, rc$term_id)
   expect_equal(ct$candidate, rc$candidate)
@@ -452,7 +463,7 @@ test_that("refit_coefficients: a failed candidate is Unavailable; a date-aliased
   full <- rc[rc$candidate == "full", ]
   expect_equal(p_cand(p_model(res), "full")$status, "failed")
   expect_true(all(full$coefficient_state == "unavailable"))
-  expect_true(all(full$unavailable_reason == "candidate_failed"))
+  expect_true(all(full$reason_code == "candidate_failed"))
   expect_true(all(is.na(full$raw_coef) & is.na(full$standardized_coef)))
   # A failed candidate's terms are never charted, so their max |coef| does not lift a term.
   expect_true(all(rc$coefficient_state[rc$candidate == "step_bic"] != "unavailable"))
@@ -468,7 +479,7 @@ test_that("refit_coefficients: a failed candidate is Unavailable; a date-aliased
   full <- rc[rc$candidate == "full", ]
   na_terms <- full[full$coefficient_state == "unavailable", ]
   expect_true(nrow(na_terms) >= 1)
-  expect_true(all(na_terms$unavailable_reason == "na_coefficient"))
+  expect_true(all(na_terms$reason_code == "na_coefficient"))
   expect_true(all(na_terms$variable_name == "order_date"))
   expect_equal(full$coefficient_state[full$variable_name == "x1"], "estimated")
   # Each derived part is its own term labelled with its derived name; the variable is the Date column.
@@ -532,4 +543,79 @@ test_that("stress, multibyte and Date names flow through history, path and coeff
   date_rows <- h[h$variable_name %in% "契約日", ]
   expect_true(nrow(date_rows) >= 1)
   expect_true(all(date_rows$term_label != "契約日"))
+})
+
+test_that("step_history: Backward and Both remove rows reproduce extractAIC; the remove path is exercised", {
+  d <- p_linear_data(n = 200, seed = 3)
+  d$grp <- NULL
+  for (direction in c("backward", "both")) {
+    res <- exp_variable_selection(d, y, x1, x2, x3, n1, n2, methods = c("step_aic", "step_bic"),
+                                  stepwise_direction = direction)
+    m <- p_model(res)
+    h <- res %>% tidy_rowwise(model, type = "step_history")
+    train <- p_train(m)
+    for (id in c("step_aic", "step_bic")) {
+      s <- h[h$candidate == id, ]
+      expect_equal(s$direction, rep(direction, nrow(s)))
+      expect_equal(s$n_selected[1], 5L)
+      expect_true(any(s$operation == "remove"), info = paste(direction, id))
+      vars <- m$units$variable
+      k <- if (id == "step_aic") 2 else log(nrow(train))
+      for (i in seq_len(nrow(s))) {
+        if (s$operation[i] == "add") vars <- c(vars, s$variable_name[i])
+        if (s$operation[i] == "remove") vars <- setdiff(vars, s$variable_name[i])
+        rhs <- if (length(vars) == 0) "1" else paste0("`", p_members(m, vars), "`", collapse = " + ")
+        fit <- stats::lm(stats::as.formula(paste0("`", m$meta$target_col, "` ~ ", rhs)), data = train)
+        expect_equal(s$criterion_value[i], stats::extractAIC(fit, k = k)[2], tolerance = 1e-8)
+        expect_equal(s$n_selected[i], length(vars))
+      }
+      expect_setequal(vars, p_cand(m, id)$selected)
+    }
+  }
+})
+
+test_that("every candidate failing: all seven types render; coefficients Unavailable, terms in column order", {
+  d <- p_linear_data()
+  d$x1_copy <- d$x1
+  res <- exp_variable_selection(d, y, x1, x1_copy, always_include = c("x1", "x1_copy"),
+                                methods = c("step_bic", "lasso", "enet"))
+  m <- p_model(res)
+  expect_true(all(vapply(m$candidates, function(c) c$status, "") == "failed"))
+  for (type in c("step_history", "selection_process", "regularization_path", "lambda_metrics", "lambda_table",
+                 "refit_coefficients", "coefficient_table")) {
+    expect_error(res %>% tidy_rowwise(model, type = type), NA, info = type)
+  }
+  rc <- res %>% tidy_rowwise(model, type = "refit_coefficients")
+  expect_equal(p_types(rc), REFIT_COLS)
+  expect_true(all(rc$coefficient_state == "unavailable" & rc$reason_code == "candidate_failed"))
+  expect_equal(rc$coef_rank, rc$term_index)
+})
+
+test_that("a single design column (glmnet padding) gives a 1-term path", {
+  set.seed(71)
+  d <- tibble::tibble(x1 = rnorm(150))
+  d$y <- 2 * d$x1 + rnorm(150)
+  res <- exp_variable_selection(d, y, x1, methods = "lasso")
+  p <- res %>% tidy_rowwise(model, type = "selection_process")
+  expect_equal(p$n_path_terms, 1L)
+  rp <- res %>% tidy_rowwise(model, type = "regularization_path")
+  expect_equal(unique(rp$term_id), "x1")
+  # glmnet itself needs 2 columns, so the engine pads a zero column; it never reaches the outputs.
+  expect_equal(nrow(rp), length(p_cand(p_model(res), "lasso_min")$path$lambda))
+  expect_true(nrow(rp) > 1)
+  expect_equal(nrow(p_cand(p_model(res), "lasso_min")$path$beta), 1L)
+})
+
+test_that("a failed glmnet selection is a failed section with its reason and no path rows", {
+  testthat::local_mocked_bindings(vs_glmnet_select = function(...) stop("glmnet did not converge"))
+  res <- exp_variable_selection(p_linear_data(), y, x1, x2, n1, methods = c("step_bic", "lasso"))
+  p <- res %>% tidy_rowwise(model, type = "selection_process")
+  expect_equal(p$status, c("ok", "failed"))
+  expect_equal(p$reason_code[2], "selection_failed")
+  expect_match(p$reason[2], "glmnet did not converge")
+  expect_true(is.na(p$termination_code[2]))
+  expect_equal(nrow(res %>% tidy_rowwise(model, type = "lambda_metrics")), 0)
+  expect_equal(nrow(res %>% tidy_rowwise(model, type = "lambda_table")), 0)
+  rc <- res %>% tidy_rowwise(model, type = "refit_coefficients")
+  expect_true(all(rc$coefficient_state[rc$candidate == "lasso_min"] == "unavailable"))
 })

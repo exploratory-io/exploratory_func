@@ -539,12 +539,13 @@ vs_glmnet_select <- function(ctx, x, y, alpha, foldid) {
 vs_refit_cached <- function(ctx, key, units, train_rows, pred_rows) {
   cache_key <- paste0(key, "|", paste(sort(units), collapse = ","))
   if (!is.null(ctx$cache[[cache_key]])) return(ctx$cache[[cache_key]])
-  ret <- vs_refit(ctx, units, train_rows, pred_rows)
+  ret <- vs_refit(ctx, units, train_rows, pred_rows, keep_coefs = key == "train")
   assign(cache_key, ret, envir = ctx$cache)
   ret
 }
 
-vs_refit <- function(ctx, units, train_rows, pred_rows) {
+# keep_coefs: keep the coefficient table (only the full-training refit's is reported).
+vs_refit <- function(ctx, units, train_rows, pred_rows, keep_coefs = FALSE) {
   cols <- unlist(lapply(ctx$units[units], function(u) u$members))
   rhs <- if (length(cols) == 0) "1" else paste0("`", cols, "`", collapse = " + ")
   fml <- stats::as.formula(paste0("`", ctx$target, "` ~ ", rhs))
@@ -599,7 +600,7 @@ vs_refit <- function(ctx, units, train_rows, pred_rows) {
   list(error = NULL, pred = pred, rank_deficient = rank_deficient, date_aliased = date_aliased, dependency = dependency,
        separation = any(grepl("fitted probabilities numerically 0 or 1", warnings)),
        not_converged = ctx$regression_type == "logistic" && !isTRUE(fit$converged),
-       coefs = vs_coef_table(fit, cols))
+       coefs = if (keep_coefs) vs_coef_table(fit, cols) else NULL)
 }
 
 # Coefficients of a refit lm / glm without the intercept: member column, category level (NA for a numeric member)
@@ -1253,7 +1254,9 @@ vs_training_terms <- function(x) {
 }
 
 # Refit coefficients of every candidate x every term (tam#41636 section 2.6 refit_coefficients). Not Selected and
-# Unavailable terms have NA values; a failed candidate is Unavailable throughout. Rows: terms by the largest
+# Unavailable terms have NA values; a failed candidate is Unavailable throughout. reason_code says why a value is
+# NA: candidate_failed, na_coefficient, non_finite, or odds_ratio_non_finite (the coefficient is estimated but its
+# exponent overflows). Rows: terms by the largest
 # |standardized coefficient| over the candidates (ties and all-NA terms in term order), candidates in display
 # order within a term (coef_rank, display_order).
 vs_tidy_refit_coefficients <- function(x) {
@@ -1281,13 +1284,14 @@ vs_tidy_refit_coefficients <- function(x) {
       raw[state == "estimated"] <- est[state == "estimated"]
     }
     odds <- if (logistic) exp(raw) else rep(NA_real_, nrow(terms))
+    reason[state == "estimated" & logistic & !is.finite(odds)] <- "odds_ratio_non_finite"
     odds[!is.finite(odds)] <- NA_real_
     tibble::tibble(candidate = c$id, Model = c$label, family = unname(VS_CANDIDATE_FAMILIES[c$id]), display_order = k,
                    variable_id = labels$variable_id, variable_name = labels$variable_name,
                    term_index = seq_len(nrow(terms)), term_id = labels$term_id, term_label = labels$term_label,
                    level_label = labels$level_label, reference_level = terms$reference_level,
                    standardized_coef = raw * scale, raw_coef = raw, odds_ratio = odds, coefficient_state = state,
-                   unavailable_reason = reason, is_fixed = labels$is_fixed)
+                   reason_code = reason, is_fixed = labels$is_fixed)
   })
   ret <- dplyr::bind_rows(blocks)
   if (nrow(terms) == 0 || nrow(ret) == 0) {
@@ -1296,7 +1300,7 @@ vs_tidy_refit_coefficients <- function(x) {
                           term_index = integer(0), term_id = character(0), term_label = character(0),
                           level_label = character(0), reference_level = character(0), standardized_coef = numeric(0),
                           raw_coef = numeric(0), odds_ratio = numeric(0), coefficient_state = character(0),
-                          unavailable_reason = character(0), is_fixed = logical(0))
+                          reason_code = character(0), is_fixed = logical(0))
   }
   by_term <- split(abs(ret$standardized_coef), factor(ret$term_index, levels = seq_len(nrow(terms))))
   max_abs <- vapply(by_term, function(v) if (all(is.na(v))) NA_real_ else max(v, na.rm = TRUE), numeric(1))
@@ -1307,7 +1311,7 @@ vs_tidy_refit_coefficients <- function(x) {
   ret <- ret[order(ret$coef_rank, ret$display_order), , drop = FALSE]
   ret[, c("candidate", "Model", "family", "display_order", "variable_id", "variable_name", "term_index", "term_id",
           "term_label", "level_label", "reference_level", "coef_rank", "standardized_coef", "raw_coef", "odds_ratio",
-          "coefficient_state", "unavailable_reason", "is_fixed")]
+          "coefficient_state", "reason_code", "is_fixed")]
 }
 
 # Coefficient detail table (tam#41636 section 7.1 Viz 2): display columns in the spec order, Odds Ratio for
@@ -1318,7 +1322,7 @@ vs_tidy_coefficient_table <- function(x) {
                         Model = rc$Model, `Standardized Coefficient` = rc$standardized_coef, Coefficient = rc$raw_coef,
                         `Odds Ratio` = rc$odds_ratio, Status = unname(VS_COEF_STATE_LABELS[rc$coefficient_state]),
                         candidate = rc$candidate, term_id = rc$term_id, coefficient_state = rc$coefficient_state,
-                        unavailable_reason = rc$unavailable_reason, is_fixed = rc$is_fixed, coef_rank = rc$coef_rank)
+                        reason_code = rc$reason_code, is_fixed = rc$is_fixed, coef_rank = rc$coef_rank)
   if (x$meta$regression_type != "logistic") ret$`Odds Ratio` <- NULL
   ret
 }
