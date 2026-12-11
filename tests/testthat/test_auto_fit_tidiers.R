@@ -573,6 +573,20 @@ test_that("winner_metrics: a result without the per-fold report metrics keeps th
   expect_equal(nrow(expect_report_columns(x, "winner_metrics")), 0)
 })
 
+test_that("winner_metrics: an F1 undefined only because nothing was predicted positive is 0, as the score's", {
+  x <- TIDIER_RESULTS$logical
+  x$winner$model_metrics[["F1 Score"]][x$winner$model_metrics[["Data Type"]] == "Test"] <- NaN
+  x$winner_recipe$cv_model_metrics[["F1 Score"]][[1]] <- NaN
+  folds <- x$winner_recipe$cv_model_metrics[["F1 Score"]]
+  out <- tidy_auto_fit(x, type = "winner_metrics", pretty.name = FALSE)
+  expect_identical(out$test[out$metric == "f_score"], 0)
+  expect_equal(out$cv_mean[out$metric == "f_score"], mean(c(0, folds[-1])))
+  # A fold without any positive row keeps it undefined.
+  x$winner_recipe$cv_model_metrics[["Rows (TRUE)"]][[1]] <- 0L
+  out <- tidy_auto_fit(x, type = "winner_metrics", pretty.name = FALSE)
+  expect_equal(out$cv_mean[out$metric == "f_score"], mean(folds[-1]))
+})
+
 test_that("cv_model_metrics: kept for the winner, and only for a candidate that could still win", {
   for (target_type in names(TIDIER_RESULTS)) {
     x <- TIDIER_RESULTS[[target_type]]

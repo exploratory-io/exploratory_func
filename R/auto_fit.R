@@ -695,10 +695,12 @@ auto_fit_order_model_metrics <- function(evaluation) {
 #' overstates the model and leaves the SD undefined. F1 stays undefined when the fold has no
 #' positive row at all (recall is undefined too).
 #' @noRd
-auto_fit_fill_undefined_f1 <- function(evaluation) {
-  if (!all(c("f_score", "n_true") %in% names(evaluation))) return(evaluation)
-  undefined <- is.na(evaluation$f_score) & evaluation$n_true %in% seq_len(max(evaluation$n_true, 0L, na.rm = TRUE))
-  evaluation$f_score[undefined] <- 0
+#' @param f_col,n_col The F1 and positive-row-count columns: raw names, or the Model Metrics names.
+auto_fit_fill_undefined_f1 <- function(evaluation, f_col = "f_score", n_col = "n_true") {
+  if (!all(c(f_col, n_col) %in% names(evaluation))) return(evaluation)
+  n_true <- evaluation[[n_col]]
+  undefined <- is.na(evaluation[[f_col]]) & n_true %in% seq_len(max(n_true, 0L, na.rm = TRUE))
+  evaluation[[f_col]][undefined] <- 0
   evaluation
 }
 

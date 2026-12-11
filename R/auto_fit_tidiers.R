@@ -614,6 +614,10 @@ auto_fit_tidy_winner_metrics <- function(x, pretty.name, language = "en") {
   if (!is.null(test) && nrow(test) > 0) test <- test[test[["Data Type"]] %in% "Test", , drop = FALSE]
   cv <- x$winner_recipe$cv_model_metrics
   if (is.null(cv) || nrow(cv) == 0) cv <- auto_fit_cv_metrics_as_model_metrics(x$winner_recipe$cv_metrics)
+  # A fold or a holdout with positive rows but none predicted positive has an F1 of 0, as the score has.
+  fill_f1 <- function(df) if (is.null(df)) df else auto_fit_fill_undefined_f1(df, "F1 Score", "Rows (TRUE)")
+  test <- fill_f1(test)
+  cv <- fill_f1(cv)
   source <- if (!is.null(test) && nrow(test) > 0) test else cv
   if (is.null(source) || nrow(source) == 0) return(empty)
   counts <- c("Data Type", "Rows", "Rows (TRUE)", "Rows (FALSE)")
