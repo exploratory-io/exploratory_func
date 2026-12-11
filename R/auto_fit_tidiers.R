@@ -11,8 +11,8 @@
 
 AUTO_FIT_TIDY_TYPES <- c("leaderboard", "recipe", "model_best", "history", "fold_scores",
                          "features", "feature_effect", "winner_importance", "winner_params",
-                         "winner_metrics", "winner_model_metrics", "settings", "target_distribution", "checks",
-                         "summary_numbers")
+                         "winner_metrics", "winner_model_metrics", "settings", "target_distribution", "target_statistics",
+                         "checks", "summary_numbers")
 AUTO_FIT_LANGUAGES <- c("en", "ja")
 
 # Raw name -> pretty name, in output order, per type.
@@ -39,6 +39,8 @@ AUTO_FIT_TIDY_COLUMNS <- list(
                      test = "Test"),
   settings = c(item = "Item", value = "Value"),
   target_distribution = c(category = "Category", data_type = "Data Type", rows = "Rows", ratio = "Ratio"),
+  target_statistics = c(data_type = "Data Type", mean = "Mean", median = "Median", sd = "Standard Deviation",
+                        rows = "Rows"),
   checks = c(check = "Check", result = "Result", message = "Message"),
   summary_numbers = c(key = "Key", label = "Label", value = "Value", value_text = "Value Text")
 )
@@ -51,14 +53,6 @@ AUTO_FIT_METRIC_LABELS <- c(rmse = "RMSE", mae = "MAE", r2 = "R Squared", auc = 
                             accuracy = "Accuracy", aucpr = "PR AUC", balanced_accuracy = "Balanced Accuracy",
                             macro_auc = "Macro AUC")
 
-# Columns of rf_evaluation_training_and_test, by the label winner_metrics shows.
-AUTO_FIT_EVALUATION_LABELS <- c(root_mean_square_error = "RMSE", mean_absolute_error = "MAE",
-                                r_squared = "R Squared", auc = "AUC", f_score = "F1 Score",
-                                accuracy_rate = "Accuracy", misclassification_rate = "Misclassification Rate",
-                                precision = "Precision", recall = "Recall", pr_auc = "PR AUC",
-                                balanced_accuracy = "Balanced Accuracy", macro_auc = "Macro AUC",
-                                micro_f_score = "Micro F1 Score", macro_f_score = "Macro F1 Score",
-                                mean_absolute_percentage_error = "MAPE")
 # The winner_model_metrics columns (the model analytics' Model Metrics table): pretty name -> raw name.
 # The column set depends on the target type, so this is not an AUTO_FIT_TIDY_COLUMNS entry; a name
 # that is not here keeps its own text in both forms.
@@ -189,7 +183,7 @@ auto_fit_model_label <- function(model, language = "en") {
 #'   one-row model data frame whose model column holds one.
 #' @param type One of leaderboard, recipe, model_best, history, fold_scores, features,
 #'   feature_effect, winner_importance, winner_params, winner_metrics, winner_model_metrics, settings,
-#'   target_distribution, checks, summary_numbers.
+#'   target_distribution, target_statistics, checks, summary_numbers.
 #' @param pretty.name TRUE gives the report column names ("CV Score"); FALSE the raw field
 #'   names ("cv_score"). The leaderboard's hidden columns keep their raw names either way.
 #' @param top_n leaderboard and fold_scores: keep the candidates ranked 1 to top_n.
@@ -226,6 +220,7 @@ tidy_auto_fit <- function(x, type = "leaderboard", pretty.name = TRUE, top_n = N
     winner_model_metrics = auto_fit_tidy_winner_model_metrics(x, pretty.name, language),
     settings = auto_fit_tidy_settings(x, language, data_frame),
     target_distribution = auto_fit_tidy_target_distribution(x),
+    target_statistics = auto_fit_tidy_target_statistics(x),
     checks = auto_fit_tidy_checks(x, language),
     summary_numbers = auto_fit_tidy_summary_numbers(x, language)
   )
@@ -605,26 +600,53 @@ auto_fit_tidy_winner_params <- function(x, language = "en") {
   rows
 }
 
+#' The winner's metrics as cross validation mean +/- SD next to the test value (PRD 12.1): one row per
+#' metric of the Model Metrics table (winner_model_metrics, with its names), the run's metric first.
+#' Test is that table's Test row; CV is the same metric over the folds (recipe$cv_model_metrics). A
+#' result made before the folds kept every metric reads the fold scores' evaluation (cv_metrics), so a
+#' metric it lacks has no CV value.
+#' @noRd
 auto_fit_tidy_winner_metrics <- function(x, pretty.name, language = "en") {
   empty <- auto_fit_tidy_empty("winner_metrics", c("cv_mean", "cv_sd", "test"))
-  test <- x$winner$metrics
-  cv <- x$winner_recipe$cv_metrics
-  if (is.null(x$winner_recipe) || ((is.null(test) || nrow(test) == 0) && (is.null(cv) || nrow(cv) == 0))) return(empty)
+  if (is.null(x$winner_recipe)) return(empty)
+  test <- x$winner$model_metrics
+  if (is.null(test) || nrow(test) == 0) test <- auto_fit_test_row_as_model_metrics(x$winner$metrics)
+  if (!is.null(test) && nrow(test) > 0) test <- test[test[["Data Type"]] %in% "Test", , drop = FALSE]
+  cv <- x$winner_recipe$cv_model_metrics
+  if (is.null(cv) || nrow(cv) == 0) cv <- auto_fit_cv_metrics_as_model_metrics(x$winner_recipe$cv_metrics)
   source <- if (!is.null(test) && nrow(test) > 0) test else cv
-  cols <- names(source)[vapply(names(source), function(col) is.numeric(source[[col]]), logical(1))]
-  cols <- setdiff(cols, AUTO_FIT_EVALUATION_SKIP)
-  run_col <- AUTO_FIT_METRICS[[x$metric$name]]$column
+  if (is.null(source) || nrow(source) == 0) return(empty)
+  counts <- c("Data Type", "Rows", "Rows (TRUE)", "Rows (FALSE)")
+  cols <- setdiff(names(source)[vapply(names(source), function(col) is.numeric(source[[col]]), logical(1))], counts)
+  run_col <- auto_fit_model_metrics_name(AUTO_FIT_METRICS[[x$metric$name]]$column)
   cols <- c(intersect(run_col, cols), setdiff(cols, run_col)) # The run's metric first.
   value_of <- function(df, col, f) if (is.null(df) || nrow(df) == 0 || !col %in% names(df)) NA_real_ else f(df[[col]])
-  label <- function(col) if (pretty.name && col %in% names(AUTO_FIT_EVALUATION_LABELS)) auto_fit_tr(AUTO_FIT_EVALUATION_LABELS[[col]], language) else col
-  cv_mean <- vapply(cols, function(col) value_of(cv, col, function(v) mean(v, na.rm = TRUE)), numeric(1), USE.NAMES = FALSE)
+  cv_mean <- vapply(cols, function(col) value_of(cv, col, function(v) if (all(is.na(v))) NA_real_ else mean(v, na.rm = TRUE)), numeric(1), USE.NAMES = FALSE)
   cv_sd <- vapply(cols, function(col) value_of(cv, col, function(v) if (sum(!is.na(v)) > 1) stats::sd(v, na.rm = TRUE) else NA_real_), numeric(1), USE.NAMES = FALSE)
-  data.frame(metric = vapply(cols, label, character(1), USE.NAMES = FALSE),
+  lookup <- if (!pretty.name) AUTO_FIT_MODEL_METRICS_RAW else if (identical(language, "ja")) AUTO_FIT_MODEL_METRICS_JA else character(0)
+  data.frame(metric = vapply(cols, function(col) if (col %in% names(lookup)) lookup[[col]] else col, character(1), USE.NAMES = FALSE),
              cv_mean = cv_mean,
              cv_sd = cv_sd,
              test = vapply(cols, function(col) value_of(test, col, function(v) v[[1]]), numeric(1), USE.NAMES = FALSE),
              cv_mean_sd = auto_fit_mean_sd_text(cv_mean, cv_sd),
              stringsAsFactors = FALSE)
+}
+
+#' The Model Metrics name of an evaluation column ("auc" is "ROC AUC", "macro_auc" "Macro ROC AUC").
+#' @noRd
+auto_fit_model_metrics_name <- function(col) {
+  pretty_of <- c(stats::setNames(names(AUTO_FIT_MODEL_METRICS_RAW), AUTO_FIT_MODEL_METRICS_RAW),
+                 auc = "ROC AUC", macro_auc = "Macro ROC AUC")
+  if (length(col) == 1 && col %in% names(pretty_of)) pretty_of[[col]] else col
+}
+
+#' The fold scores' evaluation rows (raw names, cv_metrics of a 17.0.18 result) in Model Metrics names.
+#' @noRd
+auto_fit_cv_metrics_as_model_metrics <- function(cv) {
+  if (is.null(cv) || nrow(cv) == 0) return(NULL)
+  cv <- as.data.frame(cv, stringsAsFactors = FALSE)
+  names(cv) <- vapply(names(cv), auto_fit_model_metrics_name, character(1), USE.NAMES = FALSE)
+  cv
 }
 
 #' The winner's Model Metrics table, wide like the model analytics' (tam#41427): one row for Training
@@ -736,6 +758,13 @@ auto_fit_tidy_target_distribution <- function(x) {
   totals <- stats::ave(counts$rows, counts$data_type, FUN = function(v) sum(v, na.rm = TRUE))
   data.frame(category = counts$category, data_type = counts$data_type, rows = as.integer(counts$rows),
              ratio = ifelse(totals > 0, counts$rows / totals, NA_real_), stringsAsFactors = FALSE)
+}
+
+auto_fit_tidy_target_statistics <- function(x) {
+  stats <- x$target_statistics
+  if (is.null(stats) || nrow(stats) == 0) return(auto_fit_tidy_empty("target_statistics", c("mean", "median", "sd", "rows")))
+  data.frame(data_type = stats$data_type, mean = stats$mean, median = stats$median, sd = stats$sd,
+             rows = as.integer(stats$rows), stringsAsFactors = FALSE)
 }
 
 auto_fit_tidy_checks <- function(x, language = "en") {

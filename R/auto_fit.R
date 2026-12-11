@@ -41,7 +41,7 @@ AUTO_FIT_METRICS <- list(
   macro_auc = list(column = "macro_auc", target_types = "multiclass", higher_is_better = TRUE, report = TRUE)
 )
 # What a report_metrics evaluation adds to the default columns (renames aside): auto_fit_test_evaluation
-# drops all of them but the run's own column, so every run keeps the same winner_metrics rows.
+# drops all of them but the run's own column, so every run's cv_metrics has the same columns.
 AUTO_FIT_REPORT_ONLY_COLUMNS <- c("mean_absolute_error", "mean_error", "pr_auc", "average_precision",
                                   "balanced_accuracy", "specificity", "macro_roc_auc", "macro_pr_auc")
 # The report_metrics evaluation names these differently from the default one; the default name is kept.
@@ -189,7 +189,7 @@ exp_auto_fit <- function(df,
       }
       candidate_seed <- if (step == 0L) seed else seed + trial_number
       evaluated <- auto_fit_evaluate_candidate(run, model_name, params, specs, candidate_seed,
-                                               trial_number + 1L, kind)
+                                               trial_number + 1L, kind, auto_fit_best_cv_score(rows, metric))
       trial_number <- trial_number + 1L
       rows[[length(rows) + 1L]] <- evaluated$row
       recipes[[length(recipes) + 1L]] <- evaluated$recipe
@@ -252,7 +252,8 @@ exp_auto_fit <- function(df,
     # What tidy_auto_fit reads besides the above (tam#41427 R-8).
     settings = settings,
     selection = selection,
-    target_counts = auto_fit_target_counts(prepared, target_col, holdout_ids)
+    target_counts = auto_fit_target_counts(prepared, target_col, holdout_ids),
+    target_statistics = auto_fit_target_statistics(prepared, target_col, holdout_ids)
   )
   class(result) <- c("auto_fit_result", "list")
   result
@@ -733,13 +734,17 @@ auto_fit_macro_aucs <- function(target, test_prediction) {
 #' short, "ok" otherwise; elapsed_seconds is the candidate's own time.
 #' @param run The run context built in exp_auto_fit.
 #' @param candidate_index Position of this candidate in the recipes list.
+#' @param best_cv_score The best CV score of the earlier "ok" candidates (NA when none): a candidate
+#'   not worse than it could still win, so its folds also get the report's metrics.
 #' @return list(row = one leaderboard row, recipe).
 #' @noRd
-auto_fit_evaluate_candidate <- function(run, model_name, params, feature_specs, seed, candidate_index, kind) {
+auto_fit_evaluate_candidate <- function(run, model_name, params, feature_specs, seed, candidate_index, kind,
+                                        best_cv_score = NA_real_) {
   candidate_started <- Sys.time()
   scores <- numeric(0)
   rounds <- numeric(0)
-  fold_metrics <- list() # Each fold's test evaluation row, for the winner_metrics tidier.
+  fold_metrics <- list() # Each fold's test evaluation row (the score's evaluation).
+  fold_models <- list() # Each fold's model, until the candidate's score says whether it could win.
   feature_state <- NULL
   error <- NA_character_
   for (fold_plan in run$folds) {
@@ -764,6 +769,7 @@ auto_fit_evaluate_candidate <- function(run, model_name, params, feature_specs, 
     scores <- c(scores, fold$score)
     rounds <- c(rounds, auto_fit_model_rounds(fold$model_df))
     fold_metrics[[length(fold_metrics) + 1L]] <- fold$evaluation
+    fold_models[[length(fold_models) + 1L]] <- fold$model_df
   }
   status <- if (!is.na(error)) {
     "error"
@@ -778,17 +784,48 @@ auto_fit_evaluate_candidate <- function(run, model_name, params, feature_specs, 
   recipe <- list(model = model_name, params = params, features = feature_specs, feature_state = feature_state, seed = seed,
                  cv_scores = scores, cv_rounds = rounds, holdout_row_ids = run$holdout_ids,
                  cv_metrics = if (length(fold_metrics) == 0) data.frame() else as.data.frame(dplyr::bind_rows(fold_metrics)))
+  cv_score <- if (status == "error" || length(scores) == 0) NA_real_ else mean(scores, na.rm = TRUE)
   row <- data.frame(candidate_index = candidate_index, model = model_name, kind = kind,
                     metric = run$metric$name, higher_is_better = run$metric$higher_is_better,
-                    cv_score = if (status == "error" || length(scores) == 0) NA_real_ else mean(scores, na.rm = TRUE),
+                    cv_score = cv_score,
                     cv_sd = if (status == "error") NA_real_ else stats::sd(scores, na.rm = TRUE), # The mean skips an undefined fold too.
                     folds = length(scores),
                     elapsed_seconds = as.numeric(difftime(Sys.time(), candidate_started, units = "secs")),
                     finished_seconds = as.numeric(difftime(Sys.time(), run$started, units = "secs")),
                     status = status, error = error, stringsAsFactors = FALSE)
   row <- cbind(row, auto_fit_row_details(model_name, params, feature_specs, rounds))
+  # The winner's CV mean +/- SD of every Model Metrics metric (PRD 12.1) needs each fold's full
+  # evaluation. Only a candidate not worse than every earlier one can win, so only its folds pay
+  # for it; the winner always qualifies. Measured after elapsed_seconds, which ranks ties.
+  could_win <- status == "ok" && (is.na(best_cv_score) ||
+    (if (run$metric$higher_is_better) cv_score >= best_cv_score else cv_score <= best_cv_score))
+  recipe$cv_model_metrics <- if (could_win) auto_fit_fold_model_metrics(fold_models) else data.frame()
   if (!is.null(run$progress_callback)) run$progress_callback(c(row, list(trial = candidate_index - 1L)))
   list(row = row, recipe = recipe)
+}
+
+#' The best CV score of the "ok" leaderboard rows so far, in the metric's direction; NA when none.
+#' @noRd
+auto_fit_best_cv_score <- function(rows, metric) {
+  scores <- vapply(rows, function(row) if (identical(row$status, "ok")) row$cv_score else NA_real_, numeric(1))
+  scores <- scores[is.finite(scores)]
+  if (length(scores) == 0) return(NA_real_)
+  if (metric$higher_is_better) max(scores) else min(scores)
+}
+
+#' Each fold's Test row of the Model Metrics table (auto_fit_model_metrics, pretty names), one row per
+#' fold; a fold whose evaluation fails gives an NA row, so the mean skips it.
+#' @noRd
+auto_fit_fold_model_metrics <- function(fold_models) {
+  rows <- lapply(fold_models, function(model_df) {
+    evaluation <- auto_fit_model_metrics(model_df)
+    if (nrow(evaluation) == 0) return(data.frame(`Data Type` = "Test", check.names = FALSE, stringsAsFactors = FALSE))
+    evaluation[evaluation[["Data Type"]] %in% "Test", , drop = FALSE]
+  })
+  if (length(rows) == 0) return(data.frame())
+  out <- as.data.frame(dplyr::bind_rows(rows), stringsAsFactors = FALSE, check.names = FALSE)
+  rownames(out) <- NULL
+  out
 }
 
 auto_fit_model_features <- function(feature_specs, model_name) {
@@ -915,6 +952,28 @@ auto_fit_rows_with_missing_numeric <- function(data, predictor_cols) {
   numeric_cols <- predictor_cols[vapply(predictor_cols, function(col) is.numeric(data[[col]]), logical(1))]
   if (length(numeric_cols) == 0) return(0L)
   sum(!stats::complete.cases(data[, numeric_cols, drop = FALSE]))
+}
+
+#' Mean, median, SD and row count of a numeric target in the training rows and in the holdout,
+#' for the target distribution of a numeric target (PRD 12.1; the model analytics' Target
+#' Statistics table). A categorical target gets no rows (it has target_counts instead).
+#' @return data.frame(data_type ("Training" or "Test"), mean, median, sd, rows).
+#' @noRd
+auto_fit_target_statistics <- function(prepared, target_col, holdout_ids) {
+  target <- prepared[[target_col]]
+  if (!is.numeric(target)) {
+    return(data.frame(data_type = character(0), mean = numeric(0), median = numeric(0), sd = numeric(0),
+                      rows = integer(0), stringsAsFactors = FALSE))
+  }
+  is_test <- prepared$.row_id %in% holdout_ids
+  data_types <- if (any(is_test)) c("Training", "Test") else "Training"
+  rows <- lapply(data_types, function(data_type) {
+    values <- target[if (data_type == "Test") is_test else !is_test]
+    data.frame(data_type = data_type, mean = mean(values), median = stats::median(values),
+               sd = if (length(values) > 1) stats::sd(values) else NA_real_, rows = length(values),
+               stringsAsFactors = FALSE)
+  })
+  do.call(rbind, rows)
 }
 
 #' Rows per target class in the training rows and in the holdout, for the target distribution
