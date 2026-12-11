@@ -330,9 +330,13 @@ test_that("all candidates failing: recommendation is NA and the summary still re
   expect_match(vs_cand(m, "step_bic")$reason, "Forward")
   s <- res %>% tidy_rowwise(model, type = "summary")
   expect_true("Best Prediction Model" %in% s$Metric)
-  expect_match(s$Value[s$Metric == "Successfully Evaluated"], "0 / 2")
+  expect_true(is.na(s$Value[s$Metric == "Best Prediction Model"]))
+  expect_equal(s$Value[s$Metric == "Number of Models Compared"], "0 successfully evaluated / 2 attempted")
   sm <- res %>% tidy_rowwise(model, type = "selection_matrix")
   expect_true(all(sm[["Stepwise (BIC)"]] == "Unavailable"))
+  expect_true(all(sm$step_bic_state == "unavailable"))
+  expect_true(all(sm[["Valid Candidates"]] == 0))
+  expect_true(all(is.na(sm[["Selected In"]])))
 })
 
 test_that("intercept-only: a selection with no variable is evaluated as 0 variables", {
@@ -363,22 +367,35 @@ test_that("REC-3: permuting the test target changes no best, simpler or selected
   }
 })
 
-test_that("COUNT-1: Model Count counts non-failed selection candidates incl. partial, excl. full", {
+test_that("COUNT-1: Selected In counts non-failed selection candidates incl. partial, excl. full; fixed rows last", {
   sm <- lin_res %>% tidy_rowwise(model, type = "selection_matrix")
   sel <- Filter(function(c) c$id != "full" && c$status != "failed", lin$candidates)
   for (v in c("x1", "x2", "n1", "n2", "n3", "grp")) {
     row <- sm[sm$Variable == v, ]
-    expect_equal(row[["Model Count"]], sum(vapply(sel, function(c) v %in% c$selected, TRUE)), info = v)
-    expect_equal(row[["Models Evaluated"]], length(sel))
+    expect_equal(row[["Selected In"]], sum(vapply(sel, function(c) v %in% c$selected, TRUE)), info = v)
+    expect_equal(row[["Valid Candidates"]], length(sel))
   }
-  expect_true(is.na(sm[sm$Variable == "x3", ][["Model Count"]]))
-  expect_equal(sm[sm$Variable == "x3", ][["Model Count Label"]], "Always Include")
-  expect_true(all(sm[sm$Variable == "x3", c("Stepwise (BIC)", "Lasso - Lambda Min")] == "Always Include"))
+  expect_true(is.numeric(sm[["Selected In"]]))
+  expect_true(is.numeric(sm[["Valid Candidates"]]))
+  x3 <- sm[sm$Variable == "x3", ]
+  expect_true(is.na(x3[["Selected In"]]))
+  expect_equal(x3[["Valid Candidates"]], length(sel))
+  expect_true(all(x3[, c("Stepwise (BIC)", "Lasso - Lambda Min")] == "Fixed"))
+  expect_true(all(x3[, c("step_bic_state", "lasso_min_state")] == "fixed"))
   expect_false("Full Model" %in% colnames(sm))
+  expect_false(any(c("Model Count", "Models Evaluated", "Model Count Label") %in% colnames(sm)))
   expect_equal(sm$Variable[1:3], c("x1", "x2", "grp"))
-  # Default sort is Model Count descending.
-  counts <- sm[["Model Count"]][!is.na(sm[["Model Count"]])]
+  # Non-fixed rows by Selected In descending (ties in the original column order), then fixed rows.
+  expect_equal(sm$Variable[nrow(sm)], "x3")
+  counts <- sm[["Selected In"]][sm$Variable != "x3"]
   expect_equal(counts, sort(counts, decreasing = TRUE))
+  # States agree with the candidate records.
+  for (c in sel) {
+    for (v in setdiff(lin$units$variable, "x3")) {
+      expected <- if (v %in% c$partial) "partial" else if (v %in% c$selected) "selected" else "not_selected"
+      expect_equal(sm[[paste0(c$id, "_state")]][sm$Variable == v], expected, info = paste(c$id, v))
+    }
+  }
 })
 
 test_that("REPRO-1: same data, parameters and seed give identical split, selections and metrics", {
@@ -423,10 +440,19 @@ test_that("partial selection: glmnet keeping only some levels marks the category
   expect_true("grp" %in% c$selected)
   expect_true("grp" %in% c$partial)
   sm <- tidy(m, type = "selection_matrix")
-  expect_equal(sm[sm$Variable == "grp", ][["Lasso - Lambda 1-SE"]], "Partially Selected")
+  row <- sm[sm$Variable == "grp", ]
+  expect_equal(row$lasso_1se_state, "partial")
+  # 6 levels give 5 treatment-coded coefficients; the count is the nonzero ones.
+  expect_equal(row$lasso_1se_terms_total, 5)
+  expect_true(row$lasso_1se_terms_selected >= 1 && row$lasso_1se_terms_selected < 5)
+  expect_equal(row[["Lasso - Lambda 1-SE"]],
+               paste0("Partially Selected (", row$lasso_1se_terms_selected, "/5)"))
+  # A categorical variable is one term for Stepwise, so it is never partial there.
+  m2 <- vs_model(exp_variable_selection(d, y, x1, grp, methods = c("step_aic", "step_bic")))
+  for (id in c("step_aic", "step_bic")) expect_length(vs_cand(m2, id)$partial, 0)
 })
 
-test_that("Date predictor is one selection unit: raw Date and predictor_funs list()", {
+test_that("Date predictor is one variable: raw Date and predictor_funs list()", {
   set.seed(41)
   n <- 300
   d <- tibble::tibble(x1 = rnorm(n), order_date = as.Date("2024-01-01") + sample(0:729, n, replace = TRUE))
@@ -437,11 +463,16 @@ test_that("Date predictor is one selection unit: raw Date and predictor_funs lis
   for (c in vs_ok(m)) {
     expect_true(all(c$selected %in% c("x1", "order_date")), info = c$id)
   }
-  # The raw Date parts are aliased among themselves (_abs_time is linear in _year and _day_of_year);
-  # that is not a dependence between variables, so Full is evaluated.
-  expect_equal(vs_cand(m, "full")$status, "ok")
-  expect_true("order_date" %in% vs_cand(m, "full")$selected)
-  expect_false(is.na(vs_cand(m, "full")$cv_primary))
+  # The raw Date parts are aliased among themselves (_abs_time is linear in _year and _day_of_year).
+  # Dependence inside one Date column is the exception to the rank-deficiency rule: a ranked Warning.
+  full <- vs_cand(m, "full")
+  expect_equal(full$status, "warning")
+  expect_match(full$reason_code, "date_terms_aliased")
+  expect_true("order_date" %in% full$selected)
+  expect_false(is.na(full$cv_primary))
+  expect_false(is.na(full$test_primary))
+  expect_equal(m$recommendation$best_id, vs_expected_recommendation(m)$best)
+  expect_true(any(m$units$date_unit))
 
   res2 <- exp_variable_selection(d, y, x1, order_date,
                                  predictor_funs = list(x1 = "none", list(order_date_y = "year", order_date_m = "monname", order_date_dow = "wday")))
@@ -452,6 +483,7 @@ test_that("Date predictor is one selection unit: raw Date and predictor_funs lis
   for (c in vs_ok(m2)) {
     expect_true(all(c$selected %in% c("x1", "order_date")), info = c$id)
   }
+  expect_equal(vs_cand(m2, "full")$status, "ok")
   cand <- res2 %>% tidy_rowwise(model, type = "candidates")
   expect_true(all(cand$variable %in% c("x1", "order_date")))
 })
@@ -475,18 +507,61 @@ test_that("stress column name works as target and as predictor", {
   expect_true(vs_cand(vs_model(res2), "step_bic")$status == "ok")
 })
 
-test_that("linearly dependent variables: the candidate is evaluated with a warning naming the dependency", {
+test_that("G-20: a duplicated column makes the refit rank deficient: Failed, NA metrics, out of the ranking", {
   d <- vs_linear_data()
   d$x1_in_cents <- d$x1 * 100
-  m <- vs_model(exp_variable_selection(d, y, x1, x2, x1_in_cents, n1))
+  res <- exp_variable_selection(d, y, x1, x2, x1_in_cents, n1)
+  m <- vs_model(res)
   full <- vs_cand(m, "full")
-  expect_equal(full$status, "warning")
-  expect_match(full$reason_code, "singular")
-  expect_match(full$reason, "x1_in_cents")
-  expect_match(full$reason, "x1[^_]")
-  expect_false(is.na(full$cv_primary))
+  expect_equal(full$status, "failed")
+  expect_equal(full$reason_code, "rank_deficient")
+  expect_equal(full$reason, "A standard regression model could not be fitted reliably due to rank deficiency.")
+  expect_match(full$dependency, "x1_in_cents")
+  expect_match(full$dependency, "of x1$")
+  expect_true(is.na(full$cv_primary))
+  expect_true(is.na(full$test_primary))
+  expect_true(m$recommendation$best_id != "full")
+  expect_equal(vs_cand(m, "step_bic")$status, "ok")
+  cmp <- res %>% tidy_rowwise(model, type = "model_comparison")
+  expect_equal(cmp$status_code[cmp$candidate == "full"], "failed")
+  expect_equal(cmp$Status[cmp$candidate == "full"], "Failed")
+  expect_true(is.na(cmp[["CV RMSE"]][cmp$candidate == "full"]))
+  expect_false(cmp$can_create_model[cmp$candidate == "full"])
+  expect_equal(cmp$cannot_create_reason[cmp$candidate == "full"], "failed")
+  ce <- res %>% tidy_rowwise(model, type = "complexity_error")
+  expect_false("full" %in% ce$candidate)
+})
+
+test_that("G-20: a dependency across two different variables is Failed", {
+  d <- vs_linear_data()
+  d$x12 <- d$x1 + 2 * d$x2
+  m <- vs_model(exp_variable_selection(d, y, x1, x2, x12, n1, methods = "lasso"))
+  full <- vs_cand(m, "full")
+  expect_equal(full$status, "failed")
+  expect_equal(full$reason_code, "rank_deficient")
+  expect_match(full$dependency, "x12")
+  expect_true(is.na(full$cv_primary))
+})
+
+test_that("G-20: a rank-deficient refit in one outer fold only makes CV incomplete", {
+  d <- vs_linear_data()
+  d$spike <- 0
+  m0 <- vs_model(exp_variable_selection(d, y, x1, x2, spike, methods = "lasso", always_include = "spike"))
+  # spike is nonzero only on the validation rows of fold 1, so it is constant in that fold's training rows.
+  fold1_rows <- m0$row_id[m0$split$train_ids[m0$split$fold_of_train_row == 1]]
+  d$spike[fold1_rows] <- rnorm(length(fold1_rows))
+  m <- vs_model(exp_variable_selection(d, y, x1, x2, spike, methods = "lasso", always_include = "spike"))
+  expect_identical(m$split, m0$split)
+  full <- vs_cand(m, "full")
+  expect_equal(full$status, "cv_incomplete")
+  expect_match(full$reason_code, "cv_incomplete")
+  expect_equal(full$reason,
+               "At least one validation fold could not be evaluated. This candidate is excluded from the recommendation.")
+  expect_true(is.na(full$cv_primary))
   expect_false(is.na(full$test_primary))
-  expect_true(vs_cand(m, "step_bic")$status %in% c("ok", "warning"))
+  expect_equal(full$n_cv_folds_completed, 4)
+  expect_equal(full$n_cv_folds_expected, 5)
+  expect_true(is.na(m$recommendation$best_id) || m$recommendation$best_id != "full")
 })
 
 test_that("a candidate with at least as many parameters as training rows fails", {
@@ -524,46 +599,89 @@ test_that("an unseen category level in a validation fold makes CV incomplete and
   m <- vs_model(exp_variable_selection(d, y, x1, x2, rare, methods = "step_bic", always_include = "rare"))
   where_train <- 1 %in% m$row_id[m$split$train_ids]
   full <- vs_cand(m, "full")
-  expect_equal(full$status, "warning")
   if (where_train) {
+    expect_equal(full$status, "cv_incomplete")
     expect_match(full$reason_code, "cv_incomplete")
     expect_true(is.na(full$cv_primary))
     expect_true(is.na(m$recommendation$best_id))
   } else {
-    expect_match(full$reason_code, "test_unpredictable")
+    expect_equal(full$status, "test_unavailable")
+    expect_match(full$reason_code, "test_unavailable")
     expect_true(is.na(full$test_primary))
+    expect_false(is.na(full$cv_primary))
+    expect_equal(m$recommendation$best_id, vs_expected_recommendation(m)$best)
   }
 })
 
-test_that("tidy tables round to 2 decimals; the model keeps unrounded values", {
+test_that("G-24: model_comparison keeps unrounded metrics; display rounding is the viz layer's", {
   cmp <- lin_res %>% tidy_rowwise(model, type = "model_comparison")
-  expect_equal(colnames(cmp)[1:7], c("candidate", "Model", "Variables", "CV RMSE", "CV R Squared", "Test RMSE", "Test R Squared"))
-  expect_equal(cmp[["CV RMSE"]], round(cmp[["CV RMSE"]], 2))
-  expect_false(isTRUE(all.equal(vs_cand(lin, "full")$cv_primary, round(vs_cand(lin, "full")$cv_primary, 2))))
+  expect_equal(colnames(cmp),
+               c("candidate", "Model", "family", "Variables", "CV RMSE", "CV R Squared", "Test RMSE", "Test R Squared",
+                 "Recommendation", "status_code", "Status", "Status Detail", "status_detail_code", "dependency",
+                 "Best", "Simpler", "cv_se", "n_cv_folds_completed", "n_cv_folds_expected", "can_create_model",
+                 "cannot_create_reason"))
+  for (c in lin$candidates) {
+    row <- cmp[cmp$candidate == c$id, ]
+    expect_identical(row[["CV RMSE"]], c$cv_primary)
+    expect_identical(row[["Test R Squared"]], c$test_secondary)
+    expect_identical(row$cv_se, c$cv_se)
+  }
+  expect_false(isTRUE(all.equal(cmp[["CV RMSE"]][1], round(cmp[["CV RMSE"]][1], 2))))
+  expect_equal(cmp$family, c("Full", "Stepwise", "Lasso", "Lasso", "Elastic Net", "Elastic Net"))
+  expect_true(all(cmp$status_code == "ok"))
+  expect_true(all(cmp$Status == "OK"))
+  expect_true(all(is.na(cmp[["Status Detail"]])))
+  expect_true(all(cmp$can_create_model))
   expect_equal(sum(cmp$Best), 1)
+  rec <- cmp$Recommendation[!is.na(cmp$Recommendation)]
+  expect_true(all(rec %in% c("Best Prediction", "Simpler", "Best Prediction, Simpler")))
+  expect_equal(cmp$Recommendation[cmp$Best & !cmp$Simpler], rep("Best Prediction", sum(cmp$Best & !cmp$Simpler)))
   lc <- log_res %>% tidy_rowwise(model, type = "model_comparison")
   expect_true(all(c("CV Log Loss", "CV AUC", "Test Log Loss", "Test AUC") %in% colnames(lc)))
   s <- log_res %>% tidy_rowwise(model, type = "summary")
   expect_equal(s$Value[s$Metric == "Positive Class"], "TRUE")
 })
 
-test_that("analysis_conditions lists settings and data changes", {
+test_that("analysis_conditions lists settings, then data preparation in processing order", {
   ac <- lin_res %>% tidy_rowwise(model, type = "analysis_conditions")
-  expect_true(all(c("Selection Methods", "Ratio for Test Data", "Data Splitting Method", "Cross Validation Folds",
-                    "Stepwise Direction", "Elastic Net Alpha", "Sample Data", "Max # of Categories for Predictor Vars",
-                    "Random Seed", "Rows Removed for NA/Inf in Target", "Rows Removed for NA/Inf in Predictors",
-                    "Columns Removed (All NA)", "Rows Before Sampling", "Rows After Sampling",
-                    "Columns with Categories Grouped into Other", "Order of Processing") %in% ac$Metric))
-  expect_equal(ac$Value[ac$Metric == "Rows Removed for NA/Inf in Predictors"], "2")
-  expect_match(ac$Value[ac$Metric == "Order of Processing"], "before")
+  expect_equal(ac$Metric,
+               c("Target Variable", "Selection Methods", "Ratio for Test Data", "Data Splitting Method",
+                 "Cross Validation Folds", "Stepwise Direction", "Elastic Net Alpha", "Sample Data",
+                 "Maximum Number of Sampled Rows", "Max # of Categories for Predictor Vars", "Random Seed",
+                 "Original Observations", "Rows Excluded Due to Missing or Infinite Target Values",
+                 "Predictor Columns with No Valid Values", "Rows Excluded Due to Missing or Infinite Predictor Values",
+                 "Observations Before Sampling", "Observations After Sampling", "Predictor Columns Grouped into Other",
+                 "Expanded Date Predictors", "Predictor Columns with Only One Unique Value", "Observations Used",
+                 "Training Observations", "Test Observations", "Order of Processing"))
+  v <- function(name) ac$Value[ac$Metric == name]
+  expect_equal(v("Ratio for Test Data"), "0.30")
+  expect_equal(v("Elastic Net Alpha"), "0.50")
+  expect_equal(v("Sample Data"), "On")
+  expect_equal(v("Maximum Number of Sampled Rows"), "50000")
+  expect_equal(v("Original Observations"), "240")
+  expect_equal(v("Rows Excluded Due to Missing or Infinite Predictor Values"), "2")
+  expect_equal(v("Observations After Sampling"), "No sampling")
+  expect_equal(v("Observations Used"), "238")
+  expect_equal(v("Predictor Columns with No Valid Values"), "None")
+  expect_match(v("Order of Processing"), "before")
+  ac2 <- exp_variable_selection(lin_df, y, x1, x2, n1, max_nrow = NULL, methods = "lasso") %>%
+    tidy_rowwise(model, type = "analysis_conditions")
+  expect_equal(ac2$Value[ac2$Metric == "Sample Data"], "Off")
+  expect_false("Maximum Number of Sampled Rows" %in% ac2$Metric)
+  expect_false(any(c("Stepwise Direction", "Elastic Net Alpha") %in% ac2$Metric))
 })
 
-test_that("candidates tidy lists selected variables per candidate in long form", {
+test_that("G-51: candidates tidy is the long variable x candidate form with state codes", {
   cand <- lin_res %>% tidy_rowwise(model, type = "candidates")
-  expect_equal(colnames(cand)[1:4], c("candidate", "Model", "variable", "state"))
+  expect_equal(colnames(cand), c("candidate", "Model", "variable", "original_order", "selection_state",
+                                 "included_in_refit", "n_encoded_terms", "n_selected_terms", "status_code"))
+  expect_equal(nrow(cand), length(lin$candidates) * nrow(lin$units))
   bic <- cand[cand$candidate == "step_bic", ]
-  expect_setequal(bic$variable, vs_cand(lin, "step_bic")$selected)
-  expect_equal(bic$state[bic$variable == "x3"], "always_include")
+  expect_setequal(bic$variable[bic$included_in_refit], vs_cand(lin, "step_bic")$selected)
+  expect_equal(bic$selection_state[bic$variable == "x3"], "fixed")
+  expect_true(all(cand$selection_state %in% c("selected", "not_selected", "partial", "fixed", "unavailable")))
+  full <- cand[cand$candidate == "full", ]
+  expect_true(all(full$included_in_refit))
 })
 
 test_that("input validation errors before fitting", {
@@ -579,8 +697,6 @@ test_that("input validation errors before fitting", {
                "Cross Validation Folds")
   expect_error(exp_variable_selection(d, y, x1, x2, stepwise_direction = "sideways"), "direction")
   expect_error(exp_variable_selection(d, y, x1, x2, enet_alpha = 1), "alpha")
-  d$const <- 1
-  expect_error(exp_variable_selection(d, y, x1, const, always_include = "const"), "const")
   expect_error(exp_variable_selection(dplyr::group_by(d, grp), y, x1, x2), "Repeat By")
 })
 
@@ -602,4 +718,182 @@ test_that("sampling keeps row_id mapped to input rows; stratified split; numeric
   expect_true(abs(share_test - share_train) < 0.03)
   s <- res %>% tidy_rowwise(model, type = "summary")
   expect_equal(s$Value[s$Metric == "Positive Class"], "1")
+})
+
+# A Date column sent the way the UI sends it (one predictor_funs list() of derived parts), plus a category.
+vs_date_data <- function(n = 400, seed = 61) {
+  set.seed(seed)
+  d <- tibble::tibble(x1 = rnorm(n), n1 = rnorm(n),
+                      grp = sample(c("a", "b", "c"), n, replace = TRUE),
+                      order_date = as.Date("2023-01-01") + sample(0:1094, n, replace = TRUE))
+  d$y <- 1.5 * d$x1 + 2 * (as.integer(format(d$order_date, "%Y")) - 2024) + rnorm(n)
+  d
+}
+vs_date_funs <- list(x1 = "none", n1 = "none", grp = "none",
+                     list(order_date_y = "year", order_date_m = "monname", order_date_dow = "wday"))
+
+test_that("G-36: Stepwise adds and removes each Date-derived term on its own, matching stats::step on the terms", {
+  d <- vs_date_data()
+  for (direction in c("forward", "backward", "both")) {
+    res <- exp_variable_selection(d, y, x1, n1, grp, order_date, predictor_funs = vs_date_funs,
+                                  methods = c("step_aic", "step_bic"), stepwise_direction = direction)
+    m <- vs_model(res)
+    target <- m$meta$target_col
+    all_cols <- unlist(m$units$members)
+    unit_of <- rep(m$units$variable, lengths(m$units$members))
+    upper <- stats::as.formula(paste0("~ ", paste0("`", all_cols, "`", collapse = " + ")))
+    run_step <- function(rows, k) {
+      train <- m$data[rows, , drop = FALSE]
+      start_rhs <- if (direction == "forward") "1" else paste0("`", all_cols, "`", collapse = " + ")
+      fit <- stats::lm(stats::as.formula(paste0("`", target, "` ~ ", start_rhs)), data = train)
+      s <- stats::step(fit, scope = list(lower = ~ 1, upper = upper), direction = direction, k = k, trace = 0)
+      gsub("`", "", attr(stats::terms(s), "term.labels"))
+    }
+    rowsets <- c(lapply(seq_len(5), function(k) m$split$train_ids[m$split$fold_of_train_row != k]),
+                 list(m$split$train_ids))
+    for (id in c("step_aic", "step_bic")) {
+      c <- vs_cand(m, id)
+      sets <- c(c$fold_selected, list(c$selected))
+      for (i in seq_along(rowsets)) {
+        terms <- run_step(rowsets[[i]], if (id == "step_aic") 2 else log(length(rowsets[[i]])))
+        expect_setequal(sets[[i]], unique(unit_of[match(terms, all_cols)]))
+        if (i == length(rowsets)) expect_setequal(c$selected_terms, terms)
+      }
+    }
+  }
+})
+
+test_that("G-36: a Date with only some terms selected is partial, counts one variable and refits the whole column", {
+  d <- vs_date_data()
+  res <- exp_variable_selection(d, y, x1, n1, grp, order_date, predictor_funs = vs_date_funs, methods = "step_bic")
+  m <- vs_model(res)
+  c <- vs_cand(m, "step_bic")
+  date_terms <- m$units$members[[match("order_date", m$units$variable)]]
+  # The signal is in the year only: BIC keeps the year term and leaves out month and weekday.
+  expect_equal(c$selected_terms[c$selected_terms %in% date_terms], date_terms[1])
+  expect_true("order_date" %in% c$selected)
+  expect_true("order_date" %in% c$partial)
+  expect_equal(c$n_vars, length(c$selected))
+  expect_equal(unname(c$n_encoded_terms["order_date"]), 3)
+  expect_equal(unname(c$n_selected_terms["order_date"]), 1)
+  # The refit uses every derived part of the date, not only the selected term.
+  p <- vs_plain_refit_predict(m, c$selected, m$split$train_ids, m$split$test_ids)
+  expect_equal(c$test_pred, p, tolerance = 1e-8)
+  # History rows are term moves labeled with the term and its original column.
+  h <- c$history
+  expect_true(all(c("term", "variable") %in% colnames(h)))
+  expect_true(all(h$operation %in% c("initial", "add", "remove")))
+  expect_equal(h$variable[h$term == "order_date_y" & h$operation == "add"], "order_date")
+  sm <- res %>% tidy_rowwise(model, type = "selection_matrix")
+  row <- sm[sm$Variable == "order_date", ]
+  expect_equal(row$step_bic_state, "partial")
+  expect_equal(row[["Stepwise (BIC)"]], "Partially Selected (1/3)")
+  expect_equal(row[["Selected In"]], 1)
+  cand <- res %>% tidy_rowwise(model, type = "candidates")
+  crow <- cand[cand$candidate == "step_bic" & cand$variable == "order_date", ]
+  expect_equal(crow$n_encoded_terms, 3)
+  expect_equal(crow$n_selected_terms, 1)
+  expect_true(crow$included_in_refit)
+})
+
+test_that("G-36: an Always Include Date keeps all its terms and is never moved", {
+  d <- vs_date_data()
+  m <- vs_model(exp_variable_selection(d, y, x1, n1, grp, order_date, predictor_funs = vs_date_funs,
+                                       methods = "step_aic", stepwise_direction = "both", always_include = "order_date"))
+  c <- vs_cand(m, "step_aic")
+  date_terms <- m$units$members[[match("order_date", m$units$variable)]]
+  expect_true(all(date_terms %in% c$selected_terms))
+  expect_false("order_date" %in% c$partial)
+  expect_false(any(c$history$variable[c$history$operation != "initial"] == "order_date", na.rm = TRUE))
+})
+
+test_that("G-1..G-5: summary rows", {
+  s <- lin_res %>% tidy_rowwise(model, type = "summary")
+  expect_equal(s$Metric, c("Regression Type", "Target Variable", "Number of Candidate Variables",
+                           "Number of Models Compared", "Number of Observations", "Training Observations",
+                           "Test Observations", "Always Include", "Best Prediction Model", "Simpler Model"))
+  v <- function(name) s$Value[s$Metric == name]
+  expect_equal(v("Number of Candidate Variables"), "7")
+  expect_equal(v("Number of Models Compared"), "6")
+  expect_equal(v("Always Include"), "x3")
+  # A column removed by preprocessing still counts as requested; Eligible appears only then.
+  d <- vs_linear_data(n = 300)
+  d$const <- 1
+  m <- exp_variable_selection(d, y, x1, x2, const, max_nrow = 200, methods = "step_bic")
+  s2 <- m %>% tidy_rowwise(model, type = "summary")
+  expect_equal(s2$Value[s2$Metric == "Number of Candidate Variables"], "3")
+  expect_equal(s2$Value[s2$Metric == "Eligible Candidate Variables"], "2")
+  expect_equal(match("Eligible Candidate Variables", s2$Metric), match("Number of Candidate Variables", s2$Metric) + 1)
+  # Sampling is reported in Analysis Conditions only.
+  expect_false("Observations Before Sampling" %in% s2$Metric)
+  expect_equal(s2$Value[s2$Metric == "Number of Observations"], "200")
+  ac <- m %>% tidy_rowwise(model, type = "analysis_conditions")
+  expect_equal(ac$Value[ac$Metric == "Observations Before Sampling"], "300")
+  expect_equal(ac$Value[ac$Metric == "Observations After Sampling"], "200")
+  expect_equal(ac$Value[ac$Metric == "Predictor Columns with Only One Unique Value"], "const")
+  # A candidate whose CV is incomplete is not "successfully evaluated" (G-4).
+  d3 <- vs_linear_data()
+  d3$rare <- "common"
+  d3$rare[1] <- "once"
+  m3 <- exp_variable_selection(d3, y, x1, x2, rare, methods = "step_bic", always_include = "rare")
+  cs <- vs_model(m3)$candidates
+  n_ok <- sum(vapply(cs, function(c) c$status != "failed" && !is.na(c$cv_primary), TRUE))
+  s3 <- m3 %>% tidy_rowwise(model, type = "summary")
+  expected <- if (n_ok == length(cs)) as.character(n_ok) else
+    paste0(n_ok, " successfully evaluated / ", length(cs), " attempted")
+  expect_equal(s3$Value[s3$Metric == "Number of Models Compared"], expected)
+})
+
+test_that("G-44: an Always Include variable removed by preprocessing warns and the run continues", {
+  d <- vs_linear_data()
+  d$const <- 1
+  res <- exp_variable_selection(d, y, x1, x2, const, always_include = c("const", "x2"), methods = "step_bic")
+  m <- vs_model(res)
+  expect_equal(m$meta$always_include, "x2")
+  expect_equal(m$meta$always_include_dropped, "const")
+  for (c in vs_ok(m)) expect_true("x2" %in% c$selected)
+  ac <- res %>% tidy_rowwise(model, type = "analysis_conditions")
+  expect_equal(ac$Value[ac$Metric == "Always Include Variables Removed"], "const")
+  s <- res %>% tidy_rowwise(model, type = "summary")
+  expect_equal(s$Value[s$Metric == "Always Include"], "x2")
+  # G-30: the removed column is an Unavailable row, placed last.
+  sm <- res %>% tidy_rowwise(model, type = "selection_matrix")
+  expect_equal(sm$Variable[nrow(sm)], "const")
+  last <- sm[nrow(sm), ]
+  expect_equal(last[["Stepwise (BIC)"]], "Unavailable")
+  expect_equal(last$step_bic_state, "unavailable")
+  expect_equal(last$unavailable_reason, "single_value")
+  expect_true(is.na(last[["Selected In"]]))
+  expect_equal(last[["Valid Candidates"]], 0)
+  expect_equal(sm$Variable[nrow(sm) - 1], "x2")
+})
+
+test_that("G-11 / G-12 / G-14: complexity_error long form with evaluation codes, family and CV SE", {
+  ce <- lin_res %>% tidy_rowwise(model, type = "complexity_error")
+  expect_equal(colnames(ce), c("candidate", "Model", "short_label", "family", "Variables", "evaluation", "Data", "Error",
+                               "cv_se", "status_code", "Status", "Best", "Simpler", "Recommendation"))
+  expect_setequal(unique(ce$evaluation), c("cv", "test"))
+  expect_equal(unique(ce$Data[ce$evaluation == "cv"]), "Cross Validation (Fold Mean)")
+  expect_equal(unique(ce$Data[ce$evaluation == "test"]), "Test Data")
+  expect_true(all(is.na(ce$cv_se[ce$evaluation == "test"])))
+  for (c in vs_ok(lin)) {
+    expect_identical(ce$Error[ce$candidate == c$id & ce$evaluation == "cv"], c$cv_primary)
+    expect_identical(ce$cv_se[ce$candidate == c$id & ce$evaluation == "cv"], c$cv_se)
+  }
+  expect_equal(unique(ce$short_label[ce$candidate == "enet_min"]), "EN Min")
+  expect_equal(unique(ce$family[ce$candidate == "full"]), "Full")
+})
+
+test_that("G-48: an intercept-only candidate cannot create a model", {
+  set.seed(12)
+  x <- as.data.frame(replicate(8, rnorm(150)))
+  x$y <- rnorm(150)
+  cmp <- exp_variable_selection(x, y, dplyr::starts_with("V"), methods = "step_bic") %>%
+    tidy_rowwise(model, type = "model_comparison")
+  row <- cmp[cmp$candidate == "step_bic", ]
+  expect_equal(row$Variables, 0L)
+  expect_false(row$can_create_model)
+  expect_equal(row$cannot_create_reason, "no_variables")
+  expect_true(cmp$can_create_model[cmp$candidate == "full"])
+  expect_true(is.na(cmp$cannot_create_reason[cmp$candidate == "full"]))
 })

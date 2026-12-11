@@ -8,7 +8,17 @@ VS_CANDIDATE_LABELS <- c(full = "Full Model", step_aic = "Stepwise (AIC)", step_
                          lasso_min = "Lasso - Lambda Min", lasso_1se = "Lasso - Lambda 1-SE",
                          enet_min = "Elastic Net - Lambda Min", enet_1se = "Elastic Net - Lambda 1-SE")
 VS_METHODS <- c("step_aic", "step_bic", "lasso", "enet")
+VS_CANDIDATE_SHORT_LABELS <- c(full = "Full", step_aic = "Step AIC", step_bic = "Step BIC", lasso_min = "Lasso Min",
+                               lasso_1se = "Lasso 1-SE", enet_min = "EN Min", enet_1se = "EN 1-SE")
+VS_CANDIDATE_FAMILIES <- c(full = "Full", step_aic = "Stepwise", step_bic = "Stepwise", lasso_min = "Lasso",
+                           lasso_1se = "Lasso", enet_min = "Elastic Net", enet_1se = "Elastic Net")
 VS_METHOD_LABELS <- c(step_aic = "Stepwise (AIC)", step_bic = "Stepwise (BIC)", lasso = "Lasso", enet = "Elastic Net")
+# Candidate status codes, most severe first. The record keeps the most severe one; status_detail lists every reason.
+VS_STATUS_LABELS <- c(failed = "Failed", cv_incomplete = "CV Incomplete", test_unavailable = "Test Unavailable",
+                      warning = "Warning", ok = "OK")
+# Display text of each selection state of the Variable Selection Matrix (tam#41636 section 5.1).
+VS_STATE_LABELS <- c(selected = "Selected", not_selected = "Not Selected", partial = "Partially Selected",
+                     fixed = "Fixed", unavailable = "Unavailable")
 VS_METHOD_CANDIDATES <- list(step_aic = "step_aic", step_bic = "step_bic", lasso = c("lasso_min", "lasso_1se"),
                              enet = c("enet_min", "enet_1se"))
 VS_DIRECTIONS <- c("forward", "backward", "both")
@@ -19,7 +29,6 @@ VS_BACKWARD_MAX_CANDIDATES <- 50
 VS_FORWARD_PARAM_SHARE <- 0.5
 # A stepwise move must improve the criterion by more than this, as stats::step does (1e-7).
 VS_STEP_TOLERANCE <- 1e-7
-VS_DECIMALS <- 2
 VS_OTHER_LEVEL <- "Other"
 VS_ROW_ID <- ".vs_row_id"
 
@@ -30,7 +39,8 @@ VS_ROW_ID <- ".vs_row_id"
 #' @param target Target column (NSE).
 #' @param ... Candidate predictor columns (NSE).
 #' @param predictor_funs Derived-column definitions per candidate, as build_lm.fast takes them. An inner list()
-#'   (e.g. the parts of a Date column) is one selection unit named after its source column.
+#'   (e.g. the parts of a Date column) is one variable named after its source column; Stepwise adds and removes
+#'   each of its parts as its own term.
 #' @param regression_type "linear" or "logistic".
 #' @param methods Any of "step_aic", "step_bic", "lasso", "enet".
 #' @param always_include Character vector of candidate column names that every candidate keeps.
@@ -109,16 +119,15 @@ exp_variable_selection <- function(df, target, ...,
 
   units_info <- vs_remap_units(units, kept, c_cols)
   units <- units_info$units
-  dropped_fixed <- intersect(always_include, units_info$dropped_single)
-  if (length(dropped_fixed) > 0) {
-    stop(paste0("Always Include variable has only one value after preprocessing and cannot be estimated: ",
-                paste(dropped_fixed, collapse = ", ")))
-  }
-  dropped_fixed <- intersect(always_include, units_info$dropped_all_na)
-  if (length(dropped_fixed) > 0) {
-    stop(paste0("Always Include variable has only NA values: ", paste(dropped_fixed, collapse = ", ")))
-  }
+  if (length(units) == 0) stop("No candidate variable is left after preprocessing.")
+  # An Always Include variable removed by preprocessing is reported and the run continues (tam#41636 section 8.2).
+  always_include_requested <- always_include
+  always_include_dropped <- intersect(always_include, c(units_info$dropped_all_na, units_info$dropped_single))
+  always_include <- setdiff(always_include, always_include_dropped)
   lumped <- vs_lumped_columns(units, before_after, df)
+  # A Date column expands into several member columns; every other variable has exactly one.
+  for (i in seq_along(units)) units[[i]]$date_unit <- length(units[[i]]$members) > 1
+  member_label <- stats::setNames(names(derived_names), unname(derived_names))
 
   y <- as.numeric(df[[clean_target]])
   test_index <- sample_df_index(df, rate = test_rate,
@@ -141,7 +150,7 @@ exp_variable_selection <- function(df, target, ...,
   ctx <- list(df = df, target = clean_target, y = y, units = units, design = design, fixed = fixed,
               regression_type = regression_type, methods = methods, direction = stepwise_direction,
               alpha = enet_alpha, n_candidates_user = length(units_info$all_sources),
-              cache = new.env(parent = emptyenv()))
+              member_label = member_label, cache = new.env(parent = emptyenv()))
 
   fold_runs <- lapply(seq_len(cv_folds), function(k) {
     vs_run_rowset(ctx, paste0("fold", k), train_ids[fold_of_train_row != k], train_ids[fold_of_train_row == k],
@@ -158,7 +167,10 @@ exp_variable_selection <- function(df, target, ...,
     meta = list(regression_type = regression_type, target = target_col, target_col = clean_target,
                 positive_class = positive_class,
                 candidates = vapply(units, function(u) u$variable, character(1)),
+                candidates_requested = units_info$all_sources,
                 always_include = always_include,
+                always_include_requested = always_include_requested,
+                always_include_dropped = always_include_dropped,
                 settings = list(methods = methods, test_rate = test_rate, test_split_type = test_split_type,
                                 cv_folds = cv_folds, stepwise_direction = stepwise_direction, enet_alpha = enet_alpha,
                                 max_nrow = max_nrow, predictor_n = predictor_n),
@@ -166,11 +178,14 @@ exp_variable_selection <- function(df, target, ...,
     data_audit = list(n_original = n_original, n_target_na_removed = n_target_removed,
                       n_predictor_na_removed = n_original - n_target_removed - n_before_sample,
                       dropped_all_na = units_info$dropped_all_na, dropped_single_value = units_info$dropped_single,
-                      n_before_sample = n_before_sample, n_after_sample = nrow(df), lumped_columns = lumped),
+                      n_before_sample = n_before_sample, n_after_sample = nrow(df),
+                      sampled = nrow(df) < n_before_sample, lumped_columns = lumped,
+                      expanded_dates = vapply(Filter(function(u) u$date_unit, units), function(u) u$variable, character(1))),
     split = list(train_ids = train_ids, test_ids = test_ids, fold_of_train_row = fold_of_train_row),
     actual = list(train_y = y[train_ids], test_y = y[test_ids]),
     units = tibble::tibble(variable = vapply(units, function(u) u$variable, character(1)),
-                           members = lapply(units, function(u) u$members)),
+                           members = lapply(units, function(u) u$members),
+                           date_unit = vapply(units, function(u) u$date_unit, logical(1))),
     data = df,
     row_id = row_id,
     derived_names = derived_names,
@@ -315,15 +330,20 @@ vs_make_folds <- function(n, k, strata = NULL) {
   folds
 }
 
-# Design matrix with treatment contrasts on all rows, and the unit of each column (0 for the intercept).
+# Design matrix with treatment contrasts on all rows. Every member column is one term (a factor member is one
+# term with all its dummy columns). Returns the unit and the member of each design column (0 for the intercept),
+# the design columns of each unit and of each member, and the unit of each member.
 vs_design <- function(df, target, units) {
   cols <- unlist(lapply(units, function(u) u$members))
   fml <- stats::as.formula(paste0("~ ", paste0("`", cols, "`", collapse = " + ")))
   x <- stats::model.matrix(fml, data = df)
-  term_unit <- rep(seq_along(units), vapply(units, function(u) length(u$members), integer(1)))
-  col_unit <- c(0L, term_unit[attr(x, "assign")[-1]])
+  member_unit <- rep(seq_along(units), vapply(units, function(u) length(u$members), integer(1)))
+  col_member <- attr(x, "assign")
+  col_unit <- c(0L, member_unit[col_member[-1]])
   unit_cols <- lapply(seq_along(units), function(i) which(col_unit == i))
-  list(x = x, col_unit = col_unit, unit_cols = unit_cols)
+  member_cols <- lapply(seq_along(cols), function(j) which(col_member == j))
+  list(x = x, col_unit = col_unit, unit_cols = unit_cols, members = cols, member_unit = member_unit,
+       member_cols = member_cols)
 }
 
 # Runs every selection method on one training row set, then refits each candidate and predicts pred_rows.
@@ -356,8 +376,13 @@ vs_run_rowset <- function(ctx, key, train_rows, pred_rows, inner_foldid, candida
   })
 }
 
-vs_selection <- function(units, partial = integer(0), history = NULL, termination = NA_character_, path = NULL) {
-  list(status = "ok", units = sort(units), partial = sort(partial), history = history, termination = termination, path = path)
+# A successful selection. units and partial index ctx$units. term_total / term_selected give, per unit, the number
+# of terms and of selected terms (member columns for Stepwise, coefficients for Lasso / Elastic Net); NULL means
+# every unit counts as one fully selected term. terms holds the selected member columns (Stepwise only).
+vs_selection <- function(units, partial = integer(0), history = NULL, termination = NA_character_, path = NULL,
+                         term_total = NULL, term_selected = NULL, terms = NULL) {
+  list(status = "ok", units = sort(units), partial = sort(partial), history = history, termination = termination,
+       path = path, term_total = term_total, term_selected = term_selected, terms = terms)
 }
 
 vs_failed <- function(code, message) {
@@ -375,15 +400,21 @@ vs_safe_pair <- function(expr) {
   })
 }
 
-# Stepwise search over selection units on the design matrix. The criterion equals extractAIC():
-# n * log(RSS / n) + k * rank for lm, deviance + k * rank for logistic glm.
+# Stepwise search over terms on the design matrix (tam#41636 section 2.4). A term is one member column, so each
+# Date-derived part is added or removed on its own and a categorical column moves as one term. Always Include
+# terms are always in. The criterion equals extractAIC(): n * log(RSS / n) + k * rank for lm,
+# deviance + k * rank for logistic glm.
 vs_stepwise <- function(ctx, x, y, k) {
   n <- length(y)
-  unit_cols <- ctx$design$unit_cols
-  free <- setdiff(seq_along(ctx$units), ctx$fixed)
-  n_params <- function(units) 1 + length(unlist(unit_cols[units]))
-  crit <- function(units) {
-    cols <- c(1L, unlist(unit_cols[units]))
+  term_cols <- ctx$design$member_cols
+  term_unit <- ctx$design$member_unit
+  all_terms <- seq_along(term_cols)
+  fixed_terms <- all_terms[term_unit %in% ctx$fixed]
+  free <- setdiff(all_terms, fixed_terms)
+  n_params <- function(terms) 1 + length(unlist(term_cols[terms]))
+  n_vars <- function(terms) length(unique(term_unit[terms]))
+  crit <- function(terms) {
+    cols <- c(1L, unlist(term_cols[terms]))
     xs <- x[, cols, drop = FALSE]
     if (ctx$regression_type == "linear") {
       fit <- .lm.fit(xs, y)
@@ -394,45 +425,55 @@ vs_stepwise <- function(ctx, x, y, k) {
     }
   }
   if (ctx$direction == "forward") {
-    current <- ctx$fixed
+    current <- fixed_terms
   } else {
     if (ctx$n_candidates_user > VS_BACKWARD_MAX_CANDIDATES) {
       return(vs_failed("too_many_candidates", paste0("Backward and Both support up to ", VS_BACKWARD_MAX_CANDIDATES,
-                                                     " candidate variables. Use Forward instead.")))
+                                                     " candidate variables. Try the Forward direction.")))
     }
-    current <- seq_along(ctx$units)
+    current <- all_terms
     if (n_params(current) >= n) {
-      return(vs_failed("not_estimable", paste0("The model with all candidate variables cannot be estimated, since it has ",
-                                               n_params(current), " parameters for ", n, " training rows. Use Forward instead.")))
+      return(vs_failed("not_estimable", "The initial full model could not be fitted. Try the Forward direction."))
     }
   }
   limit <- floor(n * VS_FORWARD_PARAM_SHARE)
-  label <- function(u) ctx$units[[u]]$variable
+  term_label <- function(t) {
+    member <- ctx$design$members[t]
+    if (!is.null(ctx$member_label) && member %in% names(ctx$member_label)) unname(ctx$member_label[member]) else member
+  }
   cur_crit <- crit(current)
-  history <- list(data.frame(step = 0L, operation = "initial", variable = NA_character_, n_vars = length(current),
-                             criterion = cur_crit, stringsAsFactors = FALSE))
+  history <- list(data.frame(step = 0L, operation = "initial", term = NA_character_, variable = NA_character_,
+                             n_vars = n_vars(current), criterion = cur_crit, stringsAsFactors = FALSE))
   termination <- "no_improvement"
   repeat {
     adds <- if (ctx$direction %in% c("forward", "both")) setdiff(free, current) else integer(0)
-    drops <- if (ctx$direction %in% c("backward", "both")) intersect(current, free) else integer(0)
-    moves <- c(lapply(drops, function(u) list(op = "drop", unit = u, units = setdiff(current, u))),
-               lapply(adds, function(u) list(op = "add", unit = u, units = sort(c(current, u)))))
+    removes <- if (ctx$direction %in% c("backward", "both")) intersect(current, free) else integer(0)
+    moves <- c(lapply(removes, function(t) list(op = "remove", term = t, terms = setdiff(current, t))),
+               lapply(adds, function(t) list(op = "add", term = t, terms = sort(c(current, t)))))
     if (length(moves) == 0) break
-    crits <- vapply(moves, function(m) crit(m$units), numeric(1))
-    allowed <- vapply(moves, function(m) ctx$direction != "forward" || n_params(m$units) <= limit, logical(1))
+    crits <- vapply(moves, function(m) crit(m$terms), numeric(1))
+    allowed <- vapply(moves, function(m) ctx$direction != "forward" || n_params(m$terms) <= limit, logical(1))
     improving <- crits < cur_crit - VS_STEP_TOLERANCE
     if (!any(improving & allowed)) {
       if (any(improving & !allowed)) termination <- "parameter_limit"
       break
     }
     best <- which(improving & allowed)[which.min(crits[improving & allowed])]
-    current <- moves[[best]]$units
+    current <- moves[[best]]$terms
     cur_crit <- crits[best]
     history[[length(history) + 1]] <- data.frame(step = length(history), operation = moves[[best]]$op,
-                                                 variable = label(moves[[best]]$unit), n_vars = length(current),
-                                                 criterion = cur_crit, stringsAsFactors = FALSE)
+                                                 term = term_label(moves[[best]]$term),
+                                                 variable = ctx$units[[term_unit[moves[[best]]$term]]]$variable,
+                                                 n_vars = n_vars(current), criterion = cur_crit,
+                                                 stringsAsFactors = FALSE)
   }
-  vs_selection(current, history = do.call(rbind, history), termination = termination)
+  n_units <- length(ctx$units)
+  term_total <- tabulate(term_unit, nbins = n_units)
+  term_selected <- tabulate(term_unit[current], nbins = n_units)
+  units <- which(term_selected > 0)
+  vs_selection(units, partial = units[term_selected[units] < term_total[units]], history = do.call(rbind, history),
+               termination = termination, term_total = term_total, term_selected = term_selected,
+               terms = ctx$design$members[sort(current)])
 }
 
 # Lasso / Elastic Net selection. Lambda Min and Lambda 1-SE come from one cv.glmnet call. A unit is selected
@@ -466,7 +507,10 @@ vs_glmnet_select <- function(ctx, x, y, alpha, foldid) {
     sizes <- lengths(ctx$design$unit_cols)
     chosen <- which(counts > 0)
     partial <- setdiff(chosen[counts[chosen] < sizes[chosen]], ctx$fixed)
-    vs_selection(union(ctx$fixed, chosen), partial = partial, path = path)
+    selected_counts <- as.integer(counts)
+    selected_counts[ctx$fixed] <- sizes[ctx$fixed]
+    vs_selection(union(ctx$fixed, chosen), partial = partial, path = path, term_total = as.integer(sizes),
+                 term_selected = selected_counts)
   }
   list(min = pick("lambda.min"), se = pick("lambda.1se"))
 }
@@ -509,16 +553,37 @@ vs_refit <- function(ctx, units, train_rows, pred_rows) {
                                " training rows, so it cannot be estimated."),
                 pred = rep(NA_real_, length(pred_rows))))
   }
-  dependency <- if (any(is.na(stats::coef(fit)))) vs_dependency_message(ctx, units, train_rows) else NULL
-  list(error = NULL, pred = pred, singular = !is.null(dependency), dependency = dependency,
+  # tam#41636 section 4.3: an NA coefficient means the refit is rank deficient (Failed on the full training rows,
+  # CV Incomplete in an outer fold). The one exception is dependence entirely inside one Date column's derived
+  # parts, e.g. the raw Date parts where _abs_time is linear in _year and _day_of_year: a ranked Warning.
+  # The NA coefficients are read from the fitted model's own matrix, which has the training rows' factor levels.
+  coefs <- stats::coef(fit)
+  rank_deficient <- FALSE
+  date_aliased <- FALSE
+  dependency <- NULL
+  if (anyNA(coefs)) {
+    na_members <- unique(cols[attr(stats::model.matrix(fit), "assign")[is.na(coefs)]])
+    na_units <- unique(ctx$design$member_unit[match(na_members, ctx$design$members)])
+    dependency <- vs_dependency_message(ctx, units, train_rows)
+    if (!is.null(dependency) || !all(vapply(ctx$units[na_units], function(u) u$date_unit, logical(1)))) {
+      rank_deficient <- TRUE
+      if (is.null(dependency)) {
+        dependency <- paste0("NA coefficient: ", paste(vapply(ctx$units[na_units], function(u) u$variable, character(1)),
+                                                       collapse = ", "))
+      }
+      pred <- rep(NA_real_, length(pred_rows))
+    } else {
+      date_aliased <- TRUE
+    }
+  }
+  list(error = NULL, pred = pred, rank_deficient = rank_deficient, date_aliased = date_aliased, dependency = dependency,
        separation = any(grepl("fitted probabilities numerically 0 or 1", warnings)),
        not_converged = ctx$regression_type == "logistic" && !isTRUE(fit$converged))
 }
 
-# Message naming the selected units that are linearly dependent on earlier ones, or NULL when there are none.
-# Dependence inside one unit is not counted: the parts of a raw Date (preprocess_regression_data_after_sample)
-# are aliased by construction, since _abs_time is a linear function of _year and _day_of_year. In both cases
-# lm drops the aliased column (NA coefficient) as build_lm.fast does, and predictions still work.
+# Text naming the selected units that are linearly dependent on earlier ones ("b is a linear combination of a"),
+# or NULL when there are none. Dependence inside one unit is not counted here: the parts of a raw Date
+# (preprocess_regression_data_after_sample) are aliased by construction.
 vs_dependency_message <- function(ctx, units, train_rows) {
   x <- ctx$design$x[train_rows, , drop = FALSE]
   variable_of <- function(u) ctx$units[[u]]$variable
@@ -540,8 +605,7 @@ vs_dependency_message <- function(ctx, units, train_rows) {
     prev_cols <- c(prev_cols, cols)
   }
   if (length(parts) == 0) return(NULL)
-  paste0("Linearly dependent variables (", paste(parts, collapse = "; "),
-         "). The aliased coefficients are NA and the model is still evaluated.")
+  paste(parts, collapse = "; ")
 }
 
 vs_rmse <- function(actual, predicted) sqrt(mean((actual - predicted)^2))
@@ -564,88 +628,108 @@ vs_auc <- function(actual, predicted) {
   auroc(predicted, actual == 1)
 }
 
+# Status Detail messages (tam#41636 section 4.3; the spec copy where it gives one).
 vs_reason_messages <- c(
+  rank_deficient = "A standard regression model could not be fitted reliably due to rank deficiency.",
   not_converged = "The refit logistic model did not converge.",
-  separation = "Complete or quasi-complete separation in the refit logistic model.",
-  cv_incomplete = "Some validation fold rows could not be predicted (for example, a category not in its training rows), so CV is incomplete.",
-  test_unpredictable = "Some test rows could not be predicted (for example, a category not in the training data)."
+  separation = "Complete separation was detected. Predictions are evaluated, but coefficient estimates may be unstable.",
+  date_terms_aliased = "Some terms derived from the same date column are linearly dependent, so their coefficients are NA. Predictions are evaluated.",
+  cv_incomplete = "At least one validation fold could not be evaluated. This candidate is excluded from the recommendation.",
+  test_unavailable = "Some test rows could not be predicted (for example, a category not in the training data), so the test metrics are not available.",
+  r2_undefined = "R Squared is undefined because the observed target values are constant."
 )
+# Status of each non-failed reason code; the most severe one wins (VS_STATUS_LABELS order).
+VS_REASON_STATUS <- c(separation = "warning", date_terms_aliased = "warning", r2_undefined = "warning",
+                      cv_incomplete = "cv_incomplete", test_unavailable = "test_unavailable")
 
 # One candidate record (design section 4) from the per-fold and final runs.
 vs_candidate_record <- function(id, ctx, fold_runs, final_run, folds, train_y, test_y) {
   final <- final_run[[id]]
   variable_of <- function(units) vapply(ctx$units[units], function(u) u$variable, character(1))
+  n_folds <- length(fold_runs)
   rec <- list(id = id, label = unname(VS_CANDIDATE_LABELS[id]), status = "ok", reason_code = NA_character_,
-              reason = NA_character_, selected = character(0), partial = character(0), n_vars = NA_integer_,
+              reason = NA_character_, dependency = NA_character_, selected = character(0), partial = character(0),
+              selected_terms = NULL, n_encoded_terms = NULL, n_selected_terms = NULL, n_vars = NA_integer_,
               fold_selected = NULL, fold_metric = NULL, oof_pred = NULL, test_pred = NULL,
               cv_primary = NA_real_, cv_se = NA_real_, cv_secondary = NA_real_,
               test_primary = NA_real_, test_secondary = NA_real_,
+              n_cv_folds_completed = 0L, n_cv_folds_expected = n_folds,
               history = final$history, termination = if (is.null(final$termination)) NA_character_ else final$termination,
               path = final$path)
   rec$fold_selected <- lapply(fold_runs, function(r) {
     if (r[[id]]$status == "failed") NA_character_ else variable_of(r[[id]]$units)
   })
-  if (final$status == "failed") {
+  fail <- function(code, message) {
     rec$status <- "failed"
-    rec$reason_code <- final$reason_code
-    rec$reason <- final$reason
-    return(rec)
+    rec$reason_code <- code
+    rec$reason <- message
+    rec
   }
-  rec$selected <- variable_of(final$units)
-  rec$partial <- variable_of(final$partial)
-  rec$n_vars <- length(final$units)
-  codes <- character(0)
-  messages <- character(0)
-  add_reason <- function(code, message = vs_reason_messages[[code]]) {
-    codes <<- c(codes, code)
-    messages <<- c(messages, message)
-  }
+  if (final$status == "failed") return(fail(final$reason_code, final$reason))
   refit <- final$refit
-  if (!is.null(refit$error)) {
-    add_reason("refit_failed", refit$error)
-  } else if (refit$not_converged && !refit$separation) {
-    add_reason("not_converged")
-  }
-  if (length(codes) > 0) {
-    rec$status <- "failed"
-    rec$reason_code <- codes[1]
-    rec$reason <- messages[1]
+  if (!is.null(refit$error)) return(fail("refit_failed", refit$error))
+  if (refit$not_converged && !refit$separation) return(fail("not_converged", vs_reason_messages[["not_converged"]]))
+  if (refit$rank_deficient) {
+    rec <- fail("rank_deficient", vs_reason_messages[["rank_deficient"]])
+    rec$dependency <- refit$dependency
     return(rec)
   }
 
+  rec$selected <- variable_of(final$units)
+  rec$partial <- variable_of(final$partial)
+  rec$selected_terms <- final$terms
+  n_units <- length(ctx$units)
+  all_vars <- vapply(ctx$units, function(u) u$variable, character(1))
+  # Full Model has no term counts of its own: every member column of a selected unit counts as a selected term.
+  members <- tabulate(ctx$design$member_unit, nbins = n_units)
+  total <- if (is.null(final$term_total)) members else as.integer(final$term_total)
+  chosen <- if (is.null(final$term_selected)) members * (seq_len(n_units) %in% final$units) else as.integer(final$term_selected)
+  rec$n_encoded_terms <- stats::setNames(total, all_vars)
+  rec$n_selected_terms <- stats::setNames(chosen, all_vars)
+  rec$n_vars <- length(final$units)
+
+  codes <- character(0)
   oof <- rep(NA_real_, length(folds))
   separation <- refit$separation
+  date_aliased <- refit$date_aliased
   for (k in seq_along(fold_runs)) {
     r <- fold_runs[[k]][[id]]
     if (r$status != "failed" && is.null(r$refit$error)) {
       oof[folds == k] <- r$refit$pred
       separation <- separation || isTRUE(r$refit$separation)
+      date_aliased <- date_aliased || isTRUE(r$refit$date_aliased)
     }
   }
+  rec$n_cv_folds_completed <- sum(vapply(seq_along(fold_runs), function(k) !anyNA(oof[folds == k]), logical(1)))
   rec$oof_pred <- oof
   rec$test_pred <- refit$pred
-  if (refit$singular) add_reason("singular", refit$dependency)
-  if (separation) add_reason("separation")
+  if (date_aliased) codes <- c(codes, "date_terms_aliased")
+  if (separation) codes <- c(codes, "separation")
   metric <- if (ctx$regression_type == "linear") vs_rmse else vs_log_loss
   secondary <- if (ctx$regression_type == "linear") vs_r_squared else vs_auc
+  r2_undefined <- FALSE
   if (anyNA(oof)) {
-    add_reason("cv_incomplete")
+    codes <- c(codes, "cv_incomplete")
   } else {
     rec$fold_metric <- vapply(sort(unique(folds)), function(k) metric(train_y[folds == k], oof[folds == k]), numeric(1))
     rec$cv_primary <- mean(rec$fold_metric)
     rec$cv_se <- stats::sd(rec$fold_metric) / sqrt(length(rec$fold_metric))
     rec$cv_secondary <- secondary(train_y, oof)
+    r2_undefined <- ctx$regression_type == "linear" && is.na(rec$cv_secondary)
   }
   if (anyNA(refit$pred)) {
-    add_reason("test_unpredictable")
+    codes <- c(codes, "test_unavailable")
   } else {
     rec$test_primary <- metric(test_y, refit$pred)
     rec$test_secondary <- secondary(test_y, refit$pred)
+    r2_undefined <- r2_undefined || (ctx$regression_type == "linear" && is.na(rec$test_secondary))
   }
+  if (r2_undefined) codes <- c(codes, "r2_undefined")
   if (length(codes) > 0) {
-    rec$status <- "warning"
+    statuses <- unname(VS_REASON_STATUS[codes])
+    rec$status <- names(VS_STATUS_LABELS)[min(match(statuses, names(VS_STATUS_LABELS)))]
     rec$reason_code <- paste(codes, collapse = ";")
-    rec$reason <- paste(messages, collapse = " ")
+    rec$reason <- paste(unname(vs_reason_messages[codes]), collapse = " ")
   }
   rec
 }
@@ -686,25 +770,40 @@ vs_label_of <- function(x, id) if (is.na(id)) NA_character_ else unname(VS_CANDI
 
 vs_list_text <- function(values) if (length(values) == 0) "None" else paste(values, collapse = ", ")
 
+# Number of candidates whose outer CV primary metric was fully evaluated (the ones the ranking can use).
+vs_n_evaluated <- function(x) {
+  sum(vapply(x$candidates, function(c) c$status != "failed" && !is.na(c$cv_primary), logical(1)))
+}
+
+vs_recommendation_text <- function(best, simpler) {
+  dplyr::case_when(best & simpler ~ "Best Prediction, Simpler", best ~ "Best Prediction", simpler ~ "Simpler",
+                   TRUE ~ NA_character_)
+}
+
 vs_tidy_summary <- function(x) {
-  n_ok <- sum(vapply(x$candidates, function(c) c$status != "failed", logical(1)))
+  n_requested <- length(x$meta$candidates_requested)
+  n_eligible <- length(x$meta$candidates)
+  n_attempted <- length(x$candidates)
+  n_evaluated <- vs_n_evaluated(x)
   metric <- c("Regression Type", "Target Variable")
   value <- c(if (x$meta$regression_type == "linear") "Linear Regression" else "Logistic Regression", x$meta$target)
   if (x$meta$regression_type == "logistic") {
     metric <- c(metric, "Positive Class")
     value <- c(value, x$meta$positive_class)
   }
-  metric <- c(metric, "Number of Candidate Variables", "Number of Models Compared", "Successfully Evaluated",
-              "Number of Observations", "Training Observations", "Test Observations")
-  value <- c(value, length(x$meta$candidates), length(x$candidates),
-             paste0(n_ok, " / ", length(x$candidates)),
-             x$data_audit$n_after_sample, length(x$split$train_ids), length(x$split$test_ids))
-  if (x$data_audit$n_after_sample < x$data_audit$n_before_sample) {
-    metric <- c(metric, "Observations Before Sampling")
-    value <- c(value, x$data_audit$n_before_sample)
+  metric <- c(metric, "Number of Candidate Variables")
+  value <- c(value, n_requested)
+  if (n_eligible < n_requested) {
+    metric <- c(metric, "Eligible Candidate Variables")
+    value <- c(value, n_eligible)
   }
-  metric <- c(metric, "Always Include", "Best Prediction Model", "Simpler Model")
-  value <- c(value, vs_list_text(x$meta$always_include), vs_label_of(x, x$recommendation$best_id),
+  metric <- c(metric, "Number of Models Compared", "Number of Observations", "Training Observations",
+              "Test Observations", "Always Include", "Best Prediction Model", "Simpler Model")
+  value <- c(value,
+             if (n_evaluated == n_attempted) n_attempted else
+               paste0(n_evaluated, " successfully evaluated / ", n_attempted, " attempted"),
+             x$data_audit$n_after_sample, length(x$split$train_ids), length(x$split$test_ids),
+             vs_list_text(x$meta$always_include), vs_label_of(x, x$recommendation$best_id),
              vs_label_of(x, x$recommendation$simpler_id))
   tibble::tibble(Metric = metric, Value = as.character(value))
 }
@@ -717,57 +816,110 @@ vs_metric_names <- function(x) {
   }
 }
 
+# One row per candidate in display order. Metrics are unrounded: display rounding is the viz layer's
+# (tam#41636 section 1.2), so sorting and the recommendation agree with what R ranked.
 vs_tidy_model_comparison <- function(x) {
-  cs <- x$candidates
-  num <- function(f) round(vapply(cs, f, numeric(1)), VS_DECIMALS)
-  ret <- tibble::tibble(candidate = vapply(cs, function(c) c$id, character(1)),
-                        Model = vapply(cs, function(c) c$label, character(1)),
-                        Variables = vapply(cs, function(c) as.integer(c$n_vars), integer(1)),
+  cs <- unname(x$candidates)
+  num <- function(f) vapply(cs, f, numeric(1))
+  chr <- function(f) vapply(cs, f, character(1))
+  ids <- chr(function(c) c$id)
+  best <- ids %in% x$recommendation$best_id
+  simpler <- ids %in% x$recommendation$simpler_id
+  status <- chr(function(c) c$status)
+  n_vars <- vapply(cs, function(c) as.integer(c$n_vars), integer(1))
+  cannot <- dplyr::case_when(status == "failed" ~ "failed", n_vars == 0 ~ "no_variables", TRUE ~ NA_character_)
+  ret <- tibble::tibble(candidate = ids, Model = chr(function(c) c$label), family = unname(VS_CANDIDATE_FAMILIES[ids]),
+                        Variables = n_vars,
                         m1 = num(function(c) c$cv_primary), m2 = num(function(c) c$cv_secondary),
                         m3 = num(function(c) c$test_primary), m4 = num(function(c) c$test_secondary),
-                        Status = vapply(cs, function(c) c$status, character(1)),
-                        Reason = vapply(cs, function(c) c$reason, character(1)))
-  colnames(ret)[4:7] <- vs_metric_names(x)
-  ret$Best <- ret$candidate %in% x$recommendation$best_id
-  ret$Simpler <- ret$candidate %in% x$recommendation$simpler_id
+                        Recommendation = vs_recommendation_text(best, simpler),
+                        status_code = status, Status = unname(VS_STATUS_LABELS[status]),
+                        `Status Detail` = chr(function(c) c$reason), status_detail_code = chr(function(c) c$reason_code),
+                        dependency = chr(function(c) c$dependency),
+                        Best = best, Simpler = simpler, cv_se = num(function(c) c$cv_se),
+                        n_cv_folds_completed = vapply(cs, function(c) as.integer(c$n_cv_folds_completed), integer(1)),
+                        n_cv_folds_expected = vapply(cs, function(c) as.integer(c$n_cv_folds_expected), integer(1)),
+                        can_create_model = is.na(cannot), cannot_create_reason = cannot)
+  colnames(ret)[5:8] <- vs_metric_names(x)
   ret
 }
 
-# Long data for the Number of Variables vs. Prediction Error scatter (CV and Test panels). Failed candidates
+# Long data for the Model Complexity vs. Prediction Error scatter (CV and Test panels). Failed candidates
 # and missing values are left out. Unrounded, since it is chart data.
 vs_tidy_complexity_error <- function(x) {
   rows <- lapply(x$candidates, function(c) {
-    tibble::tibble(candidate = c$id, Model = c$label, Variables = as.integer(c$n_vars), Data = c("CV", "Test"),
-                   Error = c(c$cv_primary, c$test_primary),
-                   Best = c$id %in% x$recommendation$best_id, Simpler = c$id %in% x$recommendation$simpler_id)
+    best <- c$id %in% x$recommendation$best_id
+    simpler <- c$id %in% x$recommendation$simpler_id
+    tibble::tibble(candidate = c$id, Model = c$label, short_label = unname(VS_CANDIDATE_SHORT_LABELS[c$id]),
+                   family = unname(VS_CANDIDATE_FAMILIES[c$id]), Variables = as.integer(c$n_vars),
+                   evaluation = c("cv", "test"), Data = c("Cross Validation (Fold Mean)", "Test Data"),
+                   Error = c(c$cv_primary, c$test_primary), cv_se = c(c$cv_se, NA_real_),
+                   status_code = c$status, Status = unname(VS_STATUS_LABELS[c$status]),
+                   Best = best, Simpler = simpler, Recommendation = vs_recommendation_text(best, simpler))
   })
   ret <- dplyr::bind_rows(rows)
-  ret[!is.na(ret$Error), , drop = FALSE]
+  ret[ret$status_code != "failed" & !is.na(ret$Error), , drop = FALSE]
 }
 
+# Selection state of every requested variable for every candidate (tam#41636 section 2.4), in the order the
+# variables were requested. Variables removed by preprocessing are unavailable for every candidate.
+vs_variable_states <- function(x, candidates) {
+  vars <- x$meta$candidates_requested
+  dropped_all_na <- x$data_audit$dropped_all_na
+  dropped_single <- x$data_audit$dropped_single_value
+  removed <- vars %in% c(dropped_all_na, dropped_single)
+  fixed <- vars %in% x$meta$always_include
+  lapply(candidates, function(c) {
+    eligible <- !removed & c$status != "failed"
+    n_total <- n_sel <- rep(NA_integer_, length(vars))
+    if (c$status != "failed") {
+      n_total[eligible] <- unname(c$n_encoded_terms[vars[eligible]])
+      n_sel[eligible] <- unname(c$n_selected_terms[vars[eligible]])
+    }
+    state <- dplyr::case_when(!eligible ~ "unavailable", fixed ~ "fixed", vars %in% c$partial ~ "partial",
+                              vars %in% c$selected ~ "selected", TRUE ~ "not_selected")
+    tibble::tibble(variable = vars, original_order = seq_along(vars), selection_state = state,
+                   included_in_refit = ifelse(state == "unavailable", NA, state != "not_selected"),
+                   n_encoded_terms = n_total, n_selected_terms = n_sel)
+  })
+}
+
+# Wide Variable Selection Matrix (tam#41636 section 5.1): one row per requested variable, one display column per
+# selection candidate (Full Model excluded), Selected In / Valid Candidates, and per candidate the hidden columns
+# <id>_state, <id>_terms_selected and <id>_terms_total.
 vs_tidy_selection_matrix <- function(x) {
   sel <- Filter(function(c) c$id != "full", x$candidates)
-  vars <- x$units$variable
+  states <- vs_variable_states(x, sel)
+  vars <- x$meta$candidates_requested
+  removed_reason <- dplyr::case_when(vars %in% x$data_audit$dropped_all_na ~ "no_valid_values",
+                                     vars %in% x$data_audit$dropped_single_value ~ "single_value",
+                                     TRUE ~ NA_character_)
+  fixed <- vars %in% x$meta$always_include & is.na(removed_reason)
   ret <- tibble::tibble(Variable = vars)
-  ok <- Filter(function(c) c$status != "failed", sel)
-  for (c in sel) {
-    state <- if (c$status == "failed") {
-      rep("Unavailable", length(vars))
-    } else {
-      dplyr::case_when(vars %in% x$meta$always_include ~ "Always Include",
-                       vars %in% c$partial ~ "Partially Selected",
-                       vars %in% c$selected ~ "Selected",
-                       TRUE ~ "Not Selected")
-    }
-    ret[[c$label]] <- state
+  for (i in seq_along(sel)) {
+    st <- states[[i]]
+    text <- unname(VS_STATE_LABELS[st$selection_state])
+    partial <- st$selection_state == "partial"
+    text[partial] <- paste0(text[partial], " (", st$n_selected_terms[partial], "/", st$n_encoded_terms[partial], ")")
+    ret[[sel[[i]]$label]] <- text
   }
-  fixed <- vars %in% x$meta$always_include
-  count <- vapply(vars, function(v) sum(vapply(ok, function(c) v %in% c$selected, logical(1))), numeric(1))
-  ret[["Model Count"]] <- ifelse(fixed, NA_real_, unname(count))
-  ret[["Models Evaluated"]] <- length(ok)
-  ret[["Model Count Label"]] <- ifelse(fixed, "Always Include", paste0(unname(count), "/", length(ok)))
-  # Model Count descending; a fixed variable ranks as if in every model, after the variables that really are.
-  ret[order(-ifelse(fixed, length(ok), count), fixed, seq_along(vars)), , drop = FALSE]
+  valid <- if (length(sel) == 0) rep(0L, length(vars)) else
+    as.integer(Reduce(`+`, lapply(states, function(st) st$selection_state != "unavailable")))
+  selected_in <- if (length(sel) == 0) rep(0, length(vars)) else
+    Reduce(`+`, lapply(states, function(st) as.numeric(st$selection_state %in% c("selected", "partial"))))
+  ret[["Selected In"]] <- ifelse(fixed | valid == 0, NA_real_, selected_in)
+  ret[["Valid Candidates"]] <- valid
+  for (i in seq_along(sel)) {
+    st <- states[[i]]
+    ret[[paste0(sel[[i]]$id, "_state")]] <- st$selection_state
+    ret[[paste0(sel[[i]]$id, "_terms_selected")]] <- st$n_selected_terms
+    ret[[paste0(sel[[i]]$id, "_terms_total")]] <- st$n_encoded_terms
+  }
+  ret$unavailable_reason <- removed_reason
+  ret$original_order <- seq_along(vars)
+  # Selected In descending (ties in the original order), then fixed rows, then rows with no valid result.
+  group <- ifelse(!is.na(removed_reason) | (valid == 0 & !fixed), 3L, ifelse(fixed, 2L, 1L))
+  ret[order(group, -ifelse(group == 1L, selected_in, 0), seq_along(vars)), , drop = FALSE]
 }
 
 vs_tidy_analysis_conditions <- function(x) {
@@ -776,7 +928,7 @@ vs_tidy_analysis_conditions <- function(x) {
   methods <- unname(VS_METHOD_LABELS[s$methods])
   metric <- c("Target Variable", "Selection Methods", "Ratio for Test Data", "Data Splitting Method",
               "Cross Validation Folds")
-  value <- c(x$meta$target, paste(methods, collapse = ", "), s$test_rate,
+  value <- c(x$meta$target, paste(methods, collapse = ", "), sprintf("%.2f", s$test_rate),
              if (s$test_split_type == "stratified") "Stratified by Target Variable" else "Random", s$cv_folds)
   if (any(c("step_aic", "step_bic") %in% s$methods)) {
     metric <- c(metric, "Stepwise Direction")
@@ -784,35 +936,46 @@ vs_tidy_analysis_conditions <- function(x) {
   }
   if ("enet" %in% s$methods) {
     metric <- c(metric, "Elastic Net Alpha")
-    value <- c(value, s$enet_alpha)
+    value <- c(value, sprintf("%.2f", s$enet_alpha))
   }
-  metric <- c(metric, "Sample Data", "Max # of Categories for Predictor Vars", "Random Seed",
-              "Rows Removed for NA/Inf in Target", "Rows Removed for NA/Inf in Predictors", "Columns Removed (All NA)",
-              "Columns Removed (Only One Value)", "Rows Before Sampling", "Rows After Sampling",
-              "Columns with Categories Grouped into Other", "Order of Processing")
-  value <- c(value, if (is.null(s$max_nrow)) "Off" else s$max_nrow, s$predictor_n,
-             if (is.null(x$meta$seed)) "None" else x$meta$seed,
-             a$n_target_na_removed, a$n_predictor_na_removed, vs_list_text(a$dropped_all_na),
-             vs_list_text(a$dropped_single_value), a$n_before_sample, a$n_after_sample, vs_list_text(a$lumped_columns),
-             paste("NA/Inf rows are removed for all candidate variables together, then data is sampled, then categories",
-                   "are grouped into Other using all rows, before the training/test split and the CV folds."))
+  metric <- c(metric, "Sample Data")
+  value <- c(value, if (is.null(s$max_nrow)) "Off" else "On")
+  if (!is.null(s$max_nrow)) {
+    metric <- c(metric, "Maximum Number of Sampled Rows")
+    value <- c(value, format(s$max_nrow, scientific = FALSE))
+  }
+  metric <- c(metric, "Max # of Categories for Predictor Vars", "Random Seed",
+              "Original Observations", "Rows Excluded Due to Missing or Infinite Target Values",
+              "Predictor Columns with No Valid Values", "Rows Excluded Due to Missing or Infinite Predictor Values",
+              "Observations Before Sampling", "Observations After Sampling", "Predictor Columns Grouped into Other",
+              "Expanded Date Predictors", "Predictor Columns with Only One Unique Value", "Observations Used",
+              "Training Observations", "Test Observations")
+  value <- c(value, s$predictor_n, if (is.null(x$meta$seed)) "None" else x$meta$seed,
+             a$n_original, a$n_target_na_removed, vs_list_text(a$dropped_all_na), a$n_predictor_na_removed,
+             a$n_before_sample, if (isTRUE(a$sampled)) a$n_after_sample else "No sampling",
+             vs_list_text(a$lumped_columns), vs_list_text(a$expanded_dates), vs_list_text(a$dropped_single_value),
+             a$n_after_sample, length(x$split$train_ids), length(x$split$test_ids))
+  if (length(x$meta$always_include_dropped) > 0) {
+    metric <- c(metric, "Always Include Variables Removed")
+    value <- c(value, vs_list_text(x$meta$always_include_dropped))
+  }
+  metric <- c(metric, "Order of Processing")
+  value <- c(value, paste("NA/Inf rows are removed for all candidate variables together, then data is sampled, then categories",
+                          "are grouped into Other using all rows, before the training/test split and the CV folds."))
   tibble::tibble(Metric = metric, Value = as.character(value))
 }
 
-# Long form (candidate, variable, state) of every selected variable, so that an agent can pass a candidate's
-# variable list to a new regression analytics.
+# Long form (candidate x requested variable) of the selection states of every candidate, Full Model included, so
+# that an agent can pass a candidate's variables (included_in_refit) to a new regression analytics.
 vs_tidy_candidates <- function(x) {
-  rows <- lapply(x$candidates, function(c) {
-    if (length(c$selected) == 0) return(NULL)
-    state <- dplyr::case_when(c$selected %in% x$meta$always_include ~ "always_include",
-                              c$selected %in% c$partial ~ "partial",
-                              TRUE ~ "selected")
-    tibble::tibble(candidate = c$id, Model = c$label, variable = c$selected, state = state, status = c$status)
+  states <- vs_variable_states(x, x$candidates)
+  rows <- lapply(seq_along(x$candidates), function(i) {
+    c <- x$candidates[[i]]
+    st <- states[[i]]
+    tibble::tibble(candidate = c$id, Model = c$label, variable = st$variable, original_order = st$original_order,
+                   selection_state = st$selection_state, included_in_refit = st$included_in_refit,
+                   n_encoded_terms = st$n_encoded_terms, n_selected_terms = st$n_selected_terms,
+                   status_code = c$status)
   })
-  ret <- dplyr::bind_rows(rows)
-  if (nrow(ret) == 0) {
-    ret <- tibble::tibble(candidate = character(0), Model = character(0), variable = character(0),
-                          state = character(0), status = character(0))
-  }
-  ret
+  dplyr::bind_rows(rows)
 }
