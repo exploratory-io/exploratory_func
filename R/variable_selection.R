@@ -181,7 +181,8 @@ exp_variable_selection <- function(df, target, ...,
                       n_before_sample = n_before_sample, n_after_sample = nrow(df),
                       sampled = nrow(df) < n_before_sample, lumped_columns = lumped,
                       expanded_dates = vapply(Filter(function(u) u$date_unit, units), function(u) u$variable, character(1))),
-    split = list(train_ids = train_ids, test_ids = test_ids, fold_of_train_row = fold_of_train_row),
+    split = list(train_ids = train_ids, test_ids = test_ids, fold_of_train_row = fold_of_train_row,
+                 inner_full = inner_full),
     actual = list(train_y = y[train_ids], test_y = y[test_ids]),
     units = tibble::tibble(variable = vapply(units, function(u) u$variable, character(1)),
                            members = lapply(units, function(u) u$members),
@@ -331,8 +332,9 @@ vs_make_folds <- function(n, k, strata = NULL) {
 }
 
 # Design matrix with treatment contrasts on all rows. Every member column is one term (a factor member is one
-# term with all its dummy columns). Returns the unit and the member of each design column (0 for the intercept),
-# the design columns of each unit and of each member, and the unit of each member.
+# term with all its dummy columns). Returns the unit, the member and the category level (NA for a numeric member)
+# of each design column (unit and member 0 for the intercept), the design columns of each unit and of each member,
+# and the unit of each member.
 vs_design <- function(df, target, units) {
   cols <- unlist(lapply(units, function(u) u$members))
   fml <- stats::as.formula(paste0("~ ", paste0("`", cols, "`", collapse = " + ")))
@@ -342,8 +344,21 @@ vs_design <- function(df, target, units) {
   col_unit <- c(0L, member_unit[col_member[-1]])
   unit_cols <- lapply(seq_along(units), function(i) which(col_unit == i))
   member_cols <- lapply(seq_along(cols), function(j) which(col_member == j))
+  col_level <- rep(NA_character_, ncol(x))
+  for (j in seq_along(cols)) {
+    levels <- vs_member_levels(df[[cols[j]]])
+    if (!is.null(levels)) col_level[member_cols[[j]]] <- levels[-1][seq_along(member_cols[[j]])]
+  }
   list(x = x, col_unit = col_unit, unit_cols = unit_cols, members = cols, member_unit = member_unit,
-       member_cols = member_cols)
+       member_cols = member_cols, col_member = col_member, col_level = col_level)
+}
+
+# Levels model.matrix expands a categorical column into (the first one is the treatment-contrast reference),
+# or NULL for a numeric column.
+vs_member_levels <- function(v) {
+  if (is.factor(v)) return(levels(v))
+  if (is.character(v) || is.logical(v)) return(levels(factor(v)))
+  NULL
 }
 
 # Runs every selection method on one training row set, then refits each candidate and predicts pred_rows.
@@ -495,11 +510,16 @@ vs_glmnet_select <- function(ctx, x, y, alpha, foldid) {
   measure <- if (ctx$regression_type == "linear") "mse" else "deviance"
   cv <- suppressWarnings(glmnet::cv.glmnet(xg, y, family = family, alpha = alpha, foldid = foldid,
                                            penalty.factor = penalty, type.measure = measure, standardize = TRUE))
-  n_units_path <- apply(as.matrix(cv$glmnet.fit$beta) != 0, 2, function(nz) {
-    length(unique(c(ctx$fixed, col_unit[nz[seq_along(col_unit)]])))
-  })
-  path <- list(alpha = alpha, lambda = cv$lambda, cvm = cv$cvm, cvsd = cv$cvsd, n_vars = unname(n_units_path),
-               lambda_min = cv$lambda.min, lambda_1se = cv$lambda.1se, beta = cv$glmnet.fit$beta)
+  # The path of the fit, without the padding column. The internal CV error is matched by lambda value, so that a
+  # lambda the CV did not evaluate keeps NA (tam#41636 section 6.5: no interpolation).
+  beta <- as.matrix(cv$glmnet.fit$beta)[seq_along(col_unit), , drop = FALSE]
+  lambda <- cv$glmnet.fit$lambda
+  n_units_path <- apply(beta != 0, 2, function(nz) length(unique(c(ctx$fixed, col_unit[nz]))))
+  cv_pos <- match(lambda, cv$lambda)
+  path <- list(alpha = alpha, lambda = lambda, cvm = cv$cvm[cv_pos], cvsd = cv$cvsd[cv_pos],
+               n_vars = as.integer(unname(n_units_path)), lambda_min = cv$lambda.min, lambda_1se = cv$lambda.1se,
+               beta = unname(beta), col_member = ctx$design$members[ctx$design$col_member[-1]],
+               col_level = ctx$design$col_level[-1], col_fixed = col_unit %in% ctx$fixed)
   pick <- function(s) {
     beta <- as.vector(stats::coef(cv, s = s))[-1][seq_along(col_unit)]
     nz_units <- col_unit[beta != 0]
@@ -578,7 +598,23 @@ vs_refit <- function(ctx, units, train_rows, pred_rows) {
   }
   list(error = NULL, pred = pred, rank_deficient = rank_deficient, date_aliased = date_aliased, dependency = dependency,
        separation = any(grepl("fitted probabilities numerically 0 or 1", warnings)),
-       not_converged = ctx$regression_type == "logistic" && !isTRUE(fit$converged))
+       not_converged = ctx$regression_type == "logistic" && !isTRUE(fit$converged),
+       coefs = vs_coef_table(fit, cols))
+}
+
+# Coefficients of a refit lm / glm without the intercept: member column, category level (NA for a numeric member)
+# and estimate (NA where the fit could not estimate it). Mapped by the model matrix's assign, not by name.
+vs_coef_table <- function(fit, cols) {
+  coefs <- stats::coef(fit)
+  assign <- attr(stats::model.matrix(fit), "assign")
+  keep <- assign > 0
+  member <- cols[assign[keep]]
+  level <- rep(NA_character_, length(member))
+  for (col in unique(member)) {
+    levels <- fit$xlevels[[col]]
+    if (!is.null(levels)) level[member == col] <- levels[-1][seq_len(sum(member == col))]
+  }
+  data.frame(member = member, level = level, estimate = unname(coefs[keep]), stringsAsFactors = FALSE)
 }
 
 # Text naming the selected units that are linearly dependent on earlier ones ("b is a linear combination of a"),
@@ -655,7 +691,10 @@ vs_candidate_record <- function(id, ctx, fold_runs, final_run, folds, train_y, t
               test_primary = NA_real_, test_secondary = NA_real_,
               n_cv_folds_completed = 0L, n_cv_folds_expected = n_folds,
               history = final$history, termination = if (is.null(final$termination)) NA_character_ else final$termination,
-              path = final$path)
+              path = final$path, selection_status = final$status,
+              selection_reason_code = if (final$status == "failed") final$reason_code else NA_character_,
+              selection_reason = if (final$status == "failed") final$reason else NA_character_,
+              coefficients = NULL)
   rec$fold_selected <- lapply(fold_runs, function(r) {
     if (r[[id]]$status == "failed") NA_character_ else variable_of(r[[id]]$units)
   })
@@ -675,6 +714,7 @@ vs_candidate_record <- function(id, ctx, fold_runs, final_run, folds, train_y, t
     return(rec)
   }
 
+  rec$coefficients <- refit$coefs
   rec$selected <- variable_of(final$units)
   rec$partial <- variable_of(final$partial)
   rec$selected_terms <- final$terms
@@ -979,3 +1019,4 @@ vs_tidy_candidates <- function(x) {
   })
   dplyr::bind_rows(rows)
 }
+
