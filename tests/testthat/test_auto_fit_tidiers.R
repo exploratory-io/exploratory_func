@@ -11,6 +11,7 @@ AUTO_FIT_REPORT_COLUMNS <- list(
                   "fold_scores", "features_json"),
   settings = c("Item", "Value"),
   target_distribution = c("Category", "Data Type", "Rows", "Ratio"),
+  target_statistics = c("Data Type", "Mean", "Median", "Standard Deviation", "Rows"),
   model_best = c("Model", "Kind", "CV Score", "CV SD", "Folds", "Baseline CV Score"),
   history = c("Elapsed Seconds", "Model", "Best CV Score", "Last Improvement", "Search End", "Setup End Seconds"),
   fold_scores = c("Candidate", "Model", "Fold", "Fold Score"),
@@ -80,6 +81,8 @@ TIDIER_RESULTS <- local({
 })
 
 RUN_METRIC_LABELS <- c(numeric = "RMSE", logical = "AUC", multiclass = "Accuracy")
+# The same metrics as the Model Metrics table names them (winner_metrics rows).
+RUN_MODEL_METRIC_LABELS <- c(numeric = "RMSE", logical = "ROC AUC", multiclass = "Accuracy Rate")
 
 expect_report_columns <- function(x, type, ...) {
   pretty <- tidy_auto_fit(x, type = type, pretty.name = TRUE, ...)
@@ -516,26 +519,108 @@ test_that("winner_params: the rounds row names how the count was chosen", {
   expect_identical(out$value[out$setting == "rounds (median of each fold early stop)"], "41")
 })
 
-test_that("winner_metrics: the run's metric first, CV mean and sd against the test score", {
+# The metric columns of the winner's Model Metrics table (raw names), the counts left out.
+model_metric_names <- function(x) {
+  setdiff(names(tidy_auto_fit(x, type = "winner_model_metrics", pretty.name = FALSE)), c("data_type", "n", "n_true", "n_false"))
+}
+
+test_that("winner_metrics: every Model Metrics metric, run's metric first, CV mean and sd next to the test value", {
+  run_raw <- c(numeric = "root_mean_square_error", logical = "roc_auc", multiclass = "accuracy_rate")
   for (target_type in names(TIDIER_RESULTS)) {
     x <- TIDIER_RESULTS[[target_type]]
     out <- expect_report_columns(x, "winner_metrics")
     pretty <- tidy_auto_fit(x, type = "winner_metrics", pretty.name = TRUE)
-    expect_identical(pretty$Metric[[1]], RUN_METRIC_LABELS[[target_type]], info = target_type)
+    expect_identical(pretty$Metric[[1]], RUN_MODEL_METRIC_LABELS[[target_type]], info = target_type)
+    # The same metrics as the Model Metrics table beside it (PRD 12.1), the run's own first.
+    expect_setequal(out$metric, model_metric_names(x))
+    expect_identical(out$metric[[1]], run_raw[[target_type]], info = target_type)
+    expect_false(any(out$metric %in% c("n", "n_true", "n_false", "is_test_data", "data_type")))
+    # Test is the Model Metrics table's Test row; CV is each fold's same metric, so every metric has both.
+    test_row <- tidy_auto_fit(x, type = "winner_model_metrics", pretty.name = FALSE)
+    test_row <- test_row[test_row$data_type == "Test", , drop = FALSE]
+    expect_equal(out$test, vapply(out$metric, function(m) test_row[[m]][[1]], numeric(1), USE.NAMES = FALSE), info = target_type)
     expect_equal(out$test[[1]], x$winner$score, info = target_type)
+    expect_true(all(is.finite(out$cv_mean)), info = target_type)
+    expect_true(all(is.finite(out$cv_sd)), info = target_type)
+    # The run's metric over the folds is the leaderboard score.
     expect_equal(out$cv_mean[[1]], mean(x$winner_recipe$cv_scores), info = target_type)
     expect_equal(out$cv_sd[[1]], stats::sd(x$winner_recipe$cv_scores), info = target_type)
-    expect_false(any(out$metric %in% c("n", "is_test_data")))
     # "mean \u00b1 SD" with three decimals next to the test score (PRD 12.1: "0.858 \u00b1 0.006"), thousands separated.
     three <- function(v) formatC(base::round(v, 3), format = "f", digits = 3, big.mark = ",")
-    expect_identical(out$cv_mean_sd[[1]], paste0(three(out$cv_mean[[1]]), " \u00b1 ", three(out$cv_sd[[1]])), info = target_type)
+    expect_identical(out$cv_mean_sd, paste0(three(out$cv_mean), " \u00b1 ", three(out$cv_sd)), info = target_type)
     # CV first, then the test score (PRD 12.1: the table puts the CV result and the test data side by side).
-    expect_identical(names(out)[match(c("cv_mean_sd", "test"), names(out))], c("cv_mean_sd", "test"))
     expect_lt(match("cv_mean_sd", names(out)), match("test", names(out)))
     expect_true(is.character(out$cv_mean_sd))
   }
   expect_identical(auto_fit_mean_sd_text(c(0.5, 12.3456, NA, 21656.8654), c(0.04, NA, 1, 1085.5667)),
                    c("0.500 \u00b1 0.040", "12.346", NA, "21,656.865 \u00b1 1,085.567"))
+})
+
+test_that("winner_metrics: a result without the per-fold report metrics keeps the CV of the metrics it has", {
+  x <- TIDIER_RESULTS$logical
+  x$winner_recipe$cv_model_metrics <- NULL # A result of 17.0.18: the folds kept the default evaluation only.
+  out <- tidy_auto_fit(x, type = "winner_metrics", pretty.name = FALSE)
+  expect_setequal(out$metric, model_metric_names(x))
+  expect_equal(out$cv_mean[[1]], mean(x$winner_recipe$cv_scores))
+  expect_true(is.finite(out$cv_mean[out$metric == "f_score"]))
+  expect_true(is.na(out$cv_mean[out$metric == "pr_auc"])) # Not computed per fold then.
+  expect_true(is.na(out$cv_mean_sd[out$metric == "pr_auc"]))
+  expect_true(all(is.finite(out$test)))
+  # No evaluation at all: no rows, the same columns.
+  x$winner_recipe$cv_metrics <- NULL
+  x$winner$metrics <- data.frame()
+  x$winner$model_metrics <- data.frame()
+  expect_equal(nrow(expect_report_columns(x, "winner_metrics")), 0)
+})
+
+test_that("winner_metrics: an F1 undefined only because nothing was predicted positive is 0, as the score's", {
+  x <- TIDIER_RESULTS$logical
+  x$winner$model_metrics[["F1 Score"]][x$winner$model_metrics[["Data Type"]] == "Test"] <- NaN
+  x$winner_recipe$cv_model_metrics[["F1 Score"]][[1]] <- NaN
+  folds <- x$winner_recipe$cv_model_metrics[["F1 Score"]]
+  out <- tidy_auto_fit(x, type = "winner_metrics", pretty.name = FALSE)
+  expect_identical(out$test[out$metric == "f_score"], 0)
+  expect_equal(out$cv_mean[out$metric == "f_score"], mean(c(0, folds[-1])))
+  # A fold without any positive row keeps it undefined.
+  x$winner_recipe$cv_model_metrics[["Rows (TRUE)"]][[1]] <- 0L
+  out <- tidy_auto_fit(x, type = "winner_metrics", pretty.name = FALSE)
+  expect_equal(out$cv_mean[out$metric == "f_score"], mean(folds[-1]))
+})
+
+test_that("cv_model_metrics: kept for the winner, and only for a candidate that could still win", {
+  for (target_type in names(TIDIER_RESULTS)) {
+    x <- TIDIER_RESULTS[[target_type]]
+    cv <- x$winner_recipe$cv_model_metrics
+    expect_equal(nrow(cv), length(x$winner_recipe$cv_scores), info = target_type)
+    lb <- x$leaderboard[order(x$leaderboard$candidate_index), , drop = FALSE]
+    sign <- if (x$metric$higher_is_better) 1 else -1
+    for (i in seq_len(nrow(lb))) {
+      has <- NROW(x$recipes[[lb$candidate_index[[i]]]]$cv_model_metrics) > 0
+      earlier <- lb$cv_score[seq_len(i - 1)][lb$status[seq_len(i - 1)] == "ok"]
+      could_win <- lb$status[[i]] == "ok" && (length(earlier) == 0 || sign * lb$cv_score[[i]] >= max(sign * earlier))
+      expect_identical(has, could_win, info = paste(target_type, i))
+    }
+  }
+})
+
+test_that("target_statistics: numeric targets only, mean / median / SD / rows per data type", {
+  x <- TIDIER_RESULTS$numeric # Its target is the stress name.
+  out <- expect_report_columns(x, "target_statistics")
+  expect_identical(out$data_type, c("Training", "Test"))
+  y <- tidier_data()$y
+  test <- y[x$holdout_row_ids]
+  train <- y[-x$holdout_row_ids]
+  expect_equal(out$mean, c(mean(train), mean(test)))
+  expect_equal(out$median, c(stats::median(train), stats::median(test)))
+  expect_equal(out$sd, c(stats::sd(train), stats::sd(test)))
+  expect_identical(out$rows, c(length(train), length(test)))
+  expect_true(is.integer(out$rows))
+  for (target_type in c("logical", "multiclass")) {
+    expect_equal(nrow(expect_report_columns(TIDIER_RESULTS[[target_type]], "target_statistics")), 0, info = target_type)
+  }
+  older <- x
+  older$target_statistics <- NULL # A result of 17.0.18.
+  expect_equal(nrow(expect_report_columns(older, "target_statistics")), 0)
 })
 
 # The Model Metrics table of the model analytics (tam exp_xgboost / exp_lightgbm / exp_catboost summary_table),
@@ -1085,8 +1170,10 @@ test_that("language: ja words the metric names of winner_metrics, with the same 
     expect_identical(en, tidy_auto_fit(x, type = "winner_metrics", pretty.name = TRUE, language = "en"))
     expect_identical(names(ja), names(en))
     expect_identical(ja[setdiff(names(ja), "Metric")], en[setdiff(names(en), "Metric")])
-    expect_identical(ja$Metric, vapply(en$Metric, auto_fit_tr, character(1), language = "ja", USE.NAMES = FALSE), info = target_type)
+    # The Japanese words of the Model Metrics table headers beside it.
+    expect_identical(ja$Metric, unname(AUTO_FIT_MODEL_METRICS_JA[en$Metric]), info = target_type)
     if (target_type == "numeric") expect_identical(ja$Metric[[1]], "RMSE")
+    if (target_type == "logical") expect_true("\u5747\u8861\u6b63\u89e3\u7387" %in% ja$Metric) # Balanced Accuracy
     if (target_type == "multiclass") expect_true(any(grepl("^\u30de\u30af\u30ed", ja$Metric))) # Macro F1 Score
   }
 })
