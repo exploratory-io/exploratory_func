@@ -33,14 +33,31 @@ auto_fit_row_details <- function(model_name, params, feature_specs, cv_rounds) {
   } else {
     max(1L, as.integer(stats::median(cv_rounds, na.rm = TRUE))) # As auto_fit_evaluate_holdout sets nrounds_fixed.
   }
+  # A setting the candidate leaves out runs at the model function's formal default, so the cell shows
+  # that value: a default-settings Random Forest would otherwise show an empty cell.
+  values <- auto_fit_params_with_formals(model_name, params)
   keys <- AUTO_FIT_PARAMS_SUMMARY_KEYS[[model_name]]
-  keys <- keys[vapply(keys, function(key) !is.null(params[[key]]), logical(1))]
+  keys <- keys[vapply(keys, function(key) !is.null(values[[key]]), logical(1))]
   parts <- vapply(keys, function(key) {
-    paste(key, auto_fit_param_text(params[[key]], AUTO_FIT_PARAMS_SUMMARY_DIGITS))
+    paste(key, auto_fit_param_text(values[[key]], AUTO_FIT_PARAMS_SUMMARY_DIGITS))
   }, character(1), USE.NAMES = FALSE)
   if (!is.na(rounds)) parts <- c(parts, paste("rounds", rounds))
   data.frame(params_summary = paste(parts, collapse = ", "), feature_set_size = length(feature_specs),
              rounds = rounds, stringsAsFactors = FALSE)
+}
+
+#' The candidate's settings, with each summary setting it leaves out filled in from the model function's
+#' formal default (NULL formals, such as Random Forest's mtry, stay out).
+#' @noRd
+auto_fit_params_with_formals <- function(model_name, params) {
+  defaults <- formals(auto_fit_model_function(model_name))
+  for (key in setdiff(AUTO_FIT_PARAMS_SUMMARY_KEYS[[model_name]], names(params))) {
+    if (key %in% names(defaults)) {
+      value <- eval(defaults[[key]])
+      if (!is.null(value)) params[[key]] <- value
+    }
+  }
+  params
 }
 
 #' Tell phase_callback that a phase starts (D3 gap E3).

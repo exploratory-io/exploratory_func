@@ -40,7 +40,7 @@ test_that("the tidier source is found and its literal texts are discovered", {
   skip_if(is.na(auto_fit_ja_source_path("auto_fit_tidiers.R")), "R/ source is not available")
   keys <- auto_fit_ja_keys_used()
   expect_gt(length(keys), 40)
-  expect_true(all(c("Overfitting", "Test vs CV gap", "Winner", "Kept") %in% keys))
+  expect_true(all(c("Overfitting", "Test vs CV gap", "Best model", "Kept") %in% keys))
 })
 
 test_that("every English text the tidiers use has a Japanese entry", {

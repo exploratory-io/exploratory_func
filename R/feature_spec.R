@@ -15,7 +15,8 @@
 #   frequency_encoding: values, freq
 #   target_encoding:    values, counts, encoding (values x classes matrix),
 #                       global, inner_folds, folds, train_index, oof (rows x classes)
-#   date_parts:         list() (display only, computed by the model preprocessing)
+#   date_parts:         datetime (TRUE for a date-time source; display only, the parts are
+#                       computed by the model preprocessing)
 
 FEATURE_SPEC_KINDS <- c("missing_flag", "frequency_encoding", "target_encoding", "date_parts")
 
@@ -23,6 +24,22 @@ FEATURE_SPEC_KINDS <- c("missing_flag", "frequency_encoding", "target_encoding",
 # (preprocess_regression_data_after_sample in R/build_lm.R; _hour only for date-time). Variable
 # importance names them <source><suffix>.
 DATE_PART_SUFFIXES <- c("_abs_time", "_w_", "_day_of_month", "_day_of_year", "_m_", "_year", "_hour")
+
+#' How date parts of a column are made (preprocess_regression_data_after_sample): the date as a number
+#' (_abs_time), year, month, day, day of week and day of year, plus the hour for a date-time column.
+#' @param datetime TRUE for a date-time source, FALSE for a date, NA when it is not known (a state made
+#'   before it was recorded).
+#' @return The English text, with a {source} placeholder.
+#' @noRd
+date_parts_description <- function(datetime) {
+  if (isTRUE(datetime)) {
+    "the date as a number, year, month, day, day of week, day of year and hour of {source}"
+  } else if (identical(datetime, FALSE)) {
+    "the date as a number, year, month, day, day of week and day of year of {source}"
+  } else {
+    "the date as a number, year, month, day, day of week, day of year and hour (date-time only) of {source}"
+  }
+}
 
 #' The predictor names one learned feature shows in variable importance: its own output
 #' columns, or for date_parts the columns the model preprocessing makes from its source.
@@ -107,7 +124,7 @@ fit_feature_spec <- function(specs, df_train, target_col = NULL, seed = 1) {
         list(values = values, freq = tabulate(match(keys, values), length(values)) / length(keys))
       },
       target_encoding = fit_target_encoding(as.character(x), y, f$params, seed),
-      date_parts = list()
+      date_parts = list(datetime = inherits(x, "POSIXct")) # Display only: the hour is made for a date-time.
     )
     f
   })
@@ -211,7 +228,7 @@ describe_feature_spec <- function(state) {
                else paste0("mean ", signif(l$global, 3)))
       ),
       date_parts = c(
-        paste0("year, month, day, day of week, day of year and hour (date-time only) of ", src,
+        paste0(sub("{source}", src, date_parts_description(if (is.null(l$datetime)) NA else l$datetime), fixed = TRUE),
                ", computed by the model's date preprocessing"),
         ""
       )
