@@ -1,0 +1,21 @@
+#!/bin/sh
+# Enable once per clone (shared by all its worktrees):
+#   git config core.hooksPath tools/githooks
+
+# Only commits that touch the rule's inputs need the check.
+if git diff --cached --quiet -- R tests/testthat/test_round_mode.R; then
+  exit 0
+fi
+
+if ! command -v Rscript >/dev/null 2>&1; then
+  echo "pre-commit: Rscript not found, skipping the bare round( check (CI still runs it)." >&2
+  exit 0
+fi
+
+# Check what is being committed, not what happens to be in the working tree.
+staged=$(mktemp -d) || exit 1
+trap 'rm -rf "$staged"' EXIT
+git ls-files -z -- R tests/testthat/test_round_mode.R |
+  git checkout-index -z --stdin --prefix="$staged/" || exit 1
+
+Rscript --vanilla tools/check_bare_round.R "$staged"
