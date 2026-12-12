@@ -996,7 +996,7 @@ vs_tidy_analysis_conditions <- function(x) {
   metric <- c(metric, "Max # of Categories for Predictor Vars", "Random Seed",
               "Original Observations", "Rows Excluded Due to Missing or Infinite Target Values",
               "Predictor Columns with No Valid Values", "Rows Excluded Due to Missing or Infinite Predictor Values",
-              "Observations Before Sampling", "Observations After Sampling", "Predictor Columns Grouped into Other",
+              "Observations Before Sampling", "Observations After Sampling", "Predictor Columns Grouped into Others",
               "Expanded Date Predictors", "Predictor Columns with Only One Unique Value", "Observations Used",
               "Training Observations", "Test Observations")
   value <- c(value, s$predictor_n, if (is.null(x$meta$seed)) "None" else x$meta$seed,
