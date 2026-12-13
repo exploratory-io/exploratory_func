@@ -237,3 +237,37 @@ test_that("calc_feature_imp gives the same model whatever the thread count", {
   }
   expect_equal(fit(1), fit(4))
 })
+
+#' Fit one booster on small data and return list(params, predictions) of its model.
+#' @noRd
+fit_booster_with_threads <- function(fn, ...) {
+  dat <- parallel_snapshot_data(120)
+  model_df <- suppressWarnings(fn(dat, target, x, z, shop, test_rate = 0.2, seed = 4, ...))
+  model <- model_df$model[[1]]
+  list(params = model$params, predictions = model$prediction_test)
+}
+
+test_that("each booster takes a thread count into its training params, and the result does not change", {
+  cases <- list(
+    list(pkg = "catboost", fn = exp_catboost, arg = "thread_count", param = "thread_count", extra = list(iterations = 20)),
+    list(pkg = "xgboost", fn = exp_xgboost, arg = "nthread", param = "nthread", extra = list(nrounds = 10)),
+    list(pkg = "lightgbm", fn = exp_lightgbm, arg = "num_threads", param = "num_threads", extra = list(nrounds = 10))
+  )
+  for (case in cases) {
+    if (!requireNamespace(case$pkg, quietly = TRUE)) next
+    fit <- function(threads) {
+      thread_arg <- if (is.null(threads)) list() else stats::setNames(list(threads), case$arg)
+      rlang::exec(fit_booster_with_threads, case$fn, !!!c(case$extra, thread_arg))
+    }
+    two <- fit(2)
+    expect_equal(as.numeric(two$params[[case$param]]), 2, info = case$pkg)
+    unset <- fit(NULL)
+    expect_null(unset$params[[case$param]], info = case$pkg) # NULL: the library's own default, as before.
+    expect_equal(fit(1)$predictions, two$predictions, info = case$pkg)
+    expect_equal(unset$predictions, two$predictions, info = case$pkg)
+    for (bad in list(0, -1, 1.5, NA, "2")) {
+      expect_error(rlang::exec(fit_booster_with_threads, case$fn, !!!c(case$extra, stats::setNames(list(bad), case$arg))),
+                   paste0(case$arg, " must be NULL or a whole number >= 1."), fixed = TRUE, info = case$pkg)
+    }
+  }
+})

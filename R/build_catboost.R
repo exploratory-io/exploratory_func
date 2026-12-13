@@ -1041,11 +1041,13 @@ exp_catboost <- function(df,
                          split = NULL, # Split spec for resolve_test_index(). NULL uses test_rate / test_split_type.
                          score_only = FALSE, # TRUE skips variable importance and partial dependence (Auto Fit CV folds). The test score is unchanged.
                          nrounds_fixed = NULL, # When set, train exactly this many rounds: early stopping and the watchlist are off (Auto Fit retrain).
-                         features = NULL # Feature spec, fit on the training rows only (Auto Fit). NULL adds no features.
+                         features = NULL, # Feature spec, fit on the training rows only (Auto Fit). NULL adds no features.
+                         thread_count = NULL # CatBoost's thread_count. NULL: CatBoost's default (every core), as before (tam#41680).
                          ) {
   validate_test_split_type(test_split_type)
   validate_score_only(score_only)
   validate_nrounds_fixed(nrounds_fixed)
+  validate_thread_count(thread_count, "thread_count")
   if (!is.null(nrounds_fixed)) {
     # Train exactly nrounds_fixed iterations on every training row: no watchlist hold-out, and the
     # overfitting detector and use_best_model are turned off below.
@@ -1253,6 +1255,7 @@ exp_catboost <- function(df,
         eval_metric_multiclass = eval_metric_multiclass,
         seed = seed
       )
+      if (!is.null(thread_count)) params$thread_count <- as.integer(thread_count)
       if (!is.null(nrounds_fixed)) {
         # Without these, a test set passed as valid_data would stop training early (od_type / od_wait)
         # and shrink the model to its best iteration on that set (use_best_model).

@@ -1300,6 +1300,18 @@ validate_nrounds_fixed <- function(nrounds_fixed) {
   }
 }
 
+#' Stop unless a thread count argument is NULL or one whole number of at least 1.
+#' @param value The argument's value.
+#' @param name The argument's name, for the message.
+#' @noRd
+validate_thread_count <- function(value, name) {
+  if (is.null(value)) return(invisible(NULL))
+  if (!is.numeric(value) || length(value) != 1 || !is.finite(value) || value < 1 || value != base::floor(value)) {
+    stop(name, " must be NULL or a whole number >= 1.", call. = FALSE)
+  }
+  invisible(NULL)
+}
+
 #' The thread count for ranger, from the option exploratory.num.threads (tam#41427).
 #'
 #' tam sets the option from its system setting. A positive whole number is returned, capped at the

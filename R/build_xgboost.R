@@ -1207,11 +1207,13 @@ exp_xgboost <- function(df,
                         split = NULL, # Split spec for resolve_test_index(). NULL uses test_rate / test_split_type.
                         score_only = FALSE, # TRUE skips variable importance and partial dependence (Auto Fit CV folds). The test score is unchanged.
                         nrounds_fixed = NULL, # When set, train exactly this many rounds: early stopping and the watchlist are off (Auto Fit retrain).
-                        features = NULL # Feature spec, fit on the training rows only (Auto Fit). NULL adds no features.
+                        features = NULL, # Feature spec, fit on the training rows only (Auto Fit). NULL adds no features.
+                        nthread = NULL # XGBoost's nthread. NULL: XGBoost's default, as before (tam#41680).
                         ){
   validate_test_split_type(test_split_type)
   validate_score_only(score_only)
   validate_nrounds_fixed(nrounds_fixed)
+  validate_thread_count(nthread, "nthread")
   if (!is.null(nrounds_fixed)) {
     # Train exactly nrounds_fixed rounds on every training row: no early stopping, no watchlist hold-out.
     nrounds <- as.integer(nrounds_fixed)
@@ -1420,8 +1422,10 @@ exp_xgboost <- function(df,
       rhs <- paste0("`", c_cols, "`", collapse = " + ")
       fml <- as.formula(paste(clean_target_col, " ~ ", rhs))
 
+      thread_params <- if (is.null(nthread)) list() else list(nthread = as.integer(nthread))
       if (is_target_logical) {
         model <- xgboost_binary(df, fml,
+                        params = thread_params,
                         nrounds = nrounds,
                         watchlist_rate = watchlist_rate,
                         sparse = sparse,
@@ -1440,6 +1444,7 @@ exp_xgboost <- function(df,
       }
       else if(is_target_numeric) {
         model <- xgboost_reg(df, fml,
+                        params = thread_params,
                         nrounds = nrounds,
                         watchlist_rate = watchlist_rate,
                         sparse = sparse,
@@ -1458,6 +1463,7 @@ exp_xgboost <- function(df,
       }
       else {
         model <- xgboost_multi(df, fml,
+                        params = thread_params,
                         nrounds = nrounds,
                         watchlist_rate = watchlist_rate,
                         sparse = sparse,
