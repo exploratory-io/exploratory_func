@@ -78,6 +78,13 @@ AUTO_FIT_DEFAULT_METRICS <- c(regression = "rmse", binary = "auc", multiclass = 
 #'   selection ("feature_selection") or the winner's holdout evaluation ("holdout") starts.
 #'   Before the first trial it receives phase "plan" (model NA) with a plan element:
 #'   list(models, trials_per_model, cv_folds, n_tasks, concurrency).
+#' @param parallel_trials How many candidates to try at once, a whole number >= 1. Recorded in
+#'   settings (parallel_trials_requested). The candidates still run one at a time (settings$parallel_trials
+#'   is 1); worker processes that use it come in a later change (tam#41680 R3).
+#' @param threads NULL, or the total number of threads for the search fits, a whole number >= 1. Each
+#'   trial gets threads / (candidates at once), at least 1: ranger's num.threads (through the option
+#'   exploratory.num.threads), CatBoost's thread_count, XGBoost's nthread and LightGBM's num_threads.
+#'   The winner's holdout fit does not get it. NULL keeps each library's own default, as before.
 #' @return An object of class auto_fit_result with end_reason ("trials_done", "time_limit" or "stopped"), leaderboard, winner, recipes,
 #'   metric (name and higher_is_better), feature_description, split and fold metadata,
 #'   and max_nrow and seed (the data preparation a recipe replays, see auto_fit_recipe_args).
@@ -103,12 +110,15 @@ exp_auto_fit <- function(df,
                          max_nrow = 50000,
                          progress_callback = NULL,
                          cancel_callback = NULL,
-                         phase_callback = NULL) {
+                         phase_callback = NULL,
+                         parallel_trials = 1,
+                         threads = NULL) {
   target_col <- tidyselect::vars_select(names(df), !!rlang::enquo(target))
   predictor_cols <- tidyselect::vars_select(names(df), !!!rlang::quos(...))
   validate_auto_fit_args(df, target_col, predictor_cols, models, eval_metric, test_rate,
                          test_split_type, group_col, split_col, cv_folds, time_limit,
-                         trials_per_model, automatic_features, feature_selection, order_col)
+                         trials_per_model, automatic_features, feature_selection, order_col,
+                         parallel_trials, threads)
   metric <- auto_fit_resolve_metric(df[[target_col]], eval_metric)
   # PRD 17: a model whose package cannot be loaded is left out of the run and named in the checks.
   unavailable_models <- models[!vapply(models, auto_fit_model_available, logical(1))]
@@ -128,18 +138,19 @@ exp_auto_fit <- function(df,
   train_data <- if (length(holdout_index) == 0) prepared else prepared[-holdout_index, , drop = FALSE]
   folds <- auto_fit_make_folds(train_data, target_col, cv_folds, split, seed)
   feature_specs <- auto_fit_feature_specs(train_data, target_col, predictor_cols, automatic_features, seed)
+  concurrency <- 1L # The in-process executor runs one task at a time (tam#41680).
   started <- Sys.time()
   run <- list(data = train_data, target_col = target_col, predictor_cols = predictor_cols,
               feature_specs = feature_specs,
               max_nrow = max_nrow, folds = folds, metric = metric, holdout_ids = holdout_ids, started = started,
               time_limit = time_limit, progress_callback = progress_callback,
               cancel_callback = cancel_callback, phase_callback = phase_callback,
-              speed = new.env()) # Seconds per CatBoost iteration, for auto_fit_call_within_budget.
+              speed = new.env(), # Seconds per CatBoost iteration, for auto_fit_call_within_budget.
+              threads_per_trial = auto_fit_threads_per_trial(threads, concurrency))
 
   # Models take turns (PRD 11.1): step 0 is every model's baseline, then one search trial per
   # model per step, so a short time limit still reaches every model (auto_fit_plan).
   plan <- auto_fit_plan(models, trials_per_model, seed, feature_specs, feature_selection)
-  concurrency <- 1L # The in-process executor runs one task at a time (tam#41680).
   auto_fit_announce_phase(run, "plan", NA_character_,
                           plan = list(models = models, trials_per_model = trials_per_model,
                                       cv_folds = length(folds), n_tasks = nrow(plan),
@@ -179,7 +190,10 @@ exp_auto_fit <- function(df,
                    date_predictors = auto_fit_date_predictors(df, predictor_cols),
                    datetime_predictors = auto_fit_datetime_predictors(df, predictor_cols),
                    # Every fit names date parts with the short rule (R/date_part_names.R); recipes replay it.
-                   date_part_names = DATE_PART_NAMES_SHORT)
+                   date_part_names = DATE_PART_NAMES_SHORT,
+                   parallel_trials = concurrency, parallel_trials_requested = parallel_trials,
+                   threads_per_trial = if (is.null(run$threads_per_trial)) NA_integer_ else run$threads_per_trial,
+                   parallel_fallback_reason = NA_character_)
   if (nrow(leaderboard) > 0) {
     leaderboard$holdout_score <- NA_real_
     leaderboard$holdout_score[winner_index] <- winner$score
@@ -222,7 +236,8 @@ print.auto_fit_result <- function(x, ...) {
 
 validate_auto_fit_args <- function(df, target_col, predictor_cols, models, eval_metric, test_rate,
                                    test_split_type, group_col, split_col, cv_folds, time_limit,
-                                   trials_per_model, automatic_features, feature_selection, order_col = NULL) {
+                                   trials_per_model, automatic_features, feature_selection, order_col = NULL,
+                                   parallel_trials = 1, threads = NULL) {
   if (!is.data.frame(df) || nrow(df) < 2) stop("df must contain at least two rows.")
   if (length(target_col) != 1 || !target_col %in% names(df)) stop("target must name one column in df.")
   if (!(is.numeric(df[[target_col]]) || is.logical(df[[target_col]]) || is.character(df[[target_col]]) || is.factor(df[[target_col]]))) {
@@ -260,6 +275,18 @@ validate_auto_fit_args <- function(df, target_col, predictor_cols, models, eval_
     stop("feature_selection = \"boruta\" is not supported by Auto Fit yet. Use \"permutation\" or \"none\".")
   }
   if (!feature_selection %in% c("permutation", "none")) stop("unsupported feature_selection.")
+  if (!is_whole_count(parallel_trials)) stop("parallel_trials must be a whole number >= 1.")
+  validate_thread_count(threads, "threads")
+}
+
+#' The threads each trial gets: the total split over the candidates run at once, at least 1.
+#' @param threads NULL or the total thread count (exp_auto_fit's threads).
+#' @param concurrency How many candidates run at once.
+#' @return An integer, or NULL to leave each library's default.
+#' @noRd
+auto_fit_threads_per_trial <- function(threads, concurrency) {
+  if (is.null(threads)) return(NULL)
+  max(1L, as.integer(base::floor(threads / concurrency)))
 }
 
 #' The predictors that are Date or POSIXct columns (the date column check of tidy_auto_fit).
@@ -567,7 +594,15 @@ auto_fit_model_function <- function(model_name) {
          catboost = exp_catboost, random_forest = calc_feature_imp)
 }
 
-auto_fit_model_args <- function(model_name, params, feature_state, split, seed, max_nrow) {
+# Each booster's own thread count argument (exp_catboost, exp_xgboost, exp_lightgbm). ranger takes its
+# thread count from the option exploratory.num.threads instead (exploratory_num_threads).
+AUTO_FIT_THREAD_ARGS <- c(xgboost = "nthread", lightgbm = "num_threads", catboost = "thread_count")
+
+#' The arguments of one model fit.
+#' @param threads NULL, or the thread count of a search fit (run$threads_per_trial). NULL leaves the
+#'   library's default. Random Forest's goes through the option instead (auto_fit_call_model).
+#' @noRd
+auto_fit_model_args <- function(model_name, params, feature_state, split, seed, max_nrow, threads = NULL) {
   if (is.list(split)) split[[DATE_PART_NAMES_SPLIT_FIELD]] <- DATE_PART_NAMES_SHORT # Short date part names (tam#41427).
   # max_nrow: Auto Fit's own, which the data was already sampled to. The model's default
   # (50000) would sample the prepared rows again.
@@ -580,13 +615,21 @@ auto_fit_model_args <- function(model_name, params, feature_state, split, seed, 
     args$watchlist_rate <- 0.1
     args$od_wait <- AUTO_FIT_EARLY_STOPPING_ROUNDS
   }
+  if (!is.null(threads) && model_name %in% names(AUTO_FIT_THREAD_ARGS)) {
+    args[[AUTO_FIT_THREAD_ARGS[[model_name]]]] <- threads
+  }
   args
 }
 
 auto_fit_call_model <- function(data, target_col, predictor_cols, model_name, params,
-                                feature_specs, split, seed, max_nrow, score_only = TRUE) {
+                                feature_specs, split, seed, max_nrow, score_only = TRUE, threads = NULL) {
   fn <- auto_fit_model_function(model_name)
-  args <- auto_fit_model_args(model_name, params, feature_specs, split, seed, max_nrow)
+  args <- auto_fit_model_args(model_name, params, feature_specs, split, seed, max_nrow, threads = threads)
+  if (!is.null(threads) && model_name == "random_forest") {
+    # calc_feature_imp reads ranger's thread count from this option (exploratory_num_threads).
+    old_options <- options(exploratory.num.threads = threads)
+    on.exit(options(old_options), add = TRUE)
+  }
   args$score_only <- score_only
   # Predictors go unnamed into `...`: a name would bind a column such as "iterations" to that formal.
   call_args <- c(list(df = data, target = rlang::sym(target_col)),
@@ -632,7 +675,8 @@ auto_fit_call_within_budget <- function(run, model_name, params, feature_specs, 
       on.exit(setTimeLimit(elapsed = Inf), add = TRUE)
     }
     auto_fit_call_model(run$data, run$target_col, run$predictor_cols, model_name, params,
-                        feature_specs, split, seed, run$max_nrow, score_only = score_only)
+                        feature_specs, split, seed, run$max_nrow, score_only = score_only,
+                        threads = run$threads_per_trial)
   }, error = function(e) {
     # The limit's message is translated, so the clock remains the primary signal.
     # Native learners can raise the elapsed-time error just before the R clock reaches

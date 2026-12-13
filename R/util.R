@@ -1300,15 +1300,19 @@ validate_nrounds_fixed <- function(nrounds_fixed) {
   }
 }
 
+#' Whether a value is one finite whole number of at least 1.
+#' @noRd
+is_whole_count <- function(value) {
+  is.numeric(value) && length(value) == 1 && is.finite(value) && value >= 1 && value == base::floor(value)
+}
+
 #' Stop unless a thread count argument is NULL or one whole number of at least 1.
 #' @param value The argument's value.
 #' @param name The argument's name, for the message.
 #' @noRd
 validate_thread_count <- function(value, name) {
   if (is.null(value)) return(invisible(NULL))
-  if (!is.numeric(value) || length(value) != 1 || !is.finite(value) || value < 1 || value != base::floor(value)) {
-    stop(name, " must be NULL or a whole number >= 1.", call. = FALSE)
-  }
+  if (!is_whole_count(value)) stop(name, " must be NULL or a whole number >= 1.", call. = FALSE)
   invisible(NULL)
 }
 
@@ -1321,9 +1325,7 @@ validate_thread_count <- function(value, name) {
 #' @noRd
 exploratory_num_threads <- function() {
   n <- getOption("exploratory.num.threads")
-  if (!is.numeric(n) || length(n) != 1 || !is.finite(n) || n < 1 || n != base::floor(n)) {
-    return(NULL)
-  }
+  if (!is_whole_count(n)) return(NULL)
   cores <- suppressWarnings(as.integer(parallel::detectCores()))
   if (length(cores) != 1 || is.na(cores) || cores < 1) cores <- 1L
   min(as.integer(n), cores)

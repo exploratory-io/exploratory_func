@@ -271,3 +271,92 @@ test_that("each booster takes a thread count into its training params, and the r
     }
   }
 })
+
+#' A tiny exp_auto_fit run on the snapshot data (Random Forest unless models says otherwise).
+#' @noRd
+run_small_auto_fit <- function(...) {
+  defaults <- list(models = "random_forest", cv_folds = 2, trials_per_model = 0, feature_selection = "none",
+                   automatic_features = character(0), time_limit = 600, seed = 1)
+  given <- list(...) # Not modifyList: it would drop a NULL the test passes on purpose.
+  args <- c(defaults[setdiff(names(defaults), names(given))], given)
+  rlang::exec(exp_auto_fit, df = parallel_snapshot_data(80), target = rlang::sym("target"),
+              rlang::sym("x"), rlang::sym("z"), !!!args)
+}
+
+test_that("exp_auto_fit rejects a parallel_trials or threads that is not a whole number >= 1", {
+  for (bad in list(0, -1, 1.5, NA, NA_real_, "a", c(1, 2), Inf, NULL)) {
+    expect_error(run_small_auto_fit(parallel_trials = bad), "parallel_trials must be a whole number >= 1.",
+                 fixed = TRUE, info = deparse(bad))
+  }
+  for (bad in list(0, -1, 1.5, NA, NA_real_, "2", c(1, 2), Inf)) {
+    expect_error(run_small_auto_fit(threads = bad), "threads must be NULL or a whole number >= 1.",
+                 fixed = TRUE, info = deparse(bad))
+  }
+})
+
+test_that("exp_auto_fit records parallel_trials and the threads per trial, and still runs one task at a time", {
+  phases <- list()
+  result <- run_small_auto_fit(parallel_trials = 3, threads = 4,
+                               phase_callback = function(event) phases[[length(phases) + 1L]] <<- event)
+  expect_equal(result$settings$parallel_trials_requested, 3)
+  expect_equal(result$settings$parallel_trials, 1L) # R1 has no workers yet; R3 runs them (tam#41680).
+  expect_equal(result$settings$threads_per_trial, 4L)
+  expect_true(is.na(result$settings$parallel_fallback_reason))
+  expect_equal(phases[[1]]$plan$concurrency, 1L)
+
+  defaults <- run_small_auto_fit()
+  expect_equal(defaults$settings$parallel_trials_requested, 1)
+  expect_equal(defaults$settings$parallel_trials, 1L)
+  expect_true(is.na(defaults$settings$threads_per_trial))
+})
+
+#' Run exp_auto_fit with every model function wrapped so each call's thread argument and the
+#' ranger thread option at call time are recorded. Returns list(result, calls).
+#' @noRd
+run_auto_fit_recording_threads <- function(...) {
+  calls <- list()
+  real_model_function <- auto_fit_model_function
+  thread_args <- c("thread_count", "nthread", "num_threads")
+  testthat::local_mocked_bindings(auto_fit_model_function = function(model_name) {
+    real <- real_model_function(model_name)
+    function(...) {
+      args <- list(...)
+      calls[[length(calls) + 1L]] <<- list(model = model_name, score_only = args$score_only,
+                                           thread_arg = args[intersect(thread_args, names(args))],
+                                           ranger_option = getOption("exploratory.num.threads"))
+      real(...)
+    }
+  })
+  result <- suppressWarnings(run_small_auto_fit(...))
+  list(result = result, calls = calls)
+}
+
+test_that("threads reaches every model's search fits, but not the winner's holdout fit", {
+  skip_if_not(all_auto_fit_models_available(), "needs every Auto Fit model package")
+  withr::local_options(exploratory.num.threads = 7) # tam's own ranger setting, outside Auto Fit's trials.
+  recorded <- run_auto_fit_recording_threads(models = AUTO_FIT_MODELS, threads = 3)
+  search <- Filter(function(call) isTRUE(call$score_only), recorded$calls)
+  holdout <- Filter(function(call) identical(call$score_only, FALSE), recorded$calls)
+  expect_setequal(vapply(search, `[[`, character(1), "model"), AUTO_FIT_MODELS)
+  expected_arg <- list(xgboost = list(nthread = 3L), lightgbm = list(num_threads = 3L),
+                       catboost = list(thread_count = 3L), random_forest = stats::setNames(list(), character(0)))
+  for (call in search) {
+    expect_equal(call$thread_arg, expected_arg[[call$model]], info = call$model)
+    if (call$model == "random_forest") expect_equal(call$ranger_option, 3L)
+  }
+  expect_length(holdout, 1)
+  expect_length(holdout[[1]]$thread_arg, 0)
+  expect_equal(holdout[[1]]$ranger_option, 7)
+  expect_equal(getOption("exploratory.num.threads"), 7) # Restored after the run.
+})
+
+test_that("threads = NULL leaves every model's thread setting as it was", {
+  skip_if_not(all_auto_fit_models_available(), "needs every Auto Fit model package")
+  withr::local_options(exploratory.num.threads = NULL)
+  recorded <- run_auto_fit_recording_threads(models = AUTO_FIT_MODELS)
+  expect_true(length(recorded$calls) > 0)
+  for (call in recorded$calls) {
+    expect_length(call$thread_arg, 0)
+    expect_null(call$ranger_option)
+  }
+})

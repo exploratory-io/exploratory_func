@@ -78,11 +78,12 @@ spy_auto_fit_calls <- function(env = parent.frame()) {
   original <- auto_fit_call_model
   testthat::local_mocked_bindings(
     auto_fit_call_model = function(data, target_col, predictor_cols, model_name, params,
-                                   feature_specs, split, seed, max_nrow, score_only = TRUE) {
+                                   feature_specs, split, seed, max_nrow, score_only = TRUE, threads = NULL) {
       calls$list[[length(calls$list) + 1L]] <- list(
         row_ids = data$.row_id, test_row_ids = split$test_row_ids, score_only = score_only,
         kinds = vapply(feature_specs, function(spec) spec$kind, character(1)))
-      original(data, target_col, predictor_cols, model_name, params, feature_specs, split, seed, max_nrow, score_only)
+      original(data, target_col, predictor_cols, model_name, params, feature_specs, split, seed, max_nrow, score_only,
+               threads = threads)
     },
     .package = "exploratory", .env = env)
   calls
@@ -543,7 +544,7 @@ test_that("the default settings are what a new analytics sends from tam (C12)", 
   calls <- list()
   testthat::local_mocked_bindings(
     auto_fit_call_model = function(data, target_col, predictor_cols, model_name, params, feature_specs, split, seed,
-                                   max_nrow, score_only = TRUE) {
+                                   max_nrow, score_only = TRUE, threads = NULL) {
       calls[[length(calls) + 1L]] <<- list(model = model_name, params = params, score_only = score_only)
       stop("boom")
     },
