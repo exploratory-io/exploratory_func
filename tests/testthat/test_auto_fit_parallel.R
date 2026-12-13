@@ -18,10 +18,14 @@ parallel_snapshot_platform <- function() {
   list(platform = R.version$platform, r_version = paste(R.version$major, sub("\\..*", "", R.version$minor), sep = "."))
 }
 
-#' A scenario's snapshot without the platform-dependent score columns.
+#' A scenario's snapshot without the platform-dependent score columns. The leaderboard is sorted by
+#' score, so its rows are put in candidate order.
 #' @noRd
 parallel_snapshot_without_scores <- function(snapshot) {
-  snapshot$leaderboard <- snapshot$leaderboard[, setdiff(names(snapshot$leaderboard), AUTO_FIT_SNAPSHOT_SCORE_COLUMNS)]
+  lb <- snapshot$leaderboard
+  lb <- lb[order(lb$candidate_index), setdiff(names(lb), AUTO_FIT_SNAPSHOT_SCORE_COLUMNS), drop = FALSE]
+  rownames(lb) <- NULL
+  snapshot$leaderboard <- lb
   snapshot
 }
 
@@ -165,9 +169,11 @@ test_that("the snapshot compares scores only on the platform it was recorded on"
                                             cv_score = c(1, 2), cv_sd = c(0.1, 0.2), rank = 1:2,
                                             holdout_score = c(0.5, NA)),
                    seeds = c(1, 2))
-  other_scores <- snapshot
-  other_scores$leaderboard$cv_score <- c(1.001, 2)
-  other_scores$leaderboard$rank <- 2:1
+  other_scores <- snapshot # Scores that swap the ranking: the leaderboard rows come in the other order.
+  other_scores$leaderboard <- snapshot$leaderboard[2:1, ]
+  other_scores$leaderboard$cv_score <- c(0.5, 1.001)
+  other_scores$leaderboard$rank <- 1:2
+  rownames(other_scores$leaderboard) <- NULL
   here <- structure(list(a = snapshot), recorded_on = parallel_snapshot_platform())
   elsewhere <- structure(list(a = snapshot), recorded_on = list(platform = "elsewhere", r_version = "0.0"))
 
@@ -204,7 +210,8 @@ capture_ranger_threads <- function(code) {
   testthat::with_mocked_bindings(
     ranger = function(...) {
       args <- list(...)
-      seen[[length(seen) + 1L]] <<- if ("num.threads" %in% names(args)) args$num.threads else "absent"
+      # c(), not [[<-: assigning NULL would drop the element.
+      seen <<- c(seen, list(if ("num.threads" %in% names(args)) args$num.threads else "absent"))
       real_ranger(...)
     },
     .package = "ranger",
@@ -224,6 +231,7 @@ test_that("calc_feature_imp passes the option's thread count to ranger, and noth
 
   withr::local_options(exploratory.num.threads = NULL)
   threads <- capture_ranger_threads(fit())
+  expect_true(length(threads) >= 1)
   expect_true(all(vapply(threads, is.null, logical(1)))) # NULL: ranger's own default, as before.
 })
 
