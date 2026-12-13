@@ -53,7 +53,7 @@ engine_holdout_score <- function(dat, target, result, candidate) {
   prepared <- auto_fit_prepare_data(dat, !!rlang::sym(target), max_nrow = result$max_nrow, seed = result$seed)
   metric <- list(name = result$metric$name, column = AUTO_FIT_METRICS[[result$metric$name]]$column)
   auto_fit_evaluate_holdout(prepared, target, AUTO_FIT_RECIPE_PREDICTORS, result$recipes[[candidate]],
-                            result$holdout_row_ids, metric)$score
+                            result$holdout_row_ids, metric, result$max_nrow)$score
 }
 
 # AC4: the winner's recipe reproduces expected.holdout_score, and every ok candidate's recipe
@@ -97,6 +97,7 @@ test_that("auto_fit_recipe_args returns the contract's JSON with full-digit numb
     expect_equal(recipe$args$nrounds_fixed, max(1L, as.integer(stats::median(engine$cv_rounds))))
     expect_equal(recipe$args$watchlist_rate, 0.1)
     expect_equal(recipe$args$early_stopping_rounds, 20)
+    expect_equal(recipe$args$max_nrow, 200) # The model keeps every prepared row, as the engine's fits do.
     expect_false(is.null(recipe$args$eta)) # Sent even at the R default, which tam's default differs from.
     expect_false(is.null(recipe$args$nrounds))
     expect_length(intersect(names(recipe$args), c("split", "features", "score_only")), 0)

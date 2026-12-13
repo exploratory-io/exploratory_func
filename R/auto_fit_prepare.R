@@ -42,8 +42,9 @@ auto_fit_is_sampled <- function(df, max_nrow) {
 #' right after it parses split, so it trains and tests on the rows the engine used:
 #' auto_fit_prepare_data() (seeded sampling, NA-target removal, .row_id), then the usual
 #' split resolution on the prepared frame, the same order exp_auto_fit() runs (AC4, D18).
-#' The model's own max_nrow sampling and cleanup still run after this, as they do in the
-#' engine's own fits. .row_id is never a predictor (exclude_split_predictors) and never an
+#' The model's own cleanup still runs after this, as it does in the engine's own fits. The
+#' recipe's args carry Auto Fit's max_nrow, so the model's own sampling keeps every prepared
+#' row, as in the engine's fits. .row_id is never a predictor (exclude_split_predictors) and never an
 #' output column. Preparation belongs to training only: add_prediction() on new data does
 #' not sample, as it never sees the split.
 #' @param df The data frame given to the model function.

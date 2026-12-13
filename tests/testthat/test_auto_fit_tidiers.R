@@ -470,7 +470,7 @@ test_that("the importance refit does not change the test score (xgboost and rand
     params <- if (model_name == "xgboost") list(nrounds_fixed = 15L) else list()
     fit <- function(score_only) {
       suppressWarnings(auto_fit_call_model(prepared, "y", c("a", "b", "city", STRESS), model_name, params,
-                                           NULL, split, 5, score_only = score_only))
+                                           NULL, split, 5, 50000, score_only = score_only))
     }
     expect_equal(auto_fit_test_evaluation(fit(FALSE), metric)$root_mean_square_error,
                  auto_fit_test_evaluation(fit(TRUE), metric)$root_mean_square_error, info = model_name)
@@ -487,7 +487,7 @@ test_that("a failing importance refit falls back to the score-only fit", {
     if (!score_only) stop("partial dependence failed")
     original(..., score_only = score_only)
   })
-  out <- suppressWarnings(auto_fit_evaluate_holdout(prepared, "y", c("a", "b"), recipe, prepared$.row_id[1:40], metric))
+  out <- suppressWarnings(auto_fit_evaluate_holdout(prepared, "y", c("a", "b"), recipe, prepared$.row_id[1:40], metric, 50000))
   expect_true(is.finite(out$score))
   expect_null(out$importance)
 })
@@ -746,7 +746,7 @@ test_that("winner_model_metrics: no test rows, no winner evaluation: no rows, th
   x$winner <- NULL # A partial result.
   expect_identical(nrow(tidy_auto_fit(x, type = "winner_model_metrics")), 0L)
   expect_identical(names(tidy_auto_fit(x, type = "winner_model_metrics", pretty.name = FALSE)), "data_type")
-  holdout <- auto_fit_evaluate_holdout(data.frame(), "y", "x", list(), numeric(0), AUTO_FIT_METRICS$rmse)
+  holdout <- auto_fit_evaluate_holdout(data.frame(), "y", "x", list(), numeric(0), AUTO_FIT_METRICS$rmse, 50000)
   expect_identical(nrow(holdout$model_metrics), 0L)
 })
 
