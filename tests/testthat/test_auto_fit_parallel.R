@@ -179,3 +179,61 @@ test_that("the snapshot compares scores only on the platform it was recorded on"
   other_seeds$seeds <- c(1, 3)
   expect_failure(expect_parallel_snapshot(list(a = other_seeds), elsewhere))
 })
+
+# --- R1: thread counts (rf-threads, tam#41427, ships here) ---
+
+test_that("exploratory_num_threads reads a positive whole number from the option, capped at the cores", {
+  cores <- max(1L, as.integer(parallel::detectCores()), na.rm = TRUE)
+  withr::local_options(exploratory.num.threads = NULL)
+  expect_null(exploratory_num_threads())
+  for (bad in list(0, -2, 1.5, NA, NA_integer_, "4", c(2, 3), Inf, TRUE)) {
+    withr::local_options(exploratory.num.threads = bad)
+    expect_null(exploratory_num_threads(), info = deparse(bad))
+  }
+  withr::local_options(exploratory.num.threads = 1)
+  expect_identical(exploratory_num_threads(), 1L)
+  withr::local_options(exploratory.num.threads = cores + 100)
+  expect_identical(exploratory_num_threads(), cores)
+})
+
+#' Record the num.threads every ranger::ranger call receives while code runs.
+#' @noRd
+capture_ranger_threads <- function(code) {
+  seen <- list()
+  real_ranger <- ranger::ranger
+  testthat::with_mocked_bindings(
+    ranger = function(...) {
+      args <- list(...)
+      seen[[length(seen) + 1L]] <<- if ("num.threads" %in% names(args)) args$num.threads else "absent"
+      real_ranger(...)
+    },
+    .package = "ranger",
+    code
+  )
+  seen
+}
+
+test_that("calc_feature_imp passes the option's thread count to ranger, and nothing when it is unset", {
+  skip_if_not_installed("ranger")
+  dat <- parallel_snapshot_data(80)
+  fit <- function() calc_feature_imp(dat, target, x, z, ntree = 5, test_rate = 0.2, seed = 1)
+  withr::local_options(exploratory.num.threads = 2)
+  threads <- capture_ranger_threads(fit())
+  expect_true(length(threads) >= 1)
+  expect_true(all(vapply(threads, identical, logical(1), 2L)))
+
+  withr::local_options(exploratory.num.threads = NULL)
+  threads <- capture_ranger_threads(fit())
+  expect_true(all(vapply(threads, is.null, logical(1)))) # NULL: ranger's own default, as before.
+})
+
+test_that("calc_feature_imp gives the same model whatever the thread count", {
+  skip_if_not_installed("ranger")
+  dat <- parallel_snapshot_data(150)
+  fit <- function(n) {
+    withr::local_options(exploratory.num.threads = n)
+    model_df <- calc_feature_imp(dat, target, x, z, ntree = 30, test_rate = 0.2, seed = 3)
+    model_df$model[[1]]$prediction_test$predictions
+  }
+  expect_equal(fit(1), fit(4))
+})

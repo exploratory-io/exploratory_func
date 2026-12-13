@@ -446,7 +446,8 @@ exp_survival_forest <- function(df,
         num.trees = ntree,
         min.node.size = nodesize,
         keep.inbag=TRUE,
-        sample.fraction = sample.fraction)
+        sample.fraction = sample.fraction,
+        num.threads = exploratory_num_threads()) # NULL: ranger's default (tam#41427).
       # these attributes are used in tidy of randomForest TODO: is this good for lm too?
       model$terms_mapping <- names(name_map)
       names(model$terms_mapping) <- name_map

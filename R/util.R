@@ -1300,6 +1300,23 @@ validate_nrounds_fixed <- function(nrounds_fixed) {
   }
 }
 
+#' The thread count for ranger, from the option exploratory.num.threads (tam#41427).
+#'
+#' tam sets the option from its system setting. A positive whole number is returned, capped at the
+#' machine's cores; anything else (unset, NA, 0 or less, not whole, not one number) returns NULL,
+#' and ranger then runs with its own default, as before the option existed.
+#' @return An integer, or NULL.
+#' @noRd
+exploratory_num_threads <- function() {
+  n <- getOption("exploratory.num.threads")
+  if (!is.numeric(n) || length(n) != 1 || !is.finite(n) || n < 1 || n != base::floor(n)) {
+    return(NULL)
+  }
+  cores <- suppressWarnings(as.integer(parallel::detectCores()))
+  if (length(cores) != 1 || is.na(cores) || cores < 1) cores <- 1L
+  min(as.integer(n), cores)
+}
+
 #' slice of 2 dimensional data that can handle empty vector
 #' @export
 safe_slice <- function(data, index, remove = FALSE) {
