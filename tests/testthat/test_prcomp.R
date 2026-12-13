@@ -618,6 +618,30 @@ test_that("do_prcomp rejects nominal categorical variables", {
   expect_error(df %>% do_prcomp(q1, q2, region), "EXP-ANA-35")
 })
 
+test_that("do_prcomp's reserved-column error names the actual offending column, not only the generic PC1/PC2 example in the sentence (tam#41682)", {
+  # PC9 does not appear anywhere in the static "Columns with names such as PC1, PC2, ..."
+  # wording, so matching on it proves the error carries the REAL column name as a param
+  # (EXP-ANA-6 :: ["PC9"] :: ...), the same convention EXP-ANA-1 uses, rather than leaving the
+  # customer to search their own data for which column actually collides.
+  df <- mtcars
+  df$PC9 <- df$mpg
+  expect_error(df %>% do_prcomp(cyl, hp), "PC9")
+  expect_error(df %>% do_prcomp(cyl, hp), "EXP-ANA-6")
+})
+
+test_that("do_prcomp's reserved-column error still fires for a PC-named column that is not itself selected as a variable, and names every offending column when there are several (tam#41682)", {
+  # Mirrors specs/do_prcomp.json's "reserved_pc_column_name_rejected" scenario: the guard scans
+  # the WHOLE input data frame (colnames(df)), not just the selected variable columns, because the
+  # score columns tidy() appends later collide with any PC-named column that survives into the
+  # output whether or not it was selected.
+  df <- mtcars
+  df$PC9 <- df$mpg   # not passed to do_prcomp(...) below
+  df$PC11 <- df$disp # not passed either
+  err <- tryCatch(df %>% do_prcomp(cyl, hp), error = function(e) conditionMessage(e))
+  expect_match(err, "PC9")
+  expect_match(err, "PC11")
+})
+
 test_that("do_prcomp polychoric works with Repeat By", {
   df <- make_ordinal_survey()
   df$grp <- rep(c("A", "B"), each = nrow(df) / 2)

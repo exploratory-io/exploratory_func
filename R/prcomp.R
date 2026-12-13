@@ -181,8 +181,16 @@ do_prcomp <- function(df, ..., normalize_data=TRUE, max_nrow = NULL, allow_singl
   # remove grouped col or target col
   selected_cols <- setdiff(selected_cols, grouped_cols)
 
-  if (any(stringr::str_detect(all_cols, "^PC[0-9]+$"))) {
-    stop("EXP-ANA-6 :: [] :: Columns with names such as PC1, PC2, ... cannot be in the input data frame. Please rename them.")
+  # EXP-ANA-6 carries the actual offending column names as its param (tam#41682), the same
+  # convention EXP-ANA-1 uses (R/util.R), so the client-side message can tell the user exactly
+  # which column(s) to rename instead of only repeating the generic PC1/PC2 pattern. The reserved
+  # scan itself is unchanged: colnames(df), the WHOLE input data frame, not just selected_cols,
+  # because the score columns tidy() appends later collide with any PC-named column that survives
+  # into the output -- selected or not (see specs/do_prcomp.json "reserved_pc_column_name_rejected").
+  reserved_pc_cols <- all_cols[stringr::str_detect(all_cols, "^PC[0-9]+$")]
+  if (length(reserved_pc_cols) > 0) {
+    stop(paste0("EXP-ANA-6 :: ", jsonlite::toJSON(paste0(reserved_pc_cols, collapse = ", ")),
+                " :: Columns with names such as PC1, PC2, ... cannot be in the input data frame. Please rename them."))
   }
 
   if (any(selected_cols %in% grouped_cols)) {
