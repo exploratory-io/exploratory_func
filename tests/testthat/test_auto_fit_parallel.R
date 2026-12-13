@@ -7,6 +7,40 @@
 
 AUTO_FIT_SNAPSHOT_FILE <- "fixtures/auto_fit_sequential_snapshot.rds"
 AUTO_FIT_SNAPSHOT_TOLERANCE <- 1e-8
+# Scores differ in the last digits between platforms and R versions (BLAS, compilers, the model
+# libraries' builds), and the rank follows the scores. They are compared only where the snapshot
+# was recorded; everything else (candidates, kinds, settings, seeds, features) on every platform.
+AUTO_FIT_SNAPSHOT_SCORE_COLUMNS <- c("cv_score", "cv_sd", "holdout_score", "rank")
+
+#' Where a snapshot is recorded: the R platform string and R's major.minor version.
+#' @noRd
+parallel_snapshot_platform <- function() {
+  list(platform = R.version$platform, r_version = paste(R.version$major, sub("\\..*", "", R.version$minor), sep = "."))
+}
+
+#' A scenario's snapshot without the platform-dependent score columns.
+#' @noRd
+parallel_snapshot_without_scores <- function(snapshot) {
+  snapshot$leaderboard <- snapshot$leaderboard[, setdiff(names(snapshot$leaderboard), AUTO_FIT_SNAPSHOT_SCORE_COLUMNS)]
+  snapshot
+}
+
+#' Compare scenarios with the snapshot: everything on every platform, the scores only on the
+#' platform (and R major.minor) recorded in the snapshot's "recorded_on" attribute.
+#' @noRd
+expect_parallel_snapshot <- function(actual, expected) {
+  same_platform <- identical(attr(expected, "recorded_on"), parallel_snapshot_platform())
+  for (scenario in names(expected)) {
+    if (same_platform) {
+      expect_equal(actual[[scenario]], expected[[scenario]], tolerance = AUTO_FIT_SNAPSHOT_TOLERANCE, info = scenario)
+    } else {
+      expect_equal(parallel_snapshot_without_scores(actual[[scenario]]),
+                   parallel_snapshot_without_scores(expected[[scenario]]),
+                   tolerance = AUTO_FIT_SNAPSHOT_TOLERANCE, info = scenario)
+    }
+  }
+  invisible(same_platform)
+}
 
 #' Small deterministic data with every automatic feature kind: a date column (date parts), a numeric
 #' column with missing values (missing flag) and a category with more than 12 values (encodings).
@@ -75,13 +109,11 @@ test_that("AC1: a sequential run reproduces the snapshot taken before the plan/d
   skip_if_not(all_auto_fit_models_available(), "the snapshot needs every Auto Fit model package")
   actual <- parallel_snapshot_scenarios()
   if (identical(Sys.getenv("AUTO_FIT_UPDATE_SNAPSHOT"), "true")) {
-    saveRDS(actual, test_path(AUTO_FIT_SNAPSHOT_FILE))
+    saveRDS(structure(actual, recorded_on = parallel_snapshot_platform()), test_path(AUTO_FIT_SNAPSHOT_FILE))
   }
   expected <- readRDS(test_path(AUTO_FIT_SNAPSHOT_FILE))
-  for (scenario in names(expected)) {
-    expect_equal(actual[[scenario]], expected[[scenario]], tolerance = AUTO_FIT_SNAPSHOT_TOLERANCE,
-                 info = scenario)
-  }
+  expect_false(is.null(attr(expected, "recorded_on")), info = "the snapshot records its platform")
+  expect_parallel_snapshot(actual, expected)
   # The scenarios exercise what they are named for.
   expect_identical(expected$cancel_after_6$end_reason, "stopped")
   expect_equal(nrow(expected$cancel_after_6$leaderboard), 6)
@@ -126,4 +158,24 @@ test_that("phase_callback receives the plan first, with the trial budget and con
   expect_equal(plan$cv_folds, 3)
   expect_equal(plan$n_tasks, 4) # Baseline, selection and two search trials.
   expect_equal(plan$concurrency, 1L)
+})
+
+test_that("the snapshot compares scores only on the platform it was recorded on", {
+  snapshot <- list(leaderboard = data.frame(candidate_index = 1:2, model = c("xgboost", "catboost"),
+                                            cv_score = c(1, 2), cv_sd = c(0.1, 0.2), rank = 1:2,
+                                            holdout_score = c(0.5, NA)),
+                   seeds = c(1, 2))
+  other_scores <- snapshot
+  other_scores$leaderboard$cv_score <- c(1.001, 2)
+  other_scores$leaderboard$rank <- 2:1
+  here <- structure(list(a = snapshot), recorded_on = parallel_snapshot_platform())
+  elsewhere <- structure(list(a = snapshot), recorded_on = list(platform = "elsewhere", r_version = "0.0"))
+
+  expect_true(expect_parallel_snapshot(list(a = snapshot), here))
+  expect_failure(expect_parallel_snapshot(list(a = other_scores), here))
+  expect_false(expect_parallel_snapshot(list(a = other_scores), elsewhere))
+  # Off the recorded platform, everything but the scores still has to match.
+  other_seeds <- other_scores
+  other_seeds$seeds <- c(1, 3)
+  expect_failure(expect_parallel_snapshot(list(a = other_seeds), elsewhere))
 })
