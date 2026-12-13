@@ -107,7 +107,7 @@ test_that("E2: a default-settings candidate shows the settings it runs with, nev
                "num_leaves 31, learning_rate 0.1, min_data_in_leaf 20, rounds 40")
 })
 
-test_that("E3: phase_callback announces feature selection per model and the holdout evaluation", {
+test_that("E3: phase_callback announces the plan, feature selection per model and the holdout evaluation", {
   phases <- list()
   rows <- list()
   record <- function(event) phases[[length(phases) + 1L]] <<- c(event, list(after_rows = length(rows)))
@@ -115,19 +115,19 @@ test_that("E3: phase_callback announces feature selection per model and the hold
                automatic_features = "missing_flag", feature_selection = "permutation", time_limit = 60, seed = 2,
                progress_callback = function(row) rows[[length(rows) + 1L]] <<- row,
                phase_callback = record)
-  expect_equal(vapply(phases, function(p) p$phase, character(1)), c("feature_selection", "holdout"))
-  expect_equal(vapply(phases, function(p) p$model, character(1)), c("xgboost", "xgboost"))
-  # Selection runs after the baseline row, the holdout after every row.
-  expect_equal(vapply(phases, function(p) p$after_rows, integer(1)), c(1L, 2L))
+  expect_equal(vapply(phases, function(p) p$phase, character(1)), c("plan", "feature_selection", "holdout"))
+  expect_equal(vapply(phases, function(p) p$model, character(1)), c(NA, "xgboost", "xgboost"))
+  # The plan comes before any row, selection after the baseline row, the holdout after every row.
+  expect_equal(vapply(phases, function(p) p$after_rows, integer(1)), c(0L, 1L, 2L))
 })
 
-test_that("E3: no phase is announced when selection is off and nothing is ranked", {
+test_that("E3: only the plan is announced when selection is off and nothing is ranked", {
   phases <- list()
   exp_auto_fit(hooks_data(), target, x, z, models = "xgboost", cv_folds = 3, trials_per_model = 0,
                automatic_features = character(0), feature_selection = "none", time_limit = 60,
                cancel_callback = function() TRUE,
                phase_callback = function(event) phases[[length(phases) + 1L]] <<- event)
-  expect_length(phases, 0)
+  expect_equal(vapply(phases, function(p) p$phase, character(1)), "plan") # tam#41680: the plan always comes first.
 })
 
 test_that("E6: a partial result from streamed rows ranks them as the engine does, with no recipes", {

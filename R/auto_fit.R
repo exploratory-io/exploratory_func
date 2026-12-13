@@ -76,6 +76,8 @@ AUTO_FIT_DEFAULT_METRICS <- c(regression = "rmse", binary = "auc", multiclass = 
 #'   The candidate it cuts short is incomplete.
 #' @param phase_callback Optional function receiving list(phase, model) when feature
 #'   selection ("feature_selection") or the winner's holdout evaluation ("holdout") starts.
+#'   Before the first trial it receives phase "plan" (model NA) with a plan element:
+#'   list(models, trials_per_model, cv_folds, n_tasks, concurrency).
 #' @return An object of class auto_fit_result with end_reason ("trials_done", "time_limit" or "stopped"), leaderboard, winner, recipes,
 #'   metric (name and higher_is_better), feature_description, split and fold metadata,
 #'   and max_nrow and seed (the data preparation a recipe replays, see auto_fit_recipe_args).
@@ -128,75 +130,26 @@ exp_auto_fit <- function(df,
   feature_specs <- auto_fit_feature_specs(train_data, target_col, predictor_cols, automatic_features, seed)
   started <- Sys.time()
   run <- list(data = train_data, target_col = target_col, predictor_cols = predictor_cols,
+              feature_specs = feature_specs,
               max_nrow = max_nrow, folds = folds, metric = metric, holdout_ids = holdout_ids, started = started,
               time_limit = time_limit, progress_callback = progress_callback,
               cancel_callback = cancel_callback, phase_callback = phase_callback,
               speed = new.env()) # Seconds per CatBoost iteration, for auto_fit_call_within_budget.
-  rows <- list()
-  recipes <- list()
-  trial_number <- 0L
 
   # Models take turns (PRD 11.1): step 0 is every model's baseline, then one search trial per
-  # model per step, so a short time limit still reaches every model.
-  selected <- list() # Model -> its selected feature specs, chosen on its first search turn.
-  selection <- list() # Model -> what selection saw (candidates, per-fold importance), for tidy_auto_fit.
-  stopped <- FALSE
-  # When the baselines and the feature selection ended (seconds from the start), for the history chart's
-  # first segment (PRD 12.1). Selection runs on each model's first search turn, so it is the later of the two.
-  setup_end_seconds <- NA_real_
-  elapsed_now <- function() as.numeric(difftime(Sys.time(), started, units = "secs"))
-  end_reason <- NULL # How the run ended, saved in the result (auto_fit_end_reason).
-  for (step in seq(0L, trials_per_model)) {
-    for (model_name in models) {
-      if (auto_fit_should_stop(started, time_limit, cancel_callback)) {
-        stopped <- TRUE
-        end_reason <- auto_fit_end_reason(cancel_callback)
-        break
-      }
-      specs <- NULL
-      params <- AUTO_FIT_MODEL_DEFAULTS[[model_name]]
-      kind <- "baseline"
-      if (step > 0L) {
-        kind <- "search"
-        if (step == 1L) {
-          specs <- auto_fit_model_features(feature_specs, model_name)
-          candidates <- specs
-          fold_importance <- NULL
-          output_columns <- list()
-          if (feature_selection != "none" && length(specs) > 0) {
-            specs <- auto_fit_select_features(run, model_name, specs, seed)
-            fold_importance <- attr(specs, "fold_importance")
-            output_columns <- attr(specs, "output_columns")
-            attributes(specs) <- NULL
-            setup_end_seconds <- elapsed_now()
-          }
-          selection[[model_name]] <- list(candidates = candidates, kept = vapply(specs, function(s) s$name, character(1)),
-                                          importance = fold_importance, output_columns = output_columns)
-          if (feature_selection != "none" && length(candidates) > 0 &&
-              auto_fit_should_stop(started, time_limit, cancel_callback)) {
-            stopped <- TRUE
-            end_reason <- auto_fit_end_reason(cancel_callback)
-            break
-          }
-          selected[[model_name]] <- specs
-        }
-        specs <- selected[[model_name]]
-        # The first trial is the default settings with the selected features (PRD 11.2). Without
-        # a selected feature that would repeat the baseline, so it draws settings like the rest.
-        if (step > 1L || length(specs) == 0) {
-          params <- auto_fit_random_params(model_name, predictor_cols, seed + trial_number)
-        }
-      }
-      candidate_seed <- if (step == 0L) seed else seed + trial_number
-      evaluated <- auto_fit_evaluate_candidate(run, model_name, params, specs, candidate_seed,
-                                               trial_number + 1L, kind, auto_fit_best_cv_score(rows, metric))
-      trial_number <- trial_number + 1L
-      rows[[length(rows) + 1L]] <- evaluated$row
-      recipes[[length(recipes) + 1L]] <- evaluated$recipe
-    }
-    if (step == 0L) setup_end_seconds <- elapsed_now()
-    if (stopped) break
-  }
+  # model per step, so a short time limit still reaches every model (auto_fit_plan).
+  plan <- auto_fit_plan(models, trials_per_model, seed, feature_specs, feature_selection)
+  concurrency <- 1L # The in-process executor runs one task at a time (tam#41680).
+  auto_fit_announce_phase(run, "plan", NA_character_,
+                          plan = list(models = models, trials_per_model = trials_per_model,
+                                      cv_folds = length(folds), n_tasks = nrow(plan),
+                                      concurrency = concurrency))
+  dispatched <- auto_fit_dispatch(run, plan, auto_fit_inprocess_executor)
+  rows <- dispatched$rows
+  recipes <- dispatched$recipes
+  selection <- dispatched$selection
+  setup_end_seconds <- dispatched$setup_end_seconds
+  end_reason <- dispatched$end_reason
 
   # A fit the limit or a Stop cut short ends the run too, even when it was the last trial.
   if (is.null(end_reason) && any(vapply(rows, function(row) identical(row$status, "incomplete"), logical(1)))) {
@@ -471,6 +424,142 @@ auto_fit_should_stop <- function(started, time_limit, cancel_callback) {
   timed_out <- as.numeric(difftime(Sys.time(), started, units = "secs")) >= time_limit
   cancelled <- !is.null(cancel_callback) && isTRUE(cancel_callback())
   timed_out || cancelled
+}
+
+#' The ordered task list of a run (tam#41680), in the order the models take turns (PRD 11.1).
+#'
+#' Step 0 is every model's baseline; each later step is one search trial per model. A model's
+#' feature selection comes right before its step-1 search trial, unless selection is off or the
+#' model has no candidate feature. Candidates are numbered in plan order; a baseline uses `seed`,
+#' a search trial `seed + candidate_index - 1`. A select task has no candidate number and uses `seed`.
+#' @param models The models that run, in turn order.
+#' @param trials_per_model Search steps after the baselines.
+#' @param seed The run's seed.
+#' @param feature_specs Every automatic feature candidate (auto_fit_feature_specs).
+#' @param feature_selection "permutation" or "none".
+#' @return data.frame(kind ("baseline", "select" or "search"), model, step, candidate_index, seed), one row per task.
+#' @noRd
+auto_fit_plan <- function(models, trials_per_model, seed, feature_specs, feature_selection) {
+  kind <- character(0)
+  model <- character(0)
+  step_of <- integer(0)
+  candidate_index <- integer(0)
+  task_seed <- numeric(0)
+  add_task <- function(task_kind, model_name, step, index, s) {
+    kind <<- c(kind, task_kind)
+    model <<- c(model, model_name)
+    step_of <<- c(step_of, step)
+    candidate_index <<- c(candidate_index, index)
+    task_seed <<- c(task_seed, s)
+  }
+  trial_number <- 0L
+  for (step in seq(0L, trials_per_model)) {
+    for (model_name in models) {
+      if (step == 1L && feature_selection != "none" &&
+          length(auto_fit_model_features(feature_specs, model_name)) > 0) {
+        add_task("select", model_name, step, NA_integer_, seed)
+      }
+      add_task(if (step == 0L) "baseline" else "search", model_name, step, trial_number + 1L,
+               if (step == 0L) seed else seed + trial_number)
+      trial_number <- trial_number + 1L
+    }
+  }
+  data.frame(kind = kind, model = model, step = step_of, candidate_index = candidate_index, seed = task_seed,
+             stringsAsFactors = FALSE)
+}
+
+#' The settings of a candidate task, decided when it is handed out (they can depend on selection).
+#'
+#' The baseline uses the default settings. The first search trial is the default settings with the
+#' selected features (PRD 11.2); without a selected feature that would repeat the baseline, so it
+#' draws settings like the later trials do.
+#' @param task One baseline or search row of auto_fit_plan, as a list.
+#' @param selected Model -> its selected feature specs.
+#' @param predictor_cols The predictor column names (mtry's range).
+#' @noRd
+auto_fit_task_params <- function(task, selected, predictor_cols) {
+  if (task$step == 0L || (task$step == 1L && length(selected[[task$model]]) > 0)) {
+    return(AUTO_FIT_MODEL_DEFAULTS[[task$model]])
+  }
+  auto_fit_random_params(task$model, predictor_cols, task$seed)
+}
+
+#' Run one task in this R process: the executor of a run with concurrency 1.
+#' @param run The run context built in exp_auto_fit.
+#' @param job list(task, specs) for a select task; list(task, params, specs, best_cv_score) for a candidate.
+#' @return list(selected) for a select task (the kept specs with their selection attributes);
+#'   list(row, recipe) from auto_fit_evaluate_candidate for a candidate.
+#' @noRd
+auto_fit_inprocess_executor <- function(run, job) {
+  task <- job$task
+  if (task$kind == "select") {
+    return(list(selected = auto_fit_select_features(run, task$model, job$specs, task$seed)))
+  }
+  auto_fit_evaluate_candidate(run, task$model, job$params, job$specs, task$seed,
+                              task$candidate_index, task$kind, job$best_cv_score)
+}
+
+#' Run the plan's tasks in order through an executor until they end, the time limit passes or the
+#' user stops the run (tam#41680).
+#'
+#' Before each task the stop signals are checked. A select task stores the model's selected
+#' features and what selection saw; a model without one keeps all its candidate features when it
+#' reaches its first search trial. Each candidate's row and recipe go to its candidate number.
+#' @param run The run context built in exp_auto_fit (run$feature_specs: every feature candidate).
+#' @param plan The task list from auto_fit_plan.
+#' @param executor function(run, job), e.g. auto_fit_inprocess_executor.
+#' @return list(rows, recipes, selection, setup_end_seconds, end_reason); end_reason is NULL when no
+#'   stop signal ended the dispatch.
+#' @noRd
+auto_fit_dispatch <- function(run, plan, executor) {
+  rows <- list()
+  recipes <- list()
+  selected <- list() # Model -> its selected feature specs, chosen on its first search turn.
+  selection <- list() # Model -> what selection saw (candidates, per-fold importance), for tidy_auto_fit.
+  # When the baselines and the feature selection ended (seconds from the start), for the history chart's
+  # first segment (PRD 12.1). Selection runs on each model's first search turn, so it is the later of the two.
+  setup_end_seconds <- NA_real_
+  end_reason <- NULL # How the run ended, saved in the result (auto_fit_end_reason).
+  elapsed_now <- function() as.numeric(difftime(Sys.time(), run$started, units = "secs"))
+  in_baselines <- TRUE
+  for (i in seq_len(nrow(plan))) {
+    task <- as.list(plan[i, , drop = FALSE])
+    if (in_baselines && task$step > 0L) {
+      setup_end_seconds <- elapsed_now()
+      in_baselines <- FALSE
+    }
+    if (auto_fit_should_stop(run$started, run$time_limit, run$cancel_callback)) {
+      end_reason <- auto_fit_end_reason(run$cancel_callback)
+      break
+    }
+    candidates <- auto_fit_model_features(run$feature_specs, task$model)
+    if (task$kind == "select") {
+      kept <- executor(run, list(task = task, specs = candidates))$selected
+      fold_importance <- attr(kept, "fold_importance")
+      output_columns <- attr(kept, "output_columns")
+      attributes(kept) <- NULL
+      setup_end_seconds <- elapsed_now()
+      selection[[task$model]] <- list(candidates = candidates, kept = vapply(kept, function(s) s$name, character(1)),
+                                      importance = fold_importance, output_columns = output_columns)
+      selected[[task$model]] <- kept
+      next
+    }
+    if (task$step == 1L && is.null(selection[[task$model]])) {
+      # No selection for this model (selection off, or no candidate feature): it keeps every candidate.
+      selection[[task$model]] <- list(candidates = candidates, kept = vapply(candidates, function(s) s$name, character(1)),
+                                      importance = NULL, output_columns = list())
+      selected[[task$model]] <- candidates
+    }
+    job <- list(task = task, params = auto_fit_task_params(task, selected, run$predictor_cols),
+                specs = if (task$step == 0L) NULL else selected[[task$model]],
+                best_cv_score = auto_fit_best_cv_score(rows, run$metric))
+    evaluated <- executor(run, job)
+    rows[[task$candidate_index]] <- evaluated$row
+    recipes[[task$candidate_index]] <- evaluated$recipe
+  }
+  if (in_baselines) setup_end_seconds <- elapsed_now()
+  list(rows = rows, recipes = recipes, selection = selection, setup_end_seconds = setup_end_seconds,
+       end_reason = end_reason)
 }
 
 auto_fit_model_function <- function(model_name) {

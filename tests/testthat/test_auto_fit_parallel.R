@@ -87,3 +87,43 @@ test_that("AC1: a sequential run reproduces the snapshot taken before the plan/d
   expect_equal(nrow(expected$cancel_after_6$leaderboard), 6)
   expect_true(length(expected$selection_on$selection) == length(AUTO_FIT_MODELS))
 })
+
+test_that("auto_fit_plan lists the tasks in the order the sequential loop ran them", {
+  specs <- list(list(name = "auto_a_target", kind = "target_encoding", source = "a", params = list()))
+  plan <- auto_fit_plan(c("xgboost", "catboost"), 2, 10, specs, "permutation")
+  # CatBoost leaves target encoding out, so it has no candidate feature and no select task.
+  expect_equal(plan$kind, c("baseline", "baseline", "select", "search", "search", "search", "search"))
+  expect_equal(plan$model, c("xgboost", "catboost", "xgboost", "xgboost", "catboost", "xgboost", "catboost"))
+  expect_equal(plan$step, c(0L, 0L, 1L, 1L, 1L, 2L, 2L))
+  expect_equal(plan$candidate_index, c(1L, 2L, NA, 3L, 4L, 5L, 6L))
+  expect_equal(plan$seed, c(10, 10, 10, 12, 13, 14, 15))
+
+  expect_false("select" %in% auto_fit_plan(c("xgboost", "catboost"), 2, 10, specs, "none")$kind)
+  baselines_only <- auto_fit_plan("xgboost", 0, 1, specs, "permutation")
+  expect_equal(baselines_only$kind, "baseline")
+})
+
+test_that("auto_fit_task_params: defaults for the baseline and a step-1 trial with features, drawn otherwise", {
+  task <- function(step, seed = 5) list(kind = "search", model = "xgboost", step = step, candidate_index = 3L, seed = seed)
+  with_features <- list(xgboost = list(list(name = "f")))
+  expect_equal(auto_fit_task_params(task(0L), list(), "x"), AUTO_FIT_MODEL_DEFAULTS$xgboost)
+  expect_equal(auto_fit_task_params(task(1L), with_features, "x"), AUTO_FIT_MODEL_DEFAULTS$xgboost)
+  expect_equal(auto_fit_task_params(task(1L), list(xgboost = list()), "x"), auto_fit_random_params("xgboost", "x", 5))
+  expect_equal(auto_fit_task_params(task(2L), with_features, "x"), auto_fit_random_params("xgboost", "x", 5))
+})
+
+test_that("phase_callback receives the plan first, with the trial budget and concurrency 1", {
+  phases <- list()
+  dat <- parallel_snapshot_data(60)
+  exp_auto_fit(dat, target, x, z, models = "xgboost", cv_folds = 3, trials_per_model = 2,
+               automatic_features = "missing_flag", feature_selection = "permutation", time_limit = 60, seed = 2,
+               phase_callback = function(event) phases[[length(phases) + 1L]] <<- event)
+  expect_equal(vapply(phases, function(p) p$phase, character(1)), c("plan", "feature_selection", "holdout"))
+  plan <- phases[[1]]$plan
+  expect_true(is.na(phases[[1]]$model))
+  expect_equal(plan$models, "xgboost")
+  expect_equal(plan$trials_per_model, 2)
+  expect_equal(plan$cv_folds, 3)
+  expect_equal(plan$n_tasks, 4) # Baseline, selection and two search trials.
+  expect_equal(plan$concurrency, 1L)
+})

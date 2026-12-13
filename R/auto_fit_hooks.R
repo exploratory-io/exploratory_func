@@ -62,11 +62,16 @@ auto_fit_params_with_formals <- function(model_name, params) {
 
 #' Tell phase_callback that a phase starts (D3 gap E3).
 #' @param run The run context built in exp_auto_fit.
-#' @param phase "feature_selection" or "holdout".
-#' @param model_name The model the phase fits.
+#' @param phase "plan", "feature_selection" or "holdout".
+#' @param model_name The model the phase fits (NA for "plan").
+#' @param plan For "plan" only: list(models, trials_per_model, cv_folds, n_tasks, concurrency), for the
+#'   run-time estimate (tam#41680).
 #' @noRd
-auto_fit_announce_phase <- function(run, phase, model_name) {
-  if (!is.null(run$phase_callback)) run$phase_callback(list(phase = phase, model = model_name))
+auto_fit_announce_phase <- function(run, phase, model_name, plan = NULL) {
+  if (is.null(run$phase_callback)) return(invisible(NULL))
+  info <- list(phase = phase, model = model_name)
+  if (!is.null(plan)) info$plan <- plan
+  run$phase_callback(info)
 }
 
 #' Build an Auto Fit result from the rows a run streamed, when the run has no result of its own
