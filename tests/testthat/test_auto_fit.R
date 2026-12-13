@@ -707,6 +707,16 @@ test_that("every model fit gets Auto Fit's max_nrow, CV and holdout fits alike",
   for (s in seen) expect_identical(s$max_nrow, 60000, info = paste(s$model, s$score_only))
 })
 
+test_that("max_nrow = Inf reaches Random Forest without breaking its sample fraction", {
+  set.seed(6)
+  dat <- data.frame(target = rnorm(80), x = rnorm(80), z = rnorm(80))
+  result <- suppressWarnings(exp_auto_fit(dat, target, x, z, models = "random_forest", cv_folds = 2,
+                                          trials_per_model = 0, automatic_features = character(0),
+                                          feature_selection = "none", time_limit = 60, seed = 1, max_nrow = Inf))
+  expect_identical(result$leaderboard$status, "ok")
+  expect_true(is.finite(result$winner$score))
+})
+
 test_that("a fit trains on every prepared row when Auto Fit's max_nrow is over 50000", {
   set.seed(7)
   n <- 52000
