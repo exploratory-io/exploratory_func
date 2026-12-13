@@ -128,7 +128,7 @@ exp_auto_fit <- function(df,
   feature_specs <- auto_fit_feature_specs(train_data, target_col, predictor_cols, automatic_features, seed)
   started <- Sys.time()
   run <- list(data = train_data, target_col = target_col, predictor_cols = predictor_cols,
-              folds = folds, metric = metric, holdout_ids = holdout_ids, started = started,
+              max_nrow = max_nrow, folds = folds, metric = metric, holdout_ids = holdout_ids, started = started,
               time_limit = time_limit, progress_callback = progress_callback,
               cancel_callback = cancel_callback, phase_callback = phase_callback,
               speed = new.env()) # Seconds per CatBoost iteration, for auto_fit_call_within_budget.
@@ -212,7 +212,7 @@ exp_auto_fit <- function(df,
     auto_fit_announce_phase(run, "holdout", winner_recipe$model)
     # Trained on prepared minus the holdout, evaluated once on the holdout (D13).
     winner <- auto_fit_evaluate_holdout(prepared, target_col, predictor_cols, winner_recipe,
-                                        holdout_ids, metric)
+                                        holdout_ids, metric, max_nrow)
   }
   settings <- list(target = unname(target_col), predictors = unname(predictor_cols), models = models,
                    metric = metric$name, test_rate = test_rate, test_split_type = test_split_type,
@@ -478,10 +478,12 @@ auto_fit_model_function <- function(model_name) {
          catboost = exp_catboost, random_forest = calc_feature_imp)
 }
 
-auto_fit_model_args <- function(model_name, params, feature_state, split, seed) {
+auto_fit_model_args <- function(model_name, params, feature_state, split, seed, max_nrow) {
   if (is.list(split)) split[[DATE_PART_NAMES_SPLIT_FIELD]] <- DATE_PART_NAMES_SHORT # Short date part names (tam#41427).
+  # max_nrow: Auto Fit's own, which the data was already sampled to. The model's default
+  # (50000) would sample the prepared rows again.
   args <- c(params, list(seed = seed, split = split, score_only = TRUE,
-                         features = feature_state))
+                         features = feature_state, max_nrow = max_nrow))
   if (model_name %in% c("xgboost", "lightgbm")) {
     args$watchlist_rate <- 0.1
     args$early_stopping_rounds <- AUTO_FIT_EARLY_STOPPING_ROUNDS
@@ -493,9 +495,9 @@ auto_fit_model_args <- function(model_name, params, feature_state, split, seed) 
 }
 
 auto_fit_call_model <- function(data, target_col, predictor_cols, model_name, params,
-                                feature_specs, split, seed, score_only = TRUE) {
+                                feature_specs, split, seed, max_nrow, score_only = TRUE) {
   fn <- auto_fit_model_function(model_name)
-  args <- auto_fit_model_args(model_name, params, feature_specs, split, seed)
+  args <- auto_fit_model_args(model_name, params, feature_specs, split, seed, max_nrow)
   args$score_only <- score_only
   # Predictors go unnamed into `...`: a name would bind a column such as "iterations" to that formal.
   call_args <- c(list(df = data, target = rlang::sym(target_col)),
@@ -541,7 +543,7 @@ auto_fit_call_within_budget <- function(run, model_name, params, feature_specs, 
       on.exit(setTimeLimit(elapsed = Inf), add = TRUE)
     }
     auto_fit_call_model(run$data, run$target_col, run$predictor_cols, model_name, params,
-                        feature_specs, split, seed, score_only = score_only)
+                        feature_specs, split, seed, run$max_nrow, score_only = score_only)
   }, error = function(e) {
     # The limit's message is translated, so the clock remains the primary signal.
     # Native learners can raise the elapsed-time error just before the R clock reaches
@@ -928,7 +930,7 @@ auto_fit_random_params <- function(model_name, predictor_cols, seed) {
 #' Fit the recipe on every row but the holdout with its own seed and round count, as
 #' "create analytics" does, and score it on the holdout (PRD 13, D19).
 #' @noRd
-auto_fit_evaluate_holdout <- function(data, target_col, predictor_cols, recipe, holdout_ids, metric) {
+auto_fit_evaluate_holdout <- function(data, target_col, predictor_cols, recipe, holdout_ids, metric, max_nrow) {
   if (length(holdout_ids) == 0) return(list(score = NA_real_, metrics = data.frame(), model_metrics = data.frame()))
   split <- list(method = "row_ids", test_row_ids = holdout_ids)
   # Shared with auto_fit_recipe_args, so the recipe JSON and this fit use the same arguments.
@@ -938,12 +940,12 @@ auto_fit_evaluate_holdout <- function(data, target_col, predictor_cols, recipe, 
   # importance or partial dependence step fails, the score-only fit still gives the run its score.
   model_df <- tryCatch(
     auto_fit_call_model(data, target_col, predictor_cols, recipe$model, params,
-                        recipe$features, split, recipe$seed, score_only = FALSE),
+                        recipe$features, split, recipe$seed, max_nrow, score_only = FALSE),
     error = function(e) NULL)
   importance <- if (is.null(model_df)) NULL else tryCatch(as.data.frame(rf_importance(model_df)), error = function(e) NULL)
   if (is.null(model_df)) {
     model_df <- auto_fit_call_model(data, target_col, predictor_cols, recipe$model, params,
-                                    recipe$features, split, recipe$seed, score_only = TRUE)
+                                    recipe$features, split, recipe$seed, max_nrow, score_only = TRUE)
   }
   test_row <- auto_fit_test_evaluation(model_df, metric)
   list(score = test_row[[metric$column]][[1]], metrics = test_row, model_metrics = auto_fit_model_metrics(model_df),

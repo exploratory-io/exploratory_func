@@ -2584,10 +2584,9 @@ calc_feature_imp <- function(df,
 
       # all or max_sample_size data will be used for randomForest
       # to grow a tree
-      if (is.null(max_sample_size)) { # default to half of max_nrow
-        max_sample_size = max_nrow/2
-      }
-      sample.fraction <- min(c(max_sample_size / max_nrow, 1))
+      # Without max_sample_size, half of max_nrow, i.e. a fraction of 0.5. Set directly, as
+      # max_nrow can be Inf (Auto Fit passes its own), where Inf / Inf is NaN.
+      sample.fraction <- if (is.null(max_sample_size)) 0.5 else min(c(max_sample_size / max_nrow, 1))
 
       if (score_only || # score_only = TRUE skips importance. ranger grows the same forest either way.
           with_boruta || # Run only either Boruta or ranger::importance.

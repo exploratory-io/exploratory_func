@@ -23,7 +23,7 @@ auto_fit_metric_fit <- function(dat, model_name = "xgboost", test_every = 4L) {
   test_ids <- dat$.row_id[dat$.row_id %% test_every == 0]
   suppressMessages(capture.output(
     model_df <- auto_fit_call_model(dat, "y", c("x1", "x2", "x3"), model_name, list(), list(),
-                                    list(method = "row_ids", test_row_ids = test_ids), 1, score_only = TRUE)))
+                                    list(method = "row_ids", test_row_ids = test_ids), 1, 50000, score_only = TRUE)))
   model_df
 }
 

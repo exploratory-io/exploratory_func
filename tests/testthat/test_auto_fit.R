@@ -78,11 +78,11 @@ spy_auto_fit_calls <- function(env = parent.frame()) {
   original <- auto_fit_call_model
   testthat::local_mocked_bindings(
     auto_fit_call_model = function(data, target_col, predictor_cols, model_name, params,
-                                   feature_specs, split, seed, score_only = TRUE) {
+                                   feature_specs, split, seed, max_nrow, score_only = TRUE) {
       calls$list[[length(calls$list) + 1L]] <- list(
         row_ids = data$.row_id, test_row_ids = split$test_row_ids, score_only = score_only,
         kinds = vapply(feature_specs, function(spec) spec$kind, character(1)))
-      original(data, target_col, predictor_cols, model_name, params, feature_specs, split, seed, score_only)
+      original(data, target_col, predictor_cols, model_name, params, feature_specs, split, seed, max_nrow, score_only)
     },
     .package = "exploratory", .env = env)
   calls
@@ -410,7 +410,7 @@ test_that("each fold's round count is the best iteration, not the log length (PR
                  catboost = list(iterations = 1000, learning_rate = 0.3))
   for (model_name in names(params)) {
     model_df <- suppressWarnings(auto_fit_call_model(dat, "y", c("x1", "x2"), model_name,
-                                                     params[[model_name]], NULL, split, 1))
+                                                     params[[model_name]], NULL, split, 1, n))
     log <- as.data.frame(model_df$model[[1]]$evaluation_log)
     expect_lt(nrow(log), 1000) # Early stopping fired, so the log runs past the best round.
     expect_equal(auto_fit_model_rounds(model_df), which.min(log$validation_rmse), info = model_name)
@@ -543,7 +543,7 @@ test_that("the default settings are what a new analytics sends from tam (C12)", 
   calls <- list()
   testthat::local_mocked_bindings(
     auto_fit_call_model = function(data, target_col, predictor_cols, model_name, params, feature_specs, split, seed,
-                                   score_only = TRUE) {
+                                   max_nrow, score_only = TRUE) {
       calls[[length(calls) + 1L]] <<- list(model = model_name, params = params, score_only = score_only)
       stop("boom")
     },
@@ -648,7 +648,7 @@ test_that("a predictor column named like a model argument stays a predictor (hpc
                 list(model = "catboost", params = list(iterations = 50)), # A trial: iterations matched twice.
                 list(model = "xgboost", params = list(nrounds = 50)))
   for (case in cases) {
-    model_df <- suppressWarnings(auto_fit_call_model(dat, "cls", predictors, case$model, case$params, NULL, split, 1))
+    model_df <- suppressWarnings(auto_fit_call_model(dat, "cls", predictors, case$model, case$params, NULL, split, 1, n))
     model <- model_df$model[[1]]
     expect_setequal(unname(model$terms_mapping[intersect(model$x_names, names(model$terms_mapping))]), predictors)
   }
@@ -680,6 +680,62 @@ test_that("NA target rows are not reported as sampled, only max_nrow sampling is
   exact <- rlang::exec(exp_auto_fit, df = dat, target = rlang::sym("target"),
                        x = rlang::sym("x"), z = rlang::sym("z"), !!!args, max_nrow = 90)
   expect_false(exact$sampled)
+})
+
+# Auto Fit samples to its own max_nrow once. Each model function has its own max_nrow
+# (default 50000) and must get Auto Fit's, or it samples the prepared rows again.
+test_that("every model fit gets Auto Fit's max_nrow, CV and holdout fits alike", {
+  set.seed(6)
+  dat <- data.frame(target = rnorm(60), x = rnorm(60), z = rnorm(60))
+  seen <- list()
+  original <- auto_fit_model_function
+  testthat::local_mocked_bindings(
+    auto_fit_model_function = function(model_name) {
+      fn <- original(model_name)
+      function(..., max_nrow, score_only) {
+        seen[[length(seen) + 1L]] <<- list(model = model_name, score_only = score_only,
+                                           max_nrow = if (missing(max_nrow)) NA else max_nrow)
+        if (missing(max_nrow)) fn(..., score_only = score_only) else fn(..., max_nrow = max_nrow, score_only = score_only)
+      }
+    },
+    .package = "exploratory")
+  result <- suppressWarnings(exp_auto_fit(dat, target, x, z, models = AUTO_FIT_MODELS, test_rate = 0.2, cv_folds = 2,
+                                          trials_per_model = 0, automatic_features = character(0),
+                                          feature_selection = "none", time_limit = 120, seed = 1, max_nrow = 60000))
+  expect_setequal(unique(vapply(seen, function(s) s$model, character(1))), AUTO_FIT_MODELS)
+  expect_true(any(!vapply(seen, function(s) s$score_only, logical(1)))) # The winner's holdout fit.
+  for (s in seen) expect_identical(s$max_nrow, 60000, info = paste(s$model, s$score_only))
+})
+
+test_that("max_nrow = Inf reaches Random Forest without breaking its sample fraction", {
+  set.seed(6)
+  dat <- data.frame(target = rnorm(80), x = rnorm(80), z = rnorm(80))
+  result <- suppressWarnings(exp_auto_fit(dat, target, x, z, models = "random_forest", cv_folds = 2,
+                                          trials_per_model = 0, automatic_features = character(0),
+                                          feature_selection = "none", time_limit = 60, seed = 1, max_nrow = Inf))
+  expect_identical(result$leaderboard$status, "ok")
+  expect_true(is.finite(result$winner$score))
+})
+
+test_that("a fit trains on every prepared row when Auto Fit's max_nrow is over 50000", {
+  set.seed(7)
+  n <- 52000
+  dat <- data.frame(target = rnorm(n), x = rnorm(n))
+  rows <- c()
+  original <- auto_fit_call_model
+  testthat::local_mocked_bindings(
+    auto_fit_call_model = function(...) {
+      model_df <- original(...)
+      rows <<- c(rows, sum(suppressWarnings(rf_evaluation_training_and_test(model_df))$n))
+      model_df
+    },
+    .package = "exploratory")
+  result <- suppressWarnings(exp_auto_fit(dat, target, x, models = "xgboost", test_rate = 0.2, cv_folds = 2,
+                                          trials_per_model = 0, automatic_features = character(0),
+                                          feature_selection = "none", time_limit = 300, seed = 1, max_nrow = 60000))
+  expect_equal(result$settings$rows_used, n)
+  # The holdout fit gets all n rows (training plus holdout); a 50000 cap inside the model would drop 2000.
+  expect_equal(max(rows), n)
 })
 
 # tam#41427 F6: a Date / datetime target is not a classification label.

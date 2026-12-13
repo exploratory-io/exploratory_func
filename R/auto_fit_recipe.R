@@ -53,7 +53,7 @@ auto_fit_recipe <- function(x, candidate) {
   recipe <- x$recipes[[candidate]]
   fn_name <- AUTO_FIT_MODEL_FUNCTION_NAMES[[recipe$model]]
   # The same args the engine's holdout fit passes (auto_fit_evaluate_holdout).
-  args <- auto_fit_model_args(recipe$model, auto_fit_holdout_params(recipe), NULL, NULL, recipe$seed)
+  args <- auto_fit_model_args(recipe$model, auto_fit_holdout_params(recipe), NULL, NULL, recipe$seed, x$max_nrow)
   args <- args[setdiff(names(args), AUTO_FIT_RECIPE_NON_ARGS)]
   defaults <- formals(get(fn_name, mode = "function"))
   for (name in setdiff(AUTO_FIT_RECIPE_DEFAULT_ARGS[[recipe$model]], names(args))) {
@@ -93,7 +93,8 @@ auto_fit_recipe <- function(x, candidate) {
 #'     \item function: exp_xgboost, exp_lightgbm, exp_catboost or calc_feature_imp.
 #'     \item args: every setting of the fit: the candidate's params, seed (the seed of its
 #'       holdout fit), nrounds_fixed, watchlist_rate and early_stopping_rounds (od_wait for
-#'       CatBoost) for the boosters, and the round count and learning rate even at their defaults.
+#'       CatBoost) for the boosters, the round count and learning rate even at their defaults,
+#'       and max_nrow (Auto Fit's own), so the model does not sample the prepared rows again.
 #'     \item split: method, test_rate, seed, group_col or split_col, prepare
 #'       (max_nrow and seed), and date_part_names ("short") for a result whose fits named date
 #'       parts like the column settings dialog. Pass it to the model whole, prepare included.
