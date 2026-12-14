@@ -161,6 +161,9 @@ auto_fit_speed_merge <- function(run, model_name, changes) {
 auto_fit_start_workers <- function(n, run_file) {
   package <- auto_fit_worker_package()
   options <- callr::r_session_options(supervise = TRUE)
+  # callr 3.8.0's r_session ignores options$supervise and passes only options$extra on to processx.
+  # Without the supervisor, workers outlive a killed runner until their task ends (tam#41680 Phase 0 D).
+  options$extra <- c(options$extra, list(supervise = TRUE))
   options$env <- c(options$env, R_LIBS = paste(.libPaths(), collapse = .Platform$path.sep))
   deadline <- Sys.time() + AUTO_FIT_WORKER_INIT_SECONDS
   ms_left <- function() max(0L, as.integer(1000 * as.numeric(difftime(deadline, Sys.time(), units = "secs"))))

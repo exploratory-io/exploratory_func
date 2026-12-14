@@ -426,6 +426,61 @@ parallel_any_overlap <- function(lb) {
   FALSE
 }
 
+#' Whether a process is alive (not gone, not a zombie).
+#' @noRd
+parallel_pid_alive <- function(pid) {
+  tryCatch({
+    h <- ps::ps_handle(as.integer(pid))
+    ps::ps_is_running(h) && ps::ps_status(h) != "zombie"
+  }, error = function(e) FALSE)
+}
+
+test_that("busy workers die within 10 seconds of a kill -9 of the R process that started them", {
+  skip_without_workers()
+  package <- auto_fit_worker_package()
+  pid_file <- tempfile()
+  # The runner: starts two workers, makes them busy for minutes, writes their pids, then waits.
+  runner <- callr::r_bg(function(path, dev, pid_file) {
+    if (dev) {
+      suppressMessages(pkgload::load_all(path, quiet = TRUE, export_all = FALSE, helpers = FALSE, attach_testthat = FALSE))
+    } else {
+      suppressMessages(library("exploratory", lib.loc = dirname(path), character.only = TRUE))
+    }
+    run_file <- tempfile(fileext = ".rds")
+    saveRDS(list(), run_file)
+    sessions <- asNamespace("exploratory")$auto_fit_start_workers(2L, run_file)
+    for (s in sessions) s$call(function() Sys.sleep(600))
+    writeLines(as.character(vapply(sessions, function(s) s$get_pid(), integer(1))), pid_file)
+    Sys.sleep(900)
+  }, args = list(package$path, package$dev, pid_file))
+  workers <- integer(0)
+  on.exit({
+    runner$kill()
+    for (pid in workers) tryCatch(ps::ps_kill(ps::ps_handle(pid)), error = function(e) NULL)
+  }, add = TRUE)
+  deadline <- Sys.time() + 120
+  while (!file.exists(pid_file) && runner$is_alive() && Sys.time() < deadline) Sys.sleep(0.2)
+  Sys.sleep(0.5) # The file is complete.
+  expect_true(file.exists(pid_file), info = paste(runner$read_all_error_lines(), collapse = "\n"))
+  workers <- as.integer(readLines(pid_file))
+  expect_length(workers, 2)
+  expect_true(all(vapply(workers, parallel_pid_alive, logical(1))))
+  runner$kill() # SIGKILL: no on.exit, no finalizer runs in the runner.
+  deadline <- Sys.time() + 10
+  while (any(vapply(workers, parallel_pid_alive, logical(1))) && Sys.time() < deadline) Sys.sleep(0.2)
+  expect_false(any(vapply(workers, parallel_pid_alive, logical(1))), info = "workers alive 10 s after the runner died")
+})
+
+test_that("a worker session is started under processx's supervisor", {
+  skip_without_workers()
+  run_file <- tempfile(fileext = ".rds")
+  saveRDS(list(), run_file)
+  sessions <- auto_fit_start_workers(1L, run_file)
+  on.exit(for (s in sessions) auto_fit_kill_session(s), add = TRUE)
+  expect_length(sessions, 1)
+  expect_true(isTRUE(sessions[[1]]$.__enclos_env__$private$supervised))
+})
+
 test_that("AC2: two workers evaluate the same candidates with the same scores as one at a time", {
   skip_without_workers()
   skip_if_not(all_auto_fit_models_available(), "needs every Auto Fit model package")
