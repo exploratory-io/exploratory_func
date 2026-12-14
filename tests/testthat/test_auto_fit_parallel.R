@@ -8,9 +8,14 @@
 AUTO_FIT_SNAPSHOT_FILE <- "fixtures/auto_fit_sequential_snapshot.rds"
 AUTO_FIT_SNAPSHOT_TOLERANCE <- 1e-8
 # Scores differ in the last digits between platforms and R versions (BLAS, compilers, the model
-# libraries' builds), and the rank follows the scores. They are compared only where the snapshot
-# was recorded; everything else (candidates, kinds, settings, seeds, features) on every platform.
-AUTO_FIT_SNAPSHOT_SCORE_COLUMNS <- c("cv_score", "cv_sd", "holdout_score", "rank")
+# libraries' builds), and so does what is decided from them: the rank, XGBoost's early-stopping
+# round count ("rounds N" in params_summary) and the features that permutation selection keeps
+# (feature_set_size, each candidate's features, the selection). The Linux CI image kept 4 features
+# for Random Forest where the Mac snapshot has 3, and stopped XGBoost at 219 rounds instead of 276.
+# They are compared only where the snapshot was recorded; the candidates, kinds, statuses, drawn
+# settings, seeds and how the run ended are compared on every platform.
+AUTO_FIT_SNAPSHOT_SCORE_COLUMNS <- c("cv_score", "cv_sd", "holdout_score", "rank", "feature_set_size")
+AUTO_FIT_SNAPSHOT_SCORE_PARTS <- c("features", "selection")
 
 #' Where a snapshot is recorded: the R platform string and R's major.minor version.
 #' @noRd
@@ -18,15 +23,16 @@ parallel_snapshot_platform <- function() {
   list(platform = R.version$platform, r_version = paste(R.version$major, sub("\\..*", "", R.version$minor), sep = "."))
 }
 
-#' A scenario's snapshot without the platform-dependent score columns. The leaderboard is sorted by
-#' score, so its rows are put in candidate order.
+#' A scenario's snapshot without the platform-dependent scores and what is decided from them. The
+#' leaderboard is sorted by score, so its rows are put in candidate order.
 #' @noRd
 parallel_snapshot_without_scores <- function(snapshot) {
   lb <- snapshot$leaderboard
   lb <- lb[order(lb$candidate_index), setdiff(names(lb), AUTO_FIT_SNAPSHOT_SCORE_COLUMNS), drop = FALSE]
+  if ("params_summary" %in% names(lb)) lb$params_summary <- sub(",? ?rounds [0-9]+", "", lb$params_summary)
   rownames(lb) <- NULL
   snapshot$leaderboard <- lb
-  snapshot
+  snapshot[setdiff(names(snapshot), AUTO_FIT_SNAPSHOT_SCORE_PARTS)]
 }
 
 #' Compare scenarios with the snapshot: everything on every platform, the scores only on the
@@ -186,6 +192,26 @@ test_that("the snapshot compares scores only on the platform it was recorded on"
   other_seeds <- other_scores
   other_seeds$seeds <- c(1, 3)
   expect_failure(expect_parallel_snapshot(list(a = other_seeds), elsewhere))
+
+  # What is decided from the scores (early-stopping rounds, the features selection keeps) is
+  # compared only on the recorded platform too; a drawn setting is compared everywhere.
+  decided <- snapshot
+  decided$leaderboard$params_summary <- c("max_depth 7, eta 0.0194, rounds 276", "depth 6")
+  decided$leaderboard$feature_set_size <- c(3L, 3L)
+  decided$features <- list(c("a", "b", "c"), c("a", "b", "c"))
+  decided$selection <- list(xgboost = c("a", "b", "c"))
+  decided_here <- structure(list(a = decided), recorded_on = parallel_snapshot_platform())
+  decided_elsewhere <- structure(list(a = decided), recorded_on = list(platform = "elsewhere", r_version = "0.0"))
+  other_decisions <- decided
+  other_decisions$leaderboard$params_summary[1] <- "max_depth 7, eta 0.0194, rounds 219"
+  other_decisions$leaderboard$feature_set_size[1] <- 4L
+  other_decisions$features[[1]] <- c("a", "b", "c", "d")
+  other_decisions$selection$xgboost <- c("a", "b", "c", "d")
+  expect_failure(expect_parallel_snapshot(list(a = other_decisions), decided_here))
+  expect_false(expect_parallel_snapshot(list(a = other_decisions), decided_elsewhere))
+  other_setting <- decided
+  other_setting$leaderboard$params_summary[1] <- "max_depth 6, eta 0.0194, rounds 276"
+  expect_failure(expect_parallel_snapshot(list(a = other_setting), decided_elsewhere))
 })
 
 # --- R1: thread counts (rf-threads, tam#41427, ships here) ---
@@ -549,11 +575,14 @@ test_that("Stop kills the running workers at once; their candidates are incomple
 test_that("at the time limit, a worker that does not stop itself is killed after the grace", {
   skip_without_workers()
   before <- parallel_worker_children()
+  # Every trial hangs, baselines included. Hanging only the search trials made the test depend on
+  # the machine's speed: on the loaded CI image, starting the workers and running the baselines
+  # took the whole limit, so the start gate never started a search trial and nothing was killed.
   local_mocked_bindings(auto_fit_worker_call = function(job) {
-    if (identical(job$task$kind, "search")) Sys.sleep(300)
+    Sys.sleep(300)
     asNamespace("exploratory")$auto_fit_worker_run(job)
   })
-  time_limit <- 15 # Leaves room for the workers to start and the baselines to finish on a slow machine.
+  time_limit <- 15
   started <- Sys.time()
   result <- run_small_auto_fit(models = c("xgboost", "lightgbm"), trials_per_model = 2, parallel_trials = 2,
                                time_limit = time_limit)
@@ -562,7 +591,8 @@ test_that("at the time limit, a worker that does not stop itself is killed after
   # The search ends within the limit and the grace (plus the holdout refit and data preparation).
   expect_lt(max(result$leaderboard$finished_seconds), time_limit + AUTO_FIT_KILL_GRACE_SECONDS + 2)
   expect_lt(took, time_limit + AUTO_FIT_KILL_GRACE_SECONDS + 15)
-  killed <- result$leaderboard[result$leaderboard$kind == "search", ]
+  killed <- result$leaderboard
+  expect_equal(killed$kind, c("baseline", "baseline")) # The two trials running at the limit, nothing else.
   expect_equal(nrow(killed), 2)
   expect_equal(killed$status, c("incomplete", "incomplete"))
   expect_equal(killed$incomplete_reason, c("time_limit", "time_limit"))
