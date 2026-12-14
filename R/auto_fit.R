@@ -776,8 +776,13 @@ auto_fit_catboost_iteration_cap <- function(run, params, left) {
   if (cap >= requested) NULL else max(1L, as.integer(cap))
 }
 
+# Margin of the Random Forest tree cap over the measured seconds per tree. That speed already includes
+# model setup and prediction (the whole fit over its trees); x2 cut a fit needing 10.6 s with 17.6 s
+# left at an accurately measured speed (tam#41680 Phase 0 A).
+AUTO_FIT_RANDOM_FOREST_CAP_SAFETY_FACTOR <- 1.25
+
 #' The tree count that fits in `left` seconds, or NULL when no baseline speed is known
-#' or the requested count fits. A safety factor leaves room for model setup and prediction.
+#' or the requested count fits. A safety factor leaves room for variation between fits.
 #' @noRd
 auto_fit_random_forest_tree_cap <- function(run, params, left) {
   speed <- run$speed$random_forest
@@ -785,7 +790,7 @@ auto_fit_random_forest_tree_cap <- function(run, params, left) {
     return(NULL)
   }
   requested <- if (is.null(params$ntree)) 200 else params$ntree
-  cap <- floor(left / (speed$seconds_per_tree * 2))
+  cap <- floor(left / (speed$seconds_per_tree * AUTO_FIT_RANDOM_FOREST_CAP_SAFETY_FACTOR))
   if (cap >= requested) NULL else max(1L, as.integer(cap))
 }
 

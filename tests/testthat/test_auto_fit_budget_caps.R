@@ -31,3 +31,13 @@ test_that("a feature selection fit does not set the speed the caps use; a search
     expect_true(exists(model_name, envir = run$speed, inherits = FALSE), info = model_name)
   }
 })
+
+test_that("the Random Forest tree cap leaves a 1.25x margin, so an accurately timed fit that fits is not cut", {
+  # Phase 0 A, sequential smoke: 0.0529 s/tree, 200 trees need 10.6 s, 17.6 s were left; x2 capped it at 166.
+  run <- budget_unit_run(speed = list(random_forest = list(seconds_per_tree = 0.0529)))
+  expect_null(auto_fit_random_forest_tree_cap(run, list(ntree = 200), 17.6))
+  expect_equal(auto_fit_random_forest_tree_cap(run, list(ntree = 200), 10),
+               floor(10 / (0.0529 * AUTO_FIT_RANDOM_FOREST_CAP_SAFETY_FACTOR)))
+  expect_equal(AUTO_FIT_RANDOM_FOREST_CAP_SAFETY_FACTOR, 1.25)
+  expect_null(auto_fit_random_forest_tree_cap(budget_unit_run(), list(ntree = 200), 1)) # No speed yet.
+})
