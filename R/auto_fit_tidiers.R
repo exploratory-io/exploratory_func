@@ -751,6 +751,11 @@ auto_fit_tidy_settings <- function(x, language = "en", data_frame = NULL) {
     out <- rbind(out, data.frame(item = auto_fit_tr("Rows removed (missing target)", language),
                                  value = count(s$rows_missing_target), stringsAsFactors = FALSE))
   }
+  # Several candidates at once (tam#41680); one at a time, or an older result without the field, has no row.
+  if (!is.null(s$parallel_trials) && s$parallel_trials >= 2) {
+    out <- rbind(out, data.frame(item = auto_fit_tr("Models tried at once", language),
+                                 value = format(s$parallel_trials), stringsAsFactors = FALSE))
+  }
   # An absent or empty name (a caller that does not know it) leaves the table without the row.
   if (is.null(data_frame) || length(data_frame) == 0 || is.na(data_frame[[1]]) || !nzchar(as.character(data_frame[[1]]))) return(out)
   # The data frame name comes from the caller; it is the first row (PRD 12.1).
@@ -837,6 +842,12 @@ auto_fit_tidy_checks <- function(x, language = "en") {
     check(name, "info", tr("The run stopped before every trial ran; {n} candidates were cut short and are not listed.", n = auto_fit_count_text(n_cut)))
   } else {
     check(name, "pass", tr("Every trial finished within the time limit."))
+  }
+  # Asked for workers, but the candidates ran one at a time (tam#41680 spec 2.7).
+  if (!is.null(s) && !is.null(s$parallel_fallback_reason) && !is.na(s$parallel_fallback_reason) &&
+      identical(as.integer(s$parallel_trials), 1L)) {
+    rows[[length(rows) + 1L]] <- check(tr("Parallel run"), "info",
+                                       tr("Ran the candidates one at a time because the parallel workers could not be used."))
   }
   rows <- c(rows, auto_fit_checks_spec17(x, winner, language), auto_fit_checks_model_failures(x, language))
   do.call(rbind, rows)

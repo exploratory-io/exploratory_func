@@ -118,7 +118,10 @@ AUTO_FIT_JA <- c(
   "With automatic features" = "\u81ea\u52d5\u7279\u5fb4\u91cf\u3042\u308a",
   "{model} ({features})" = "{model}\uff08{features}\uff09",
   "{n} candidates, {minutes} minutes" = "{n}\u5019\u88dc\u3001{minutes}\u5206",
-  "{n} candidates" = "{n}\u5019\u88dc"
+  "{n} candidates" = "{n}\u5019\u88dc",
+  "Models tried at once" = "\u540c\u6642\u306b\u8a66\u3057\u305f\u30e2\u30c7\u30eb\u306e\u6570",
+  "Parallel run" = "\u4e26\u5217\u5b9f\u884c",
+  "Ran the candidates one at a time because the parallel workers could not be used." = "\u4e26\u5217\u306e\u4f5c\u696d\u30d7\u30ed\u30bb\u30b9\u3092\u4f7f\u3048\u306a\u304b\u3063\u305f\u305f\u3081\u3001\u5019\u88dc\u3092 1 \u3064\u305a\u3064\u8a66\u3057\u307e\u3057\u305f\u3002"
 )
 
 #' The text of a report cell in the report language, with its {name} placeholders filled.

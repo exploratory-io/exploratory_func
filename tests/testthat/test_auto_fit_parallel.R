@@ -137,6 +137,8 @@ test_that("auto_fit_plan lists the tasks in the order the sequential loop ran th
   expect_false("select" %in% auto_fit_plan(c("xgboost", "catboost"), 2, 10, specs, "none")$kind)
   baselines_only <- auto_fit_plan("xgboost", 0, 1, specs, "permutation")
   expect_equal(baselines_only$kind, "baseline")
+  # A model's search trials wait for its select task (row 3); CatBoost's have nothing to wait for.
+  expect_equal(plan$depends_on, c(NA, NA, NA, 3L, NA, 3L, NA))
 })
 
 test_that("auto_fit_task_params: defaults for the baseline and a step-1 trial with features, drawn otherwise", {
@@ -302,12 +304,12 @@ test_that("exp_auto_fit rejects a parallel_trials or threads that is not a whole
   }
 })
 
-test_that("exp_auto_fit records parallel_trials and the threads per trial, and still runs one task at a time", {
+test_that("exp_auto_fit records parallel_trials and the threads per trial; a plan of one task runs in this process", {
   phases <- list()
   result <- run_small_auto_fit(parallel_trials = 3, threads = 4,
                                phase_callback = function(event) phases[[length(phases) + 1L]] <<- event)
   expect_equal(result$settings$parallel_trials_requested, 3)
-  expect_equal(result$settings$parallel_trials, 1L) # R1 has no workers yet; R3 runs them (tam#41680).
+  expect_equal(result$settings$parallel_trials, 1L) # One baseline only: no worker for a single task.
   expect_equal(result$settings$threads_per_trial, 4L)
   expect_true(is.na(result$settings$parallel_fallback_reason))
   expect_equal(phases[[1]]$plan$concurrency, 1L)
@@ -367,4 +369,228 @@ test_that("threads = NULL leaves every model's thread setting as it was", {
     expect_length(call$thread_arg, 0)
     expect_null(call$ranger_option)
   }
+})
+
+# --- Worker processes (tam#41680 R3) ---------------------------------------------------------------
+
+#' The worker processes alive under this R process: its children, without processx's supervisor and
+#' without zombies.
+#' @noRd
+parallel_worker_children <- function() {
+  children <- ps::ps_children(ps::ps_handle())
+  alive <- vapply(children, function(h) {
+    tryCatch(ps::ps_is_running(h) && ps::ps_status(h) != "zombie" && !grepl("supervisor", ps::ps_name(h)),
+             error = function(e) FALSE)
+  }, logical(1))
+  vapply(children[alive], ps::ps_pid, integer(1))
+}
+
+#' Wait up to a few seconds for the given processes to be gone; returns the ones still alive.
+#' @noRd
+parallel_wait_gone <- function(before, seconds = 5) {
+  deadline <- Sys.time() + seconds
+  repeat {
+    left <- setdiff(parallel_worker_children(), before)
+    if (length(left) == 0 || Sys.time() > deadline) return(left)
+    Sys.sleep(0.2)
+  }
+}
+
+skip_without_workers <- function() {
+  skip_on_cran()
+  skip_if_not_installed("callr")
+  skip_if_not_installed("ps")
+}
+
+#' A candidate's settings and score, keyed by its candidate number, for comparing two runs.
+#' @noRd
+parallel_candidates_of <- function(result) {
+  lb <- result$leaderboard
+  lb <- lb[order(lb$candidate_index), c("candidate_index", "model", "kind", "status", "folds", "cv_score", "params_summary"), drop = FALSE]
+  rownames(lb) <- NULL
+  list(leaderboard = lb,
+       params = lapply(result$recipes, function(recipe) recipe$params),
+       seeds = vapply(result$recipes, function(recipe) recipe$seed, numeric(1)),
+       features = lapply(result$recipes, function(recipe) vapply(recipe$features, function(s) s$name, character(1))),
+       selection = lapply(result$selection, function(s) s$kept))
+}
+
+#' Whether two candidates of the run were evaluated at the same time.
+#' @noRd
+parallel_any_overlap <- function(lb) {
+  start <- lb$finished_seconds - lb$elapsed_seconds
+  end <- lb$finished_seconds
+  for (i in seq_along(start)) for (j in seq_along(start)) {
+    if (i < j && start[[i]] < end[[j]] && start[[j]] < end[[i]]) return(TRUE)
+  }
+  FALSE
+}
+
+test_that("AC2: two workers evaluate the same candidates with the same scores as one at a time", {
+  skip_without_workers()
+  skip_if_not(all_auto_fit_models_available(), "needs every Auto Fit model package")
+  phases <- list()
+  record <- function(event) phases[[length(phases) + 1L]] <<- event
+  # The same threads per trial in both runs (1), so only the concurrency differs.
+  sequential <- run_parallel_snapshot(trials_per_model = 2, parallel_trials = 1, threads = 1)
+  parallel <- run_parallel_snapshot(trials_per_model = 2, parallel_trials = 2, threads = 2, phase_callback = record)
+  # It really ran in two workers, not a fallback.
+  expect_equal(parallel$settings$parallel_trials, 2L)
+  expect_equal(parallel$settings$parallel_trials_requested, 2)
+  expect_equal(parallel$settings$threads_per_trial, 1L)
+  expect_true(is.na(parallel$settings$parallel_fallback_reason))
+  expect_true(parallel_any_overlap(parallel$leaderboard))
+  expect_equal(parallel$end_reason, "trials_done")
+  # The same candidates, settings, seeds, features, selections and scores (selection on, all four models).
+  expect_equal(parallel_candidates_of(parallel), parallel_candidates_of(sequential), tolerance = AUTO_FIT_SNAPSHOT_TOLERANCE)
+  expect_equal(nrow(parallel$leaderboard), 3 * length(AUTO_FIT_MODELS))
+  expect_equal(parallel$winner_recipe$model, sequential$winner_recipe$model)
+  # The parent announces: the plan with the concurrency used, each model's selection, the holdout.
+  kinds <- vapply(phases, function(p) p$phase, character(1))
+  expect_equal(kinds[[1]], "plan")
+  expect_equal(phases[[1]]$plan$concurrency, 2L)
+  expect_equal(phases[[1]]$plan$trials_per_model, 2)
+  expect_setequal(vapply(phases[kinds == "feature_selection"], function(p) p$model, character(1)), names(parallel$selection))
+  expect_equal(kinds[[length(kinds)]], "holdout")
+})
+
+test_that("progress rows reach the callback from the parent, one per candidate", {
+  skip_without_workers()
+  rows <- list()
+  result <- run_small_auto_fit(models = c("xgboost", "lightgbm"), trials_per_model = 2, parallel_trials = 2,
+                               progress_callback = function(row) rows[[length(rows) + 1L]] <<- row)
+  expect_equal(result$settings$parallel_trials, 2L)
+  expect_setequal(vapply(rows, function(row) row$candidate_index, integer(1)), 1:6)
+  expect_equal(vapply(rows, function(row) row$trial, integer(1)), vapply(rows, function(row) row$candidate_index, integer(1)) - 1L)
+})
+
+test_that("Stop kills the running workers at once; their candidates are incomplete", {
+  skip_without_workers()
+  before <- parallel_worker_children()
+  # Every search trial hangs, so only the parent's kill can end it.
+  local_mocked_bindings(auto_fit_worker_call = function(job) {
+    if (identical(job$task$kind, "search")) Sys.sleep(300)
+    asNamespace("exploratory")$auto_fit_worker_run(job)
+  })
+  baselines_back <- NULL
+  started <- Sys.time()
+  # Stop 2 seconds after both baselines are back, when both workers run a hanging search trial.
+  result <- run_small_auto_fit(models = c("xgboost", "lightgbm"), trials_per_model = 2, parallel_trials = 2,
+                               progress_callback = function(row) if (row$kind == "baseline") baselines_back <<- c(baselines_back, Sys.time()),
+                               cancel_callback = function() length(baselines_back) >= 2L && Sys.time() > max(baselines_back) + 2)
+  took <- as.numeric(difftime(Sys.time(), started, units = "secs"))
+  expect_lt(took, 60)
+  expect_equal(result$end_reason, "stopped")
+  lb <- result$leaderboard[order(result$leaderboard$candidate_index), ]
+  expect_equal(lb$candidate_index, 1:4) # Two baselines, and the two search trials the workers ran.
+  expect_equal(lb$status, c("ok", "ok", "incomplete", "incomplete"))
+  expect_equal(lb$folds[3:4], c(0L, 0L))
+  expect_true(all(is.na(lb$cv_score[3:4])))
+  expect_equal(names(result$recipes[[3]]), names(result$recipes[[1]]))
+  expect_length(parallel_wait_gone(before), 0)
+})
+
+test_that("at the time limit, a worker that does not stop itself is killed after the grace", {
+  skip_without_workers()
+  before <- parallel_worker_children()
+  local_mocked_bindings(auto_fit_worker_call = function(job) {
+    if (identical(job$task$kind, "search")) Sys.sleep(300)
+    asNamespace("exploratory")$auto_fit_worker_run(job)
+  })
+  time_limit <- 10
+  started <- Sys.time()
+  result <- run_small_auto_fit(models = c("xgboost", "lightgbm"), trials_per_model = 2, parallel_trials = 2,
+                               time_limit = time_limit)
+  took <- as.numeric(difftime(Sys.time(), started, units = "secs"))
+  expect_equal(result$end_reason, "time_limit")
+  # The search ends within the limit and the grace (plus the holdout refit and data preparation).
+  expect_lt(max(result$leaderboard$finished_seconds), time_limit + AUTO_FIT_KILL_GRACE_SECONDS + 2)
+  expect_lt(took, time_limit + AUTO_FIT_KILL_GRACE_SECONDS + 15)
+  killed <- result$leaderboard[result$leaderboard$kind == "search", ]
+  expect_equal(nrow(killed), 2)
+  expect_equal(killed$status, c("incomplete", "incomplete"))
+  expect_equal(killed$folds, c(0L, 0L))
+  expect_true(all(is.na(killed$cv_score)))
+  expect_length(parallel_wait_gone(before), 0)
+})
+
+test_that("a worker that crashes twice: its candidates are errors and the rest runs one at a time", {
+  skip_without_workers()
+  before <- parallel_worker_children()
+  # Candidates 3 and 4 quit their worker: the first crash gets a replacement, the second ends the workers.
+  local_mocked_bindings(auto_fit_worker_call = function(job) {
+    if (isTRUE(job$task$candidate_index %in% c(3L, 4L))) quit(save = "no", status = 1)
+    asNamespace("exploratory")$auto_fit_worker_run(job)
+  })
+  phases <- list()
+  result <- run_small_auto_fit(models = c("xgboost", "lightgbm"), trials_per_model = 3, parallel_trials = 2,
+                               phase_callback = function(event) phases[[length(phases) + 1L]] <<- event)
+  expect_equal(result$settings$parallel_fallback_reason, "worker_crashed")
+  expect_equal(result$settings$parallel_trials, 1L)
+  lb <- result$leaderboard[order(result$leaderboard$candidate_index), ]
+  expect_equal(lb$candidate_index, 1:8) # Every candidate has a row.
+  expect_equal(lb$status[3:4], c("error", "error"))
+  expect_equal(unique(lb$error[3:4]), AUTO_FIT_WORKER_CRASHED_MESSAGE)
+  expect_true(all(lb$status[-(3:4)] == "ok"))
+  expect_equal(result$end_reason, "trials_done")
+  plans <- Filter(function(p) identical(p$phase, "plan"), phases)
+  expect_equal(vapply(plans, function(p) p$plan$concurrency, integer(1)), c(2L, 1L))
+  checks <- tidy_auto_fit(result, type = "checks", pretty.name = FALSE)
+  expect_true("Ran the candidates one at a time because the parallel workers could not be used." %in% checks$message)
+  expect_length(parallel_wait_gone(before), 0)
+})
+
+test_that("without callr the run goes one at a time and gives the same result", {
+  local_mocked_bindings(auto_fit_callr_available = function() FALSE)
+  phases <- list()
+  fallback <- run_small_auto_fit(models = c("xgboost", "lightgbm"), trials_per_model = 1, parallel_trials = 2,
+                                 phase_callback = function(event) phases[[length(phases) + 1L]] <<- event)
+  sequential <- run_small_auto_fit(models = c("xgboost", "lightgbm"), trials_per_model = 1)
+  expect_equal(fallback$settings$parallel_fallback_reason, "callr_unavailable")
+  expect_equal(fallback$settings$parallel_trials, 1L)
+  expect_equal(fallback$settings$parallel_trials_requested, 2)
+  expect_equal(parallel_candidates_of(fallback), parallel_candidates_of(sequential))
+  expect_equal(phases[[1]]$plan$concurrency, 1L)
+  checks <- tidy_auto_fit(fallback, type = "checks", language = "ja", pretty.name = FALSE)
+  expect_true(AUTO_FIT_JA[["Ran the candidates one at a time because the parallel workers could not be used."]] %in% checks$message)
+})
+
+test_that("workers that fail to start: the run goes one at a time", {
+  skip_without_workers()
+  before <- parallel_worker_children()
+  local_mocked_bindings(auto_fit_worker_init = function(package_path, dev, run_file) stop("cannot start"))
+  result <- run_small_auto_fit(models = c("xgboost", "lightgbm"), trials_per_model = 1, parallel_trials = 2)
+  expect_equal(result$settings$parallel_fallback_reason, "worker_start_failed")
+  expect_equal(result$settings$parallel_trials, 1L)
+  expect_true(all(result$leaderboard$status == "ok"))
+  expect_length(parallel_wait_gone(before), 0)
+})
+
+test_that("a phase_callback that throws does not fail the run, one at a time or in workers", {
+  skip_without_workers()
+  throwing <- function(event) stop("callback failed")
+  for (n in c(1, 2)) {
+    result <- run_small_auto_fit(models = c("xgboost", "lightgbm"), trials_per_model = 1, parallel_trials = n,
+                                 automatic_features = "frequency_encoding", feature_selection = "permutation",
+                                 phase_callback = throwing)
+    expect_s3_class(result, "auto_fit_result")
+    expect_equal(result$settings$parallel_trials, as.integer(n), info = n)
+    expect_true(all(result$leaderboard$status == "ok"), info = n)
+  }
+})
+
+test_that("the settings table shows the models tried at once only when several ran", {
+  base <- run_small_auto_fit()
+  settings <- tidy_auto_fit(base, type = "settings", pretty.name = FALSE)
+  expect_false("Models tried at once" %in% settings$item)
+  base$settings$parallel_trials <- 4L
+  settings <- tidy_auto_fit(base, type = "settings", pretty.name = FALSE)
+  expect_equal(settings$value[settings$item == "Models tried at once"], "4")
+  ja <- tidy_auto_fit(base, type = "settings", language = "ja", pretty.name = FALSE)
+  expect_true(AUTO_FIT_JA[["Models tried at once"]] %in% ja$item)
+  # An older result without the field has no row and no check.
+  base$settings$parallel_trials <- NULL
+  base$settings$parallel_fallback_reason <- NULL
+  expect_false("Models tried at once" %in% tidy_auto_fit(base, type = "settings", pretty.name = FALSE)$item)
+  expect_false("Parallel run" %in% tidy_auto_fit(base, type = "checks", pretty.name = FALSE)$check)
 })

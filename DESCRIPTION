@@ -88,7 +88,12 @@ Suggests:
     rgeolocate,
     bayesAB,
     ranger,
-    glmnet
+    glmnet,
+    callr,
+    parallelly,
+    processx,
+    ps,
+    pkgload
 RoxygenNote: 7.3.3
 Depends: 
     R (>= 2.10)
