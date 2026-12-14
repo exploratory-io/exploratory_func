@@ -431,7 +431,7 @@ parallel_any_overlap <- function(lb) {
 parallel_pid_alive <- function(pid) {
   tryCatch({
     h <- ps::ps_handle(as.integer(pid))
-    ps::ps_is_running(h) && ps::ps_status(h) != "zombie"
+    isTRUE(ps::ps_is_running(h) && ps::ps_status(h) != "zombie") # NA while the process is going away.
   }, error = function(e) FALSE)
 }
 
