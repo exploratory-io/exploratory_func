@@ -374,8 +374,23 @@ auto_fit_next_ready <- function(plan, pending, finished) {
   NULL
 }
 
+#' The first ready task the start gate lets start (auto_fit_candidate_may_start). The ready tasks it
+#' refuses leave pending for not_started, so a later model's cheaper trial can still start.
+#' @return list(i (the plan row, NULL when none), state).
+#' @noRd
+auto_fit_next_startable <- function(run, plan, state, finished) {
+  repeat {
+    i <- auto_fit_next_ready(plan, state$pending, finished)
+    if (is.null(i) || auto_fit_candidate_may_start(state$rows, as.list(plan[i, , drop = FALSE]), auto_fit_seconds_left(run))) {
+      return(list(i = i, state = state))
+    }
+    state$pending <- setdiff(state$pending, i)
+    state$not_started <- c(state$not_started, i)
+  }
+}
+
 #' Run the plan's tasks in the workers of a pool (spec 2.3). Hands each idle worker the first ready
-#' task, takes the results in as they come back, and stops on the time limit (5 seconds' grace, then
+#' task the start gate lets start (auto_fit_next_startable), takes the results in as they come back, and stops on the time limit (5 seconds' grace, then
 #' kill) or Stop (kill at once). When the pool drains after a second crash, the rest runs one at a time.
 #' @param reason The fallback reason so far (NA, or "worker_start_failed" when fewer workers started).
 #' @return As auto_fit_run_plan.
@@ -398,12 +413,15 @@ auto_fit_dispatch_parallel <- function(run, plan, pool, threads, announce_plan, 
   repeat {
     if (is.null(end_reason)) {
       for (slot in auto_fit_pool_idle(pool)) {
-        i <- auto_fit_next_ready(plan, state$pending, finished)
-        if (is.null(i)) break
+        if (is.null(auto_fit_next_ready(plan, state$pending, finished))) break
         if (should_stop()) {
           end_reason <- auto_fit_end_reason(run$cancel_callback)
           break
         }
+        startable <- auto_fit_next_startable(run, plan, state, finished)
+        state <- startable$state
+        i <- startable$i
+        if (is.null(i)) break
         task <- as.list(plan[i, , drop = FALSE])
         if (task$kind == "select") {
           auto_fit_announce_phase(run, "feature_selection", task$model)
@@ -443,7 +461,7 @@ auto_fit_dispatch_parallel <- function(run, plan, pool, threads, announce_plan, 
   }
   if (is.na(state$setup_end_seconds)) state$setup_end_seconds <- elapsed_now()
   list(rows = state$rows, recipes = state$recipes, selection = state$selection,
-       setup_end_seconds = state$setup_end_seconds, end_reason = end_reason,
+       setup_end_seconds = state$setup_end_seconds, end_reason = auto_fit_gate_end_reason(run, state, end_reason),
        concurrency = pool$size, threads_per_trial = run$threads_per_trial,
        fallback_reason = if (pool$draining) "worker_crashed" else reason)
 }

@@ -198,3 +198,90 @@ test_that("the Time limit check counts the incomplete candidates by reason, in E
   result$leaderboard$incomplete_reason <- NULL
   expect_false(grepl("time limit was reached", message_of("en"), fixed = TRUE))
 })
+
+# --- The start gate near the time limit -----------------------------------------------------------
+
+#' A run with `left` seconds of a 600-second limit left, for the dispatchers.
+#' @noRd
+gate_run <- function(left, cancel_callback = NULL) {
+  list(started = Sys.time() - (600 - left), time_limit = 600, cancel_callback = cancel_callback,
+       progress_callback = NULL, phase_callback = NULL, feature_specs = list(), predictor_cols = "x",
+       metric = list(name = "rmse", higher_is_better = FALSE), speed = new.env())
+}
+
+#' The leaderboard row a fake executor returns: ok, with the given seconds.
+#' @noRd
+gate_row <- function(task, seconds) {
+  data.frame(candidate_index = task$candidate_index, model = task$model, kind = task$kind, status = "ok",
+             cv_score = 1, elapsed_seconds = seconds, stringsAsFactors = FALSE)
+}
+
+# Baselines then two search steps of XGBoost and LightGBM: candidates 1..6, models alternating.
+gate_plan <- function() auto_fit_plan(c("xgboost", "lightgbm"), 2, 1, list(), "none")
+GATE_SECONDS <- c(xgboost = 30, lightgbm = 1)
+
+test_that("one at a time: a search trial starts only when the time left covers its model's mean candidate time", {
+  started <- integer(0)
+  executor <- function(run, job) {
+    started <<- c(started, job$task$candidate_index)
+    list(row = gate_row(job$task, GATE_SECONDS[[job$task$model]]), recipe = list())
+  }
+  # 10 s left: the 30-s XGBoost search trials do not start, the 1-s LightGBM ones do.
+  out <- auto_fit_dispatch(gate_run(10), gate_plan(), executor)
+  expect_equal(started, c(1L, 2L, 4L, 6L))
+  expect_equal(out$end_reason, "time_limit")
+  # Enough time: everything runs, and the run ends because the trials are done.
+  started <- integer(0)
+  out <- auto_fit_dispatch(gate_run(500), gate_plan(), executor)
+  expect_equal(started, 1:6)
+  expect_null(out$end_reason)
+  # Baselines are not gated (only the stop check before them applies); a model without an ok
+  # candidate yet keeps the old rule.
+  started <- integer(0)
+  executor_error <- function(run, job) {
+    started <<- c(started, job$task$candidate_index)
+    row <- gate_row(job$task, 100)
+    row$status <- "error"
+    list(row = row, recipe = list())
+  }
+  auto_fit_dispatch(gate_run(0.5), gate_plan(), executor_error)
+  expect_equal(started, 1:6)
+})
+
+test_that("in workers: a search trial starts only when the time left covers its model's mean candidate time", {
+  pool <- new.env()
+  pool$jobs <- list(NULL, NULL)
+  pool$size <- 2L
+  pool$draining <- FALSE
+  started <- integer(0)
+  testthat::local_mocked_bindings(
+    auto_fit_pool_idle = function(pool) which(vapply(pool$jobs, is.null, logical(1))),
+    auto_fit_pool_submit = function(pool, slot, job) {
+      started <<- c(started, job$task$candidate_index)
+      pool$jobs[[slot]] <- job
+    },
+    auto_fit_pool_collect = function(pool, wait_ms) {
+      lapply(auto_fit_pool_busy(pool), function(slot) {
+        job <- pool$jobs[[slot]]
+        pool$jobs[slot] <- list(NULL)
+        list(job = job, result = list(row = gate_row(job$task, GATE_SECONDS[[job$task$model]]), recipe = list(), speed = list()))
+      })
+    },
+    .package = "exploratory")
+  out <- auto_fit_dispatch_parallel(gate_run(10), gate_plan(), pool, NULL, function(n) NULL, NA_character_)
+  expect_equal(sort(started), c(1L, 2L, 4L, 6L))
+  expect_equal(out$end_reason, "time_limit")
+  started <- integer(0)
+  out <- auto_fit_dispatch_parallel(gate_run(500), gate_plan(), pool, NULL, function(n) NULL, NA_character_)
+  expect_equal(sort(started), 1:6)
+  expect_null(out$end_reason)
+})
+
+test_that("the Time limit check says the run stopped when the gate left trials unstarted and none was cut", {
+  result <- budget_small_run(trials_per_model = 0)
+  checks <- tidy_auto_fit(result, type = "checks", pretty.name = FALSE)
+  expect_equal(checks$result[checks$check == "Time limit"], "pass")
+  result$end_reason <- "time_limit"
+  checks <- tidy_auto_fit(result, type = "checks", pretty.name = FALSE)
+  expect_equal(checks$result[checks$check == "Time limit"], "info")
+})

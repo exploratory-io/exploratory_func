@@ -547,13 +547,46 @@ auto_fit_inprocess_executor <- function(run, job) {
 
 #' The empty state of a dispatch: nothing ran yet, every task of the plan is pending.
 #' @param plan The task list from auto_fit_plan.
-#' @return list(rows, recipes, selected, selection, setup_end_seconds, pending): rows and recipes by
-#'   candidate number, selected (model -> its kept feature specs), selection (model -> what selection
-#'   saw, for tidy_auto_fit), when the baselines and selections ended, the plan rows not handed out yet.
+#' @return list(rows, recipes, selected, selection, setup_end_seconds, pending, not_started): rows and
+#'   recipes by candidate number, selected (model -> its kept feature specs), selection (model -> what
+#'   selection saw, for tidy_auto_fit), when the baselines and selections ended, the plan rows not handed
+#'   out yet, and the plan rows the start gate left out (auto_fit_candidate_may_start).
 #' @noRd
 auto_fit_dispatch_state <- function(plan) {
   list(rows = list(), recipes = list(), selected = list(), selection = list(), setup_end_seconds = NA_real_,
-       pending = seq_len(nrow(plan)))
+       pending = seq_len(nrow(plan)), not_started = integer(0))
+}
+
+#' Seconds a candidate of a model is expected to take: the mean elapsed_seconds of its ok rows so far.
+#' @param rows The leaderboard rows so far (the dispatch state's rows, with gaps).
+#' @return A number, or NA when the model has no ok candidate yet.
+#' @noRd
+auto_fit_expected_candidate_seconds <- function(rows, model_name) {
+  seconds <- unlist(lapply(rows, function(row) {
+    if (!is.null(row) && identical(row$model, model_name) && identical(row$status, "ok")) row$elapsed_seconds
+  }))
+  if (length(seconds) == 0) NA_real_ else mean(seconds)
+}
+
+#' The start gate of both dispatchers (tam#41680 Phase 0 A): a search trial starts only when the time
+#' left covers its model's expected candidate time. One started with seconds left could not finish
+#' its folds and only added an incomplete row (in a parallel run, every worker freed near the limit
+#' did). Baselines, select tasks and a model without an ok candidate yet keep the stop check alone.
+#' @param rows The leaderboard rows so far.
+#' @param task One row of the plan, as a list.
+#' @param left Seconds left of the budget (auto_fit_seconds_left).
+#' @noRd
+auto_fit_candidate_may_start <- function(rows, task, left) {
+  if (task$kind != "search") return(TRUE)
+  expected <- auto_fit_expected_candidate_seconds(rows, task$model)
+  is.na(expected) || left >= expected
+}
+
+#' How a dispatch ended when no stop signal ended it: by the time limit when the start gate left a
+#' task out (or "stopped" when the user stopped the run meanwhile), otherwise NULL.
+#' @noRd
+auto_fit_gate_end_reason <- function(run, state, end_reason) {
+  if (is.null(end_reason) && length(state$not_started) > 0) auto_fit_end_reason(run$cancel_callback) else end_reason
 }
 
 #' The job of a candidate task, built when it is handed out: its settings (which can depend on the
@@ -595,7 +628,8 @@ auto_fit_store_selection <- function(run, state, model_name, kept) {
 #' Run the plan's tasks in order through an executor until they end, the time limit passes or the
 #' user stops the run (tam#41680).
 #'
-#' Before each task the stop signals are checked. A select task stores the model's selected
+#' Before each task the stop signals are checked, and a search trial whose model's expected time no
+#' longer fits is left out (auto_fit_candidate_may_start). A select task stores the model's selected
 #' features and what selection saw; a model without one keeps all its candidate features when it
 #' reaches its first search trial. Each candidate's row and recipe go to its candidate number.
 #' @param run The run context built in exp_auto_fit (run$feature_specs: every feature candidate).
@@ -622,6 +656,10 @@ auto_fit_dispatch <- function(run, plan, executor, state = auto_fit_dispatch_sta
       end_reason <- auto_fit_end_reason(run$cancel_callback)
       break
     }
+    if (!auto_fit_candidate_may_start(state$rows, task, auto_fit_seconds_left(run))) {
+      state$not_started <- c(state$not_started, i)
+      next
+    }
     if (task$kind == "select") {
       candidates <- auto_fit_model_features(run$feature_specs, task$model)
       kept <- executor(run, list(task = task, specs = candidates))$selected
@@ -637,7 +675,7 @@ auto_fit_dispatch <- function(run, plan, executor, state = auto_fit_dispatch_sta
   }
   if (in_baselines) state$setup_end_seconds <- elapsed_now()
   list(rows = state$rows, recipes = state$recipes, selection = state$selection,
-       setup_end_seconds = state$setup_end_seconds, end_reason = end_reason)
+       setup_end_seconds = state$setup_end_seconds, end_reason = auto_fit_gate_end_reason(run, state, end_reason))
 }
 
 auto_fit_model_function <- function(model_name) {

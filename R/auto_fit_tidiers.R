@@ -838,7 +838,8 @@ auto_fit_tidy_checks <- function(x, language = "en") {
   }
   n_cut <- sum(status == "incomplete")
   name <- tr("Time limit")
-  rows[[length(rows) + 1L]] <- if (isTRUE(x$cancelled) || n_cut > 0) {
+  # The time limit can also end a run with no candidate cut: the start gate left the rest unstarted.
+  rows[[length(rows) + 1L]] <- if (isTRUE(x$cancelled) || n_cut > 0 || identical(x$end_reason, "time_limit")) {
     message <- c(tr("The run stopped before every trial ran; {n} candidates were cut short and are not listed.", n = auto_fit_count_text(n_cut)),
                  auto_fit_cut_reason_texts(lb, status, language))
     check(name, "info", paste(message, collapse = if (identical(language, "ja")) "" else " "))
