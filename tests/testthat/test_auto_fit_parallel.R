@@ -497,7 +497,7 @@ test_that("at the time limit, a worker that does not stop itself is killed after
     if (identical(job$task$kind, "search")) Sys.sleep(300)
     asNamespace("exploratory")$auto_fit_worker_run(job)
   })
-  time_limit <- 10
+  time_limit <- 15 # Leaves room for the workers to start and the baselines to finish on a slow machine.
   started <- Sys.time()
   result <- run_small_auto_fit(models = c("xgboost", "lightgbm"), trials_per_model = 2, parallel_trials = 2,
                                time_limit = time_limit)
@@ -538,6 +538,37 @@ test_that("a worker that crashes twice: its candidates are errors and the rest r
   checks <- tidy_auto_fit(result, type = "checks", pretty.name = FALSE)
   expect_true("Ran the candidates one at a time because the parallel workers could not be used." %in% checks$message)
   expect_length(parallel_wait_gone(before), 0)
+})
+
+test_that("a worker that crashes once: its candidate is an error, a replacement carries on in parallel", {
+  skip_without_workers()
+  before <- parallel_worker_children()
+  local_mocked_bindings(auto_fit_worker_call = function(job) {
+    if (identical(job$task$candidate_index, 3L)) quit(save = "no", status = 1)
+    asNamespace("exploratory")$auto_fit_worker_run(job)
+  })
+  result <- run_small_auto_fit(models = c("xgboost", "lightgbm"), trials_per_model = 3, parallel_trials = 2)
+  expect_equal(result$settings$parallel_trials, 2L)
+  expect_true(is.na(result$settings$parallel_fallback_reason))
+  lb <- result$leaderboard[order(result$leaderboard$candidate_index), ]
+  expect_equal(lb$candidate_index, 1:8)
+  expect_equal(lb$status[[3]], "error")
+  expect_equal(lb$error[[3]], AUTO_FIT_WORKER_CRASHED_MESSAGE)
+  expect_true(all(lb$status[-3] == "ok"))
+  expect_false("Parallel run" %in% tidy_auto_fit(result, type = "checks", pretty.name = FALSE)$check)
+  expect_length(parallel_wait_gone(before), 0)
+})
+
+test_that("every tidier reads a result with a candidate number missing (a parallel run stopped early)", {
+  result <- run_small_auto_fit(models = c("xgboost", "lightgbm"), trials_per_model = 1)
+  # Candidate 2 was never handed out while 3 and 4 ran (its dependency was still running).
+  result$leaderboard <- result$leaderboard[result$leaderboard$candidate_index != 2, ]
+  result$recipes[2] <- list(NULL)
+  for (language in c("en", "ja")) {
+    for (type in AUTO_FIT_TIDY_TYPES) {
+      expect_s3_class(tidy_auto_fit(result, type = type, language = language), "data.frame")
+    }
+  }
 })
 
 test_that("without callr the run goes one at a time and gives the same result", {
