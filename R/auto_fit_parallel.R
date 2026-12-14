@@ -339,7 +339,7 @@ auto_fit_pool_kill_busy <- function(pool) {
 #' Take one task's outcome into the dispatch state, and call the progress callback for a candidate
 #' as auto_fit_evaluate_candidate does in a sequential run.
 #' @param outcome list(job, result), list(job, error), list(job, crashed = TRUE), or list(job,
-#'   killed = TRUE) for a task the parent killed.
+#'   killed = TRUE, incomplete_reason) for a task the parent killed.
 #' @noRd
 auto_fit_absorb_outcome <- function(run, state, outcome) {
   task <- outcome$job$task
@@ -355,7 +355,8 @@ auto_fit_absorb_outcome <- function(run, state, outcome) {
     error <- if (isTRUE(outcome$crashed)) AUTO_FIT_WORKER_CRASHED_MESSAGE else if (!is.null(outcome$error)) outcome$error else NA_character_
     evaluated <- auto_fit_candidate_result(run, task$model, outcome$job$params, outcome$job$specs, task$seed,
                                            task$candidate_index, task$kind, numeric(0), numeric(0), list(), list(),
-                                           NULL, error, outcome$job$dispatched_at)
+                                           NULL, error, outcome$job$dispatched_at,
+                                           incomplete_reason = if (is.null(outcome$incomplete_reason)) NA_character_ else outcome$incomplete_reason)
   }
   if (!is.null(run$progress_callback)) run$progress_callback(c(evaluated$row, list(trial = task$candidate_index - 1L)))
   state$rows[[task$candidate_index]] <- evaluated$row
@@ -436,7 +437,7 @@ auto_fit_dispatch_parallel <- function(run, plan, pool, threads, announce_plan, 
         kill_at <- Sys.time() + if (identical(end_reason, "stopped")) 0 else AUTO_FIT_KILL_GRACE_SECONDS
       }
       if (Sys.time() >= kill_at) {
-        take_in(lapply(auto_fit_pool_kill_busy(pool), function(job) list(job = job, killed = TRUE)))
+        take_in(lapply(auto_fit_pool_kill_busy(pool), function(job) list(job = job, killed = TRUE, incomplete_reason = end_reason)))
       }
     }
   }

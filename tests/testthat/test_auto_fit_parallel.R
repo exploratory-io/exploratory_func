@@ -484,6 +484,7 @@ test_that("Stop kills the running workers at once; their candidates are incomple
   lb <- result$leaderboard[order(result$leaderboard$candidate_index), ]
   expect_equal(lb$candidate_index, 1:4) # Two baselines, and the two search trials the workers ran.
   expect_equal(lb$status, c("ok", "ok", "incomplete", "incomplete"))
+  expect_equal(lb$incomplete_reason, c(NA, NA, "stopped", "stopped"))
   expect_equal(lb$folds[3:4], c(0L, 0L))
   expect_true(all(is.na(lb$cv_score[3:4])))
   expect_equal(names(result$recipes[[3]]), names(result$recipes[[1]]))
@@ -509,6 +510,7 @@ test_that("at the time limit, a worker that does not stop itself is killed after
   killed <- result$leaderboard[result$leaderboard$kind == "search", ]
   expect_equal(nrow(killed), 2)
   expect_equal(killed$status, c("incomplete", "incomplete"))
+  expect_equal(killed$incomplete_reason, c("time_limit", "time_limit"))
   expect_equal(killed$folds, c(0L, 0L))
   expect_true(all(is.na(killed$cv_score)))
   expect_length(parallel_wait_gone(before), 0)

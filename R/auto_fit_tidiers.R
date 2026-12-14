@@ -839,7 +839,9 @@ auto_fit_tidy_checks <- function(x, language = "en") {
   n_cut <- sum(status == "incomplete")
   name <- tr("Time limit")
   rows[[length(rows) + 1L]] <- if (isTRUE(x$cancelled) || n_cut > 0) {
-    check(name, "info", tr("The run stopped before every trial ran; {n} candidates were cut short and are not listed.", n = auto_fit_count_text(n_cut)))
+    message <- c(tr("The run stopped before every trial ran; {n} candidates were cut short and are not listed.", n = auto_fit_count_text(n_cut)),
+                 auto_fit_cut_reason_texts(lb, status, language))
+    check(name, "info", paste(message, collapse = if (identical(language, "ja")) "" else " "))
   } else {
     check(name, "pass", tr("Every trial finished within the time limit."))
   }
@@ -851,6 +853,20 @@ auto_fit_tidy_checks <- function(x, language = "en") {
   }
   rows <- c(rows, auto_fit_checks_spec17(x, winner, language), auto_fit_checks_model_failures(x, language))
   do.call(rbind, rows)
+}
+
+#' How many incomplete candidates stopped for each reason (tam#41680), one sentence per reason that
+#' occurred; none for an older result without the incomplete_reason column.
+#' @param lb The leaderboard; status its status column.
+#' @noRd
+auto_fit_cut_reason_texts <- function(lb, status, language = "en") {
+  tr <- function(text, ...) auto_fit_tr(text, language, ...)
+  reasons <- auto_fit_tidy_col(lb, "incomplete_reason", NA_character_)[status == "incomplete"]
+  count <- function(reason) sum(reasons %in% reason)
+  c(if (count("time_limit") > 0) tr("{n} were running when the time limit was reached.", n = auto_fit_count_text(count("time_limit"))),
+    if (count("budget_cap") > 0) tr("{n} were stopped early by the iteration or tree limit that keeps a fit within the time left.",
+                                    n = auto_fit_count_text(count("budget_cap"))),
+    if (count("stopped") > 0) tr("{n} were running when the run was stopped.", n = auto_fit_count_text(count("stopped"))))
 }
 
 #' One check row.

@@ -16,7 +16,7 @@ AUTO_FIT_ROW_TYPES <- list(
   candidate_index = as.integer, model = as.character, kind = as.character, metric = as.character,
   higher_is_better = as.logical, cv_score = as.numeric, cv_sd = as.numeric, folds = as.integer,
   elapsed_seconds = as.numeric, finished_seconds = as.numeric, status = as.character,
-  error = as.character, params_summary = as.character, feature_set_size = as.integer, rounds = as.integer
+  error = as.character, incomplete_reason = as.character, params_summary = as.character, feature_set_size = as.integer, rounds = as.integer
 )
 
 #' The leaderboard row fields that describe a candidate's settings (D3 gap E2).

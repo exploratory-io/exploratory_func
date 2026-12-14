@@ -102,3 +102,99 @@ test_that("a worker sends back only the speeds it measured; the parent merges Ca
   auto_fit_absorb_outcome(run, state, select_outcome(list(random_forest = list(seconds_per_tree = 0.03))))
   expect_equal(run$speed$random_forest, list(seconds_per_tree = 0.03))
 })
+
+test_that("a fit cut short says why: time_limit for the clock, budget_cap for the iteration or tree cap", {
+  testthat::local_mocked_bindings(
+    auto_fit_call_model = function(data, target_col, predictor_cols, model_name, params, ...) {
+      budget_fake_model_df(if (model_name == "random_forest") params$ntree else NULL)
+    },
+    .package = "exploratory")
+  slow <- list(catboost = list(by_depth = c(`6` = 1)), random_forest = list(seconds_per_tree = 1))
+  capped <- auto_fit_call_within_budget(budget_unit_run(speed = slow), "catboost", list(iterations = 10000), NULL, NULL, 1)
+  expect_equal(capped[c("timed_out", "reason")], list(timed_out = TRUE, reason = "budget_cap"))
+  capped <- auto_fit_call_within_budget(budget_unit_run(speed = slow), "random_forest", list(ntree = 10000), NULL, NULL, 1)
+  expect_equal(capped[c("timed_out", "reason")], list(timed_out = TRUE, reason = "budget_cap"))
+  out_of_time <- budget_unit_run(time_limit = 600)
+  out_of_time$started <- Sys.time() - 601
+  expect_equal(auto_fit_call_within_budget(out_of_time, "xgboost", list(), NULL, NULL, 1)$reason, "time_limit")
+  fitted <- auto_fit_call_within_budget(budget_unit_run(), "xgboost", list(), NULL, NULL, 1)
+  expect_false(fitted$timed_out)
+  expect_true(is.na(fitted$reason))
+})
+
+test_that("the time limit interrupting a fit is reason time_limit", {
+  testthat::local_mocked_bindings(auto_fit_call_model = function(...) stop("reached elapsed time limit"),
+                                  .package = "exploratory")
+  cut <- auto_fit_call_within_budget(budget_unit_run(), "xgboost", list(), NULL, NULL, 1)
+  expect_equal(cut[c("timed_out", "reason")], list(timed_out = TRUE, reason = "time_limit"))
+})
+
+#' A small exp_auto_fit run for the incomplete-reason tests: two folds, no features, one search trial.
+#' @noRd
+budget_small_run <- function(...) {
+  set.seed(1)
+  dat <- data.frame(X1 = rnorm(120), X2 = rnorm(120))
+  dat$target <- dat$X1 + sin(dat$X2) + rnorm(120, sd = 0.1)
+  args <- utils::modifyList(list(models = "xgboost", cv_folds = 2, trials_per_model = 1, automatic_features = character(0),
+                                 feature_selection = "none", time_limit = 600, seed = 1), list(...))
+  suppressWarnings(rlang::exec(exp_auto_fit, df = dat, target = rlang::sym("target"), rlang::sym("X1"), rlang::sym("X2"), !!!args))
+}
+
+test_that("the leaderboard records each incomplete candidate's reason; ok rows have none", {
+  calls <- 0L
+  original <- auto_fit_call_within_budget
+  testthat::local_mocked_bindings(
+    auto_fit_call_within_budget = function(...) {
+      calls <<- calls + 1L
+      if (calls == 3L) return(list(model_df = NULL, timed_out = TRUE, reason = "budget_cap")) # The search's first fold.
+      original(...)
+    },
+    .package = "exploratory")
+  lb <- budget_small_run()$leaderboard
+  lb <- lb[order(lb$candidate_index), ]
+  expect_equal(lb$status, c("ok", "incomplete"))
+  expect_equal(lb$incomplete_reason, c(NA_character_, "budget_cap"))
+})
+
+test_that("a Stop between folds makes the candidate incomplete with reason stopped", {
+  fits <- 0L
+  original <- auto_fit_call_model
+  testthat::local_mocked_bindings(
+    auto_fit_call_model = function(...) {
+      fits <<- fits + 1L
+      original(...)
+    },
+    .package = "exploratory")
+  # Stop after the search's first fold (the baseline has two): the check before its second fold sees it.
+  result <- budget_small_run(cancel_callback = function() fits >= 3L)
+  lb <- result$leaderboard[order(result$leaderboard$candidate_index), ]
+  expect_equal(lb$status, c("ok", "incomplete"))
+  expect_equal(lb$incomplete_reason, c(NA_character_, "stopped"))
+  expect_equal(result$end_reason, "stopped")
+})
+
+test_that("the Time limit check counts the incomplete candidates by reason, in English and Japanese", {
+  result <- budget_small_run(trials_per_model = 0)
+  base <- result$leaderboard
+  cut <- base[c(1, 1, 1, 1), ]
+  cut$candidate_index <- 2:5
+  cut$status <- "incomplete"
+  cut$incomplete_reason <- c("time_limit", "budget_cap", "budget_cap", "stopped")
+  result$leaderboard <- rbind(base, cut)
+  message_of <- function(language) {
+    checks <- tidy_auto_fit(result, type = "checks", language = language, pretty.name = FALSE)
+    checks$message[checks$check == auto_fit_tr("Time limit", language)]
+  }
+  en <- message_of("en")
+  expect_match(en, "4 candidates were cut short", fixed = TRUE)
+  expect_match(en, "1 were running when the time limit was reached.", fixed = TRUE)
+  expect_match(en, "2 were stopped early by the iteration or tree limit that keeps a fit within the time left.", fixed = TRUE)
+  expect_match(en, "1 were running when the run was stopped.", fixed = TRUE)
+  ja <- message_of("ja")
+  expect_match(ja, auto_fit_tr("{n} were stopped early by the iteration or tree limit that keeps a fit within the time left.", "ja", n = "2"),
+               fixed = TRUE)
+  expect_false(grepl("[A-Za-z]{4}", ja)) # No English sentence left in the Japanese message.
+  # An older result without the column: the count only.
+  result$leaderboard$incomplete_reason <- NULL
+  expect_false(grepl("time limit was reached", message_of("en"), fixed = TRUE))
+})

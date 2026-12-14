@@ -91,7 +91,9 @@ AUTO_FIT_DEFAULT_METRICS <- c(regression = "rmse", binary = "auc", multiclass = 
 #'   metric (name and higher_is_better), feature_description, split and fold metadata,
 #'   and max_nrow and seed (the data preparation a recipe replays, see auto_fit_recipe_args).
 #'   Leaderboard status is ok, error or incomplete (cut off by the time limit); only ok
-#'   rows get a rank, and there is no winner when no row is ok.
+#'   rows get a rank, and there is no winner when no row is ok. incomplete_reason says why an
+#'   incomplete row stopped: "time_limit", "budget_cap" (the iteration or tree cap that keeps a
+#'   fit within the time left) or "stopped"; NA on the other rows.
 #' @export
 exp_auto_fit <- function(df,
                          target,
@@ -453,6 +455,11 @@ auto_fit_end_reason <- function(cancel_callback) {
   if (!is.null(cancel_callback) && isTRUE(cancel_callback())) "stopped" else "time_limit"
 }
 
+# Why a leaderboard row is incomplete: it was running when the time limit was reached (or the parent
+# killed its worker after the grace), the iteration or tree cap that keeps a fit within the time left
+# stopped it, or it was running when the user stopped the run (tam#41680 Phase 0 A).
+AUTO_FIT_INCOMPLETE_REASONS <- c("time_limit", "budget_cap", "stopped")
+
 auto_fit_should_stop <- function(started, time_limit, cancel_callback) {
   timed_out <- as.numeric(difftime(Sys.time(), started, units = "secs")) >= time_limit
   cancelled <- !is.null(cancel_callback) && isTRUE(cancel_callback())
@@ -699,11 +706,14 @@ auto_fit_seconds_left <- function(run) {
 #' Only a search or baseline fit (score_only) sets the speed the caps use: a feature selection fit
 #' also computes permutation importance inside the timed call, which made Random Forest look 13
 #' times slower per tree and cut the next search fit (tam#41680 Phase 0 A).
-#' @return list(model_df, timed_out). Errors other than the time limit propagate.
+#' @return list(model_df, timed_out, reason): reason is NA for a fit that finished, otherwise
+#'   "time_limit" (the clock ran out) or "budget_cap" (the iteration or tree cap stopped it).
+#'   Errors other than the time limit propagate.
 #' @noRd
 auto_fit_call_within_budget <- function(run, model_name, params, feature_specs, split, seed, score_only = TRUE) {
+  cut_short <- function(reason) list(model_df = NULL, timed_out = TRUE, reason = reason)
   left <- auto_fit_seconds_left(run)
-  if (left <= 0) return(list(model_df = NULL, timed_out = TRUE))
+  if (left <= 0) return(cut_short("time_limit"))
   requested <- if (model_name == "random_forest") {
     if (is.null(params$ntree)) 200 else params$ntree
   } else NULL
@@ -733,7 +743,7 @@ auto_fit_call_within_budget <- function(run, model_name, params, feature_specs, 
     if (timed_out_error || auto_fit_seconds_left(run) <= 0) NULL else stop(e)
   })
   # A model function can catch the limit's error itself and return; the clock still tells.
-  if (is.null(model_df) || auto_fit_seconds_left(run) <= 0) return(list(model_df = NULL, timed_out = TRUE))
+  if (is.null(model_df) || auto_fit_seconds_left(run) <= 0) return(cut_short("time_limit"))
   if (model_name == "catboost") {
     trained <- auto_fit_catboost_trained_iterations(model_df, params)
     seconds <- as.numeric(difftime(Sys.time(), fit_started, units = "secs"))
@@ -743,17 +753,15 @@ auto_fit_call_within_budget <- function(run, model_name, params, feature_specs, 
       run$speed$catboost <- list(by_depth = by_depth)
     }
     # Training ran to the cap instead of stopping early: the budget cut it short.
-    if (!is.null(cap) && trained >= cap) return(list(model_df = NULL, timed_out = TRUE))
+    if (!is.null(cap) && trained >= cap) return(cut_short("budget_cap"))
   }
   if (model_name == "random_forest") {
     trained <- model_df$model[[1]]$num.trees
     seconds <- as.numeric(difftime(Sys.time(), fit_started, units = "secs"))
     if (score_only) run$speed$random_forest <- list(seconds_per_tree = seconds / max(1, trained))
-    if (!is.null(cap) && trained >= cap && cap < requested) {
-      return(list(model_df = NULL, timed_out = TRUE))
-    }
+    if (!is.null(cap) && trained >= cap && cap < requested) return(cut_short("budget_cap"))
   }
-  list(model_df = model_df, timed_out = FALSE)
+  list(model_df = model_df, timed_out = FALSE, reason = NA_character_)
 }
 
 AUTO_FIT_CATBOOST_DEFAULT_ITERATIONS <- 100 # exp_catboost's formal default, for a fit given no iterations.
@@ -961,20 +969,27 @@ auto_fit_evaluate_candidate <- function(run, model_name, params, feature_specs, 
   fold_models <- list() # Each fold's model, until the candidate's score says whether it could win.
   feature_state <- NULL
   error <- NA_character_
+  incomplete_reason <- NA_character_ # Why the folds stopped early (auto_fit_candidate_result).
   for (fold_plan in run$folds) {
-    if (auto_fit_should_stop(run$started, run$time_limit, run$cancel_callback)) break
+    if (auto_fit_should_stop(run$started, run$time_limit, run$cancel_callback)) {
+      incomplete_reason <- auto_fit_end_reason(run$cancel_callback)
+      break
+    }
     fit <- auto_fit_fold_fit(run$data, fold_plan)
     fold <- tryCatch({
       fit_run <- run
       fit_run$data <- fit$data
       budget_fit <- auto_fit_call_within_budget(fit_run, model_name, params, feature_specs, fit$split, seed)
-      if (budget_fit$timed_out) list(timed_out = TRUE) else {
+      if (budget_fit$timed_out) list(timed_out = TRUE, reason = budget_fit$reason) else {
         model_df <- budget_fit$model_df
         evaluation <- auto_fit_test_evaluation(model_df, run$metric)
         list(score = evaluation[[run$metric$column]][[1]], evaluation = evaluation, model_df = model_df)
       }
     }, error = function(e) list(error = conditionMessage(e)))
-    if (isTRUE(fold$timed_out)) break
+    if (isTRUE(fold$timed_out)) {
+      incomplete_reason <- fold$reason
+      break
+    }
     if (!is.null(fold$error)) {
       error <- fold$error
       break
@@ -987,7 +1002,7 @@ auto_fit_evaluate_candidate <- function(run, model_name, params, feature_specs, 
   }
   evaluated <- auto_fit_candidate_result(run, model_name, params, feature_specs, seed, candidate_index, kind,
                                          scores, rounds, fold_metrics, fold_models, feature_state, error,
-                                         candidate_started, best_cv_score)
+                                         candidate_started, best_cv_score, incomplete_reason)
   if (!is.null(run$progress_callback)) run$progress_callback(c(evaluated$row, list(trial = candidate_index - 1L)))
   evaluated
 }
@@ -999,11 +1014,13 @@ auto_fit_evaluate_candidate <- function(run, model_name, params, feature_specs, 
 #' @param feature_state The first fold's fitted feature state (NULL when no fold finished).
 #' @param error The error message, or NA.
 #' @param candidate_started When the candidate started, for elapsed_seconds.
+#' @param incomplete_reason Why an incomplete candidate stopped (AUTO_FIT_INCOMPLETE_REASONS); NA reads
+#'   as "time_limit". The row's incomplete_reason is NA unless the status is incomplete.
 #' @return list(row = one leaderboard row, recipe).
 #' @noRd
 auto_fit_candidate_result <- function(run, model_name, params, feature_specs, seed, candidate_index, kind,
                                       scores, rounds, fold_metrics, fold_models, feature_state, error,
-                                      candidate_started, best_cv_score = NA_real_) {
+                                      candidate_started, best_cv_score = NA_real_, incomplete_reason = NA_character_) {
   status <- if (!is.na(error)) {
     "error"
   } else if (length(scores) < length(run$folds)) {
@@ -1025,7 +1042,9 @@ auto_fit_candidate_result <- function(run, model_name, params, feature_specs, se
                     folds = length(scores),
                     elapsed_seconds = as.numeric(difftime(Sys.time(), candidate_started, units = "secs")),
                     finished_seconds = as.numeric(difftime(Sys.time(), run$started, units = "secs")),
-                    status = status, error = error, stringsAsFactors = FALSE)
+                    status = status, error = error,
+                    incomplete_reason = if (status != "incomplete") NA_character_ else if (is.na(incomplete_reason)) "time_limit" else incomplete_reason,
+                    stringsAsFactors = FALSE)
   row <- cbind(row, auto_fit_row_details(model_name, params, feature_specs, rounds))
   # The winner's CV mean +/- SD of every Model Metrics metric (PRD 12.1) needs each fold's full
   # evaluation. Only a candidate not worse than every earlier one can win, so only its folds pay
