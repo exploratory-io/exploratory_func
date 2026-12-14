@@ -111,8 +111,8 @@ auto_fit_worker_call <- function(job) {
 #' Run one task in a worker with the speeds the parent sent (spec 2.6).
 #' @param job The task's job (auto_fit_candidate_job, or list(task, specs) for a select task) with
 #'   speed: model -> the parent's latest speed of that model.
-#' @return What auto_fit_inprocess_executor returns, plus speed: the task model's speed when this
-#'   task measured a new one, otherwise an empty list.
+#' @return What auto_fit_inprocess_executor returns, plus speed: model -> what this task measured
+#'   (auto_fit_speed_changes), an empty list when nothing.
 #' @noRd
 auto_fit_worker_run <- function(job) {
   run <- get("run", envir = AUTO_FIT_WORKER_STATE)
@@ -120,8 +120,38 @@ auto_fit_worker_run <- function(job) {
   out <- auto_fit_inprocess_executor(run, job)
   model_name <- job$task$model
   measured <- if (exists(model_name, envir = run$speed, inherits = FALSE)) get(model_name, envir = run$speed) else NULL
-  out$speed <- if (is.null(measured) || identical(measured, job$speed[[model_name]])) list() else stats::setNames(list(measured), model_name)
+  changes <- auto_fit_speed_changes(model_name, job$speed[[model_name]], measured)
+  out$speed <- if (is.null(changes)) list() else stats::setNames(list(changes), model_name)
   out
+}
+
+#' What a task measured of a model's speed, against what the parent sent with it.
+#' @param sent,measured The model's speed before and after the task (NULL when none).
+#' @return NULL when nothing changed. For CatBoost, list(by_depth) with only the depths that changed,
+#'   so the parent keeps the depths other workers measured meanwhile; otherwise the measured speed.
+#' @noRd
+auto_fit_speed_changes <- function(model_name, sent, measured) {
+  if (is.null(measured) || identical(measured, sent)) return(NULL)
+  if (model_name != "catboost") return(measured)
+  before <- if (is.null(sent)) numeric(0) else sent$by_depth
+  after <- measured$by_depth
+  changed <- !names(after) %in% names(before) | after != before[names(after)]
+  changed[is.na(changed)] <- TRUE
+  if (!any(changed)) return(NULL)
+  list(by_depth = after[changed])
+}
+
+#' Take what a task measured (auto_fit_speed_changes) into the run's speeds: CatBoost's by depth.
+#' @noRd
+auto_fit_speed_merge <- function(run, model_name, changes) {
+  if (model_name == "catboost") {
+    current <- run$speed$catboost
+    by_depth <- if (is.null(current)) numeric(0) else current$by_depth
+    by_depth[names(changes$by_depth)] <- changes$by_depth
+    changes <- list(by_depth = by_depth)
+  }
+  assign(model_name, changes, envir = run$speed)
+  invisible(NULL)
 }
 
 #' Start up to n workers and wait (at most AUTO_FIT_WORKER_INIT_SECONDS) until each has read the run.
@@ -314,7 +344,7 @@ auto_fit_pool_kill_busy <- function(pool) {
 auto_fit_absorb_outcome <- function(run, state, outcome) {
   task <- outcome$job$task
   result <- outcome$result
-  for (model_name in names(result$speed)) assign(model_name, result$speed[[model_name]], envir = run$speed)
+  for (model_name in names(result$speed)) auto_fit_speed_merge(run, model_name, result$speed[[model_name]])
   if (task$kind == "select") {
     # A selection that did not finish keeps every candidate, as one that saw no fold does.
     kept <- if (is.null(result)) outcome$job$specs else result$selected

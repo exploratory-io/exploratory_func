@@ -41,3 +41,64 @@ test_that("the Random Forest tree cap leaves a 1.25x margin, so an accurately ti
   expect_equal(AUTO_FIT_RANDOM_FOREST_CAP_SAFETY_FACTOR, 1.25)
   expect_null(auto_fit_random_forest_tree_cap(budget_unit_run(), list(ntree = 200), 1)) # No speed yet.
 })
+
+test_that("the CatBoost cap prices a depth from the nearest measured depth: 1.5x per level deeper, 1/1.3 per level shallower", {
+  expect_equal(c(AUTO_FIT_CATBOOST_DEEPER_FACTOR, AUTO_FIT_CATBOOST_SHALLOWER_FACTOR), c(1.5, 1.3))
+  speed_at <- function(by_depth) budget_unit_run(speed = list(catboost = list(by_depth = by_depth)))
+  # Phase 0 A cand 51: 0.004744 s/it measured at depth 7, a depth-10 fit of 1000 iterations with 23.1 s left.
+  # 2^3 priced it 3.2x too slow and capped it at 608; it needed 11.8 s.
+  run <- speed_at(c(`7` = 0.004744))
+  expect_null(auto_fit_catboost_iteration_cap(run, list(iterations = 1000, depth = 10), 23.1))
+  expect_equal(auto_fit_catboost_iteration_cap(run, list(iterations = 1000, depth = 10), 10),
+               floor(10 / (0.004744 * 1.5^3)))
+  # Cand 59: depth 6 priced at the depth-9 speed without a discount.
+  run <- speed_at(c(`9` = 0.007771))
+  expect_equal(auto_fit_catboost_iteration_cap(run, list(iterations = 1000, depth = 6), 0.7),
+               floor(0.7 / (0.007771 / 1.3^3)))
+  # A measured depth is used as it is, and the nearest measured depth wins.
+  run <- speed_at(c(`4` = 0.001, `8` = 0.006, `10` = 0.012))
+  expect_equal(auto_fit_catboost_iteration_cap(run, list(iterations = 1000, depth = 8), 3), floor(3 / 0.006))
+  expect_equal(auto_fit_catboost_iteration_cap(run, list(iterations = 1000, depth = 7), 3), floor(3 / (0.006 / 1.3)))
+  # Equally near: the higher of the two estimates (depth 6 from 4: 0.00225, from 8: 0.00355; depth 9
+  # from 8: 0.009, from 10: 0.00923).
+  expect_equal(auto_fit_catboost_iteration_cap(run, list(iterations = 1000, depth = 6), 3), floor(3 / (0.006 / 1.3^2)))
+  expect_equal(auto_fit_catboost_iteration_cap(run, list(iterations = 1000, depth = 9), 3), floor(3 / (0.012 / 1.3)))
+  # No params: the default depth and iteration count.
+  expect_null(auto_fit_catboost_iteration_cap(speed_at(c(`6` = 0.001)), list(), 10))
+  expect_null(auto_fit_catboost_iteration_cap(budget_unit_run(), list(iterations = 1000), 0.1)) # No speed yet.
+})
+
+test_that("each CatBoost fit keeps its speed under its own depth", {
+  testthat::local_mocked_bindings(auto_fit_call_model = function(...) budget_fake_model_df(),
+                                  .package = "exploratory")
+  run <- budget_unit_run()
+  auto_fit_call_within_budget(run, "catboost", list(iterations = 20, depth = 6), NULL, NULL, 1)
+  auto_fit_call_within_budget(run, "catboost", list(iterations = 20, depth = 9), NULL, NULL, 1)
+  auto_fit_call_within_budget(run, "catboost", list(iterations = 20), NULL, NULL, 1) # The default depth, 6, again.
+  expect_setequal(names(run$speed$catboost$by_depth), c("6", "9"))
+  expect_true(all(run$speed$catboost$by_depth > 0))
+})
+
+test_that("a worker sends back only the speeds it measured; the parent merges CatBoost's by depth", {
+  sent <- list(catboost = list(by_depth = c(`6` = 0.002, `8` = 0.005)), random_forest = list(seconds_per_tree = 0.01))
+  expect_null(auto_fit_speed_changes("catboost", sent$catboost, sent$catboost))
+  expect_equal(auto_fit_speed_changes("catboost", sent$catboost, list(by_depth = c(`6` = 0.002, `8` = 0.005, `9` = 0.007))),
+               list(by_depth = c(`9` = 0.007)))
+  expect_equal(auto_fit_speed_changes("catboost", NULL, list(by_depth = c(`6` = 0.003))), list(by_depth = c(`6` = 0.003)))
+  expect_null(auto_fit_speed_changes("random_forest", sent$random_forest, sent$random_forest))
+  expect_equal(auto_fit_speed_changes("random_forest", NULL, list(seconds_per_tree = 0.02)), list(seconds_per_tree = 0.02))
+
+  # Two workers measured different depths; neither result drops the other's.
+  run <- budget_unit_run(speed = sent)
+  run$feature_specs <- list()
+  state <- auto_fit_dispatch_state(data.frame(kind = character(0)))
+  select_outcome <- function(speed) {
+    list(job = list(task = list(kind = "select", model = "catboost"), specs = list()),
+         result = list(selected = list(), speed = speed))
+  }
+  state <- auto_fit_absorb_outcome(run, state, select_outcome(list(catboost = list(by_depth = c(`9` = 0.007)))))
+  state <- auto_fit_absorb_outcome(run, state, select_outcome(list(catboost = list(by_depth = c(`4` = 0.001)))))
+  expect_equal(run$speed$catboost$by_depth[c("4", "6", "8", "9")], c(`4` = 0.001, `6` = 0.002, `8` = 0.005, `9` = 0.007))
+  auto_fit_absorb_outcome(run, state, select_outcome(list(random_forest = list(seconds_per_tree = 0.03))))
+  expect_equal(run$speed$random_forest, list(seconds_per_tree = 0.03))
+})

@@ -146,7 +146,7 @@ exp_auto_fit <- function(df,
               max_nrow = max_nrow, folds = folds, metric = metric, holdout_ids = holdout_ids, started = started,
               time_limit = time_limit, progress_callback = progress_callback,
               cancel_callback = cancel_callback, phase_callback = phase_callback,
-              speed = new.env(), # Seconds per CatBoost iteration, for auto_fit_call_within_budget.
+              speed = new.env(), # Measured fit speeds (model -> speed), for the caps in auto_fit_call_within_budget.
               threads_per_trial = NULL) # Set by auto_fit_run_plan once it knows how many candidates run at once.
 
   # Models take turns (PRD 11.1): step 0 is every model's baseline, then one search trial per
@@ -738,8 +738,9 @@ auto_fit_call_within_budget <- function(run, model_name, params, feature_specs, 
     trained <- auto_fit_catboost_trained_iterations(model_df, params)
     seconds <- as.numeric(difftime(Sys.time(), fit_started, units = "secs"))
     if (score_only) {
-      run$speed$catboost <- list(seconds_per_iteration = seconds / max(1, trained),
-                                 depth = auto_fit_catboost_depth(params))
+      by_depth <- if (is.null(run$speed$catboost)) numeric(0) else run$speed$catboost$by_depth
+      by_depth[[as.character(auto_fit_catboost_depth(params))]] <- seconds / max(1, trained)
+      run$speed$catboost <- list(by_depth = by_depth)
     }
     # Training ran to the cap instead of stopping early: the budget cut it short.
     if (!is.null(cap) && trained >= cap) return(list(model_df = NULL, timed_out = TRUE))
@@ -762,16 +763,35 @@ auto_fit_catboost_depth <- function(params) {
   if (is.null(params$depth)) AUTO_FIT_CATBOOST_DEFAULT_DEPTH else params$depth
 }
 
+# Seconds per CatBoost iteration grow about 1.43x per depth level (tam#41680 Phase 0 A: medians at depth
+# 4 to 10; individual fits 1.45 to 1.62 per level). An unmeasured depth is priced from the nearest
+# measured one: 1.5x per level deeper (median-unbiased; a CatBoost fit cannot be interrupted, so the
+# cap is what keeps it inside the limit), and 1/1.3 per level shallower (the real ratio was about 1.45,
+# so the discount stays on the slow side). The old 2x per level priced a fit 3 levels deeper 2.3x
+# too slow and cut fits that would have finished.
+AUTO_FIT_CATBOOST_DEEPER_FACTOR <- 1.5
+AUTO_FIT_CATBOOST_SHALLOWER_FACTOR <- 1.3
+
+#' Seconds per iteration of a CatBoost fit at `depth`, from the run's speeds by depth, or NULL when
+#' no CatBoost fit has been timed. Two measured depths equally near give the higher estimate.
+#' @param speed run$speed$catboost: list(by_depth = named numeric, depth -> seconds per iteration).
+#' @noRd
+auto_fit_catboost_seconds_per_iteration <- function(speed, depth) {
+  by_depth <- if (is.null(speed)) numeric(0) else speed$by_depth
+  if (length(by_depth) == 0) return(NULL)
+  gap <- depth - as.numeric(names(by_depth))
+  estimates <- ifelse(gap >= 0, by_depth * AUTO_FIT_CATBOOST_DEEPER_FACTOR^gap,
+                      by_depth / AUTO_FIT_CATBOOST_SHALLOWER_FACTOR^(-gap))
+  max(estimates[abs(gap) == min(abs(gap))])
+}
+
 #' The iteration count that fits in `left` seconds, or NULL when the requested count fits
-#' or no CatBoost fit has been timed yet. A deeper tree is assumed twice as slow per extra
-#' level, which overestimates (depth 10 measured about 5 times depth 6), so the cap errs
-#' toward stopping early rather than overrunning.
+#' or no CatBoost fit has been timed yet.
 #' @noRd
 auto_fit_catboost_iteration_cap <- function(run, params, left) {
-  speed <- run$speed$catboost
-  if (is.null(speed)) return(NULL)
+  per_iteration <- auto_fit_catboost_seconds_per_iteration(run$speed$catboost, auto_fit_catboost_depth(params))
+  if (is.null(per_iteration)) return(NULL)
   requested <- if (is.null(params$iterations)) AUTO_FIT_CATBOOST_DEFAULT_ITERATIONS else params$iterations
-  per_iteration <- speed$seconds_per_iteration * 2^max(0, auto_fit_catboost_depth(params) - speed$depth)
   cap <- floor(left / per_iteration)
   if (cap >= requested) NULL else max(1L, as.integer(cap))
 }
