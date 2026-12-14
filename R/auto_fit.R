@@ -696,6 +696,9 @@ auto_fit_seconds_left <- function(run) {
 #' so its tree count is capped using the measured speed of the baseline fit instead.
 #' A fit that the limit stopped or a cap cut short is timed out, so its candidate becomes
 #' incomplete. setTimeLimit replaces any elapsed limit the caller set; it is cleared on exit.
+#' Only a search or baseline fit (score_only) sets the speed the caps use: a feature selection fit
+#' also computes permutation importance inside the timed call, which made Random Forest look 13
+#' times slower per tree and cut the next search fit (tam#41680 Phase 0 A).
 #' @return list(model_df, timed_out). Errors other than the time limit propagate.
 #' @noRd
 auto_fit_call_within_budget <- function(run, model_name, params, feature_specs, split, seed, score_only = TRUE) {
@@ -734,15 +737,17 @@ auto_fit_call_within_budget <- function(run, model_name, params, feature_specs, 
   if (model_name == "catboost") {
     trained <- auto_fit_catboost_trained_iterations(model_df, params)
     seconds <- as.numeric(difftime(Sys.time(), fit_started, units = "secs"))
-    run$speed$catboost <- list(seconds_per_iteration = seconds / max(1, trained),
-                               depth = auto_fit_catboost_depth(params))
+    if (score_only) {
+      run$speed$catboost <- list(seconds_per_iteration = seconds / max(1, trained),
+                                 depth = auto_fit_catboost_depth(params))
+    }
     # Training ran to the cap instead of stopping early: the budget cut it short.
     if (!is.null(cap) && trained >= cap) return(list(model_df = NULL, timed_out = TRUE))
   }
   if (model_name == "random_forest") {
     trained <- model_df$model[[1]]$num.trees
     seconds <- as.numeric(difftime(Sys.time(), fit_started, units = "secs"))
-    run$speed$random_forest <- list(seconds_per_tree = seconds / max(1, trained))
+    if (score_only) run$speed$random_forest <- list(seconds_per_tree = seconds / max(1, trained))
     if (!is.null(cap) && trained >= cap && cap < requested) {
       return(list(model_df = NULL, timed_out = TRUE))
     }
