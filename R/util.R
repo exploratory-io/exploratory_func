@@ -1300,6 +1300,37 @@ validate_nrounds_fixed <- function(nrounds_fixed) {
   }
 }
 
+#' Whether a value is one finite whole number of at least 1.
+#' @noRd
+is_whole_count <- function(value) {
+  is.numeric(value) && length(value) == 1 && is.finite(value) && value >= 1 && value == base::floor(value)
+}
+
+#' Stop unless a thread count argument is NULL or one whole number of at least 1.
+#' @param value The argument's value.
+#' @param name The argument's name, for the message.
+#' @noRd
+validate_thread_count <- function(value, name) {
+  if (is.null(value)) return(invisible(NULL))
+  if (!is_whole_count(value)) stop(name, " must be NULL or a whole number >= 1.", call. = FALSE)
+  invisible(NULL)
+}
+
+#' The thread count for ranger, from the option exploratory.num.threads (tam#41427).
+#'
+#' tam sets the option from its system setting. A positive whole number is returned, capped at the
+#' machine's cores; anything else (unset, NA, 0 or less, not whole, not one number) returns NULL,
+#' and ranger then runs with its own default, as before the option existed.
+#' @return An integer, or NULL.
+#' @noRd
+exploratory_num_threads <- function() {
+  n <- getOption("exploratory.num.threads")
+  if (!is_whole_count(n)) return(NULL)
+  cores <- suppressWarnings(as.integer(parallel::detectCores()))
+  if (length(cores) != 1 || is.na(cores) || cores < 1) cores <- 1L
+  min(as.integer(n), cores)
+}
+
 #' slice of 2 dimensional data that can handle empty vector
 #' @export
 safe_slice <- function(data, index, remove = FALSE) {

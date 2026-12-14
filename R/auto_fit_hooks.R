@@ -16,7 +16,7 @@ AUTO_FIT_ROW_TYPES <- list(
   candidate_index = as.integer, model = as.character, kind = as.character, metric = as.character,
   higher_is_better = as.logical, cv_score = as.numeric, cv_sd = as.numeric, folds = as.integer,
   elapsed_seconds = as.numeric, finished_seconds = as.numeric, status = as.character,
-  error = as.character, params_summary = as.character, feature_set_size = as.integer, rounds = as.integer
+  error = as.character, incomplete_reason = as.character, params_summary = as.character, feature_set_size = as.integer, rounds = as.integer
 )
 
 #' The leaderboard row fields that describe a candidate's settings (D3 gap E2).
@@ -62,11 +62,18 @@ auto_fit_params_with_formals <- function(model_name, params) {
 
 #' Tell phase_callback that a phase starts (D3 gap E3).
 #' @param run The run context built in exp_auto_fit.
-#' @param phase "feature_selection" or "holdout".
-#' @param model_name The model the phase fits.
+#' @param phase "plan", "feature_selection" or "holdout".
+#' @param model_name The model the phase fits (NA for "plan").
+#' @param plan For "plan" only: list(models, trials_per_model, cv_folds, n_tasks, concurrency), for the
+#'   run-time estimate (tam#41680).
+#' An error in the callback is dropped: an announcement must never fail the run (tam#41680 spec 2.9).
 #' @noRd
-auto_fit_announce_phase <- function(run, phase, model_name) {
-  if (!is.null(run$phase_callback)) run$phase_callback(list(phase = phase, model = model_name))
+auto_fit_announce_phase <- function(run, phase, model_name, plan = NULL) {
+  if (is.null(run$phase_callback)) return(invisible(NULL))
+  info <- list(phase = phase, model = model_name)
+  if (!is.null(plan)) info$plan <- plan
+  tryCatch(run$phase_callback(info), error = function(e) NULL)
+  invisible(NULL)
 }
 
 #' Build an Auto Fit result from the rows a run streamed, when the run has no result of its own

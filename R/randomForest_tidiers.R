@@ -188,6 +188,7 @@ rangerCore <- function(data, formula, na.action = na.omit,
                        num.tree = 20,
                        sample.fraction = 0.5,
                        min.node.size = 12,
+                       num.threads = exploratory_num_threads(), # NULL: ranger's default (tam#41427).
                        ...) {
   target_col <- all.vars(formula)[[1]]
   original_val <- data[[target_col]]
@@ -250,6 +251,7 @@ rangerCore <- function(data, formula, na.action = na.omit,
                    num.tree = num.tree,
                    sample.fraction = sample.fraction,
                    min.node.size = min.node.size,
+                   num.threads = num.threads,
                    ...)
   }, error = function(e){
     if (e$message == "NA/NaN/Inf in foreign function call (arg 1)"){
@@ -2608,7 +2610,8 @@ calc_feature_imp <- function(df,
         max.depth = max.depth,
         keep.inbag=TRUE,
         sample.fraction = sample.fraction,
-        probability = (classification_type %in% c("multi", "binary"))
+        probability = (classification_type %in% c("multi", "binary")),
+        num.threads = exploratory_num_threads() # NULL: ranger's default (tam#41427).
       )
       # prediction result in the ranger model (ret$predictions) is for some reason different from and worse than
       # the prediction separately done with the same training data.
@@ -2667,7 +2670,8 @@ calc_feature_imp <- function(df,
             mtry = mtry,
             max.depth = max.depth,
             sample.fraction = sample.fraction,
-            probability = (classification_type == "binary") # build probability tree for AUC only for binary classification.
+            probability = (classification_type == "binary"), # build probability tree for AUC only for binary classification.
+            num.threads = exploratory_num_threads()
           )
           # These attributes are used in tidy. They are also at ranger level, but we are making Boruta object self-contained.
           model$boruta$classification_type <- classification_type

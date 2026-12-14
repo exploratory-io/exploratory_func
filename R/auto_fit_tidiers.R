@@ -751,6 +751,11 @@ auto_fit_tidy_settings <- function(x, language = "en", data_frame = NULL) {
     out <- rbind(out, data.frame(item = auto_fit_tr("Rows removed (missing target)", language),
                                  value = count(s$rows_missing_target), stringsAsFactors = FALSE))
   }
+  # Several candidates at once (tam#41680); one at a time, or an older result without the field, has no row.
+  if (!is.null(s$parallel_trials) && s$parallel_trials >= 2) {
+    out <- rbind(out, data.frame(item = auto_fit_tr("Models tried at once", language),
+                                 value = format(s$parallel_trials), stringsAsFactors = FALSE))
+  }
   # An absent or empty name (a caller that does not know it) leaves the table without the row.
   if (is.null(data_frame) || length(data_frame) == 0 || is.na(data_frame[[1]]) || !nzchar(as.character(data_frame[[1]]))) return(out)
   # The data frame name comes from the caller; it is the first row (PRD 12.1).
@@ -833,13 +838,36 @@ auto_fit_tidy_checks <- function(x, language = "en") {
   }
   n_cut <- sum(status == "incomplete")
   name <- tr("Time limit")
-  rows[[length(rows) + 1L]] <- if (isTRUE(x$cancelled) || n_cut > 0) {
-    check(name, "info", tr("The run stopped before every trial ran; {n} candidates were cut short and are not listed.", n = auto_fit_count_text(n_cut)))
+  # The time limit can also end a run with no candidate cut: the start gate left the rest unstarted.
+  rows[[length(rows) + 1L]] <- if (isTRUE(x$cancelled) || n_cut > 0 || identical(x$end_reason, "time_limit")) {
+    message <- c(tr("The run stopped before every trial ran; {n} candidates were cut short and are not listed.", n = auto_fit_count_text(n_cut)),
+                 auto_fit_cut_reason_texts(lb, status, language))
+    check(name, "info", paste(message, collapse = if (identical(language, "ja")) "" else " "))
   } else {
     check(name, "pass", tr("Every trial finished within the time limit."))
   }
+  # Asked for workers, but the candidates ran one at a time (tam#41680 spec 2.7).
+  if (!is.null(s) && !is.null(s$parallel_fallback_reason) && !is.na(s$parallel_fallback_reason) &&
+      identical(as.integer(s$parallel_trials), 1L)) {
+    rows[[length(rows) + 1L]] <- check(tr("Parallel run"), "info",
+                                       tr("Ran the candidates one at a time because the parallel workers could not be used."))
+  }
   rows <- c(rows, auto_fit_checks_spec17(x, winner, language), auto_fit_checks_model_failures(x, language))
   do.call(rbind, rows)
+}
+
+#' How many incomplete candidates stopped for each reason (tam#41680), one sentence per reason that
+#' occurred; none for an older result without the incomplete_reason column.
+#' @param lb The leaderboard; status its status column.
+#' @noRd
+auto_fit_cut_reason_texts <- function(lb, status, language = "en") {
+  tr <- function(text, ...) auto_fit_tr(text, language, ...)
+  reasons <- auto_fit_tidy_col(lb, "incomplete_reason", NA_character_)[status == "incomplete"]
+  count <- function(reason) sum(reasons %in% reason)
+  c(if (count("time_limit") > 0) tr("{n} were running when the time limit was reached.", n = auto_fit_count_text(count("time_limit"))),
+    if (count("budget_cap") > 0) tr("{n} were stopped early by the iteration or tree limit that keeps a fit within the time left.",
+                                    n = auto_fit_count_text(count("budget_cap"))),
+    if (count("stopped") > 0) tr("{n} were running when the run was stopped.", n = auto_fit_count_text(count("stopped"))))
 }
 
 #' One check row.

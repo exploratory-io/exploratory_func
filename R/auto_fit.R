@@ -76,11 +76,24 @@ AUTO_FIT_DEFAULT_METRICS <- c(regression = "rmse", binary = "auc", multiclass = 
 #'   The candidate it cuts short is incomplete.
 #' @param phase_callback Optional function receiving list(phase, model) when feature
 #'   selection ("feature_selection") or the winner's holdout evaluation ("holdout") starts.
+#'   Before the first trial it receives phase "plan" (model NA) with a plan element:
+#'   list(models, trials_per_model, cv_folds, n_tasks, concurrency).
+#' @param parallel_trials How many candidates to try at once, a whole number >= 1 (tam#41680). 1 runs
+#'   them one at a time in this R process. 2 or more runs them in that many callr worker processes
+#'   (callr in Suggests); when they cannot be used the run goes on one at a time and
+#'   settings$parallel_fallback_reason says why. settings$parallel_trials is the number actually used.
+#' @param threads NULL, or the total number of threads for the search fits, a whole number >= 1. Each
+#'   trial gets threads / (candidates at once), at least 1: ranger's num.threads (through the option
+#'   exploratory.num.threads), CatBoost's thread_count, XGBoost's nthread and LightGBM's num_threads.
+#'   The winner's holdout fit does not get it. NULL keeps each library's own default when one
+#'   candidate runs at a time, and uses every available core when several do.
 #' @return An object of class auto_fit_result with end_reason ("trials_done", "time_limit" or "stopped"), leaderboard, winner, recipes,
 #'   metric (name and higher_is_better), feature_description, split and fold metadata,
 #'   and max_nrow and seed (the data preparation a recipe replays, see auto_fit_recipe_args).
 #'   Leaderboard status is ok, error or incomplete (cut off by the time limit); only ok
-#'   rows get a rank, and there is no winner when no row is ok.
+#'   rows get a rank, and there is no winner when no row is ok. incomplete_reason says why an
+#'   incomplete row stopped: "time_limit", "budget_cap" (the iteration or tree cap that keeps a
+#'   fit within the time left) or "stopped"; NA on the other rows.
 #' @export
 exp_auto_fit <- function(df,
                          target,
@@ -101,12 +114,15 @@ exp_auto_fit <- function(df,
                          max_nrow = 50000,
                          progress_callback = NULL,
                          cancel_callback = NULL,
-                         phase_callback = NULL) {
+                         phase_callback = NULL,
+                         parallel_trials = 1,
+                         threads = NULL) {
   target_col <- tidyselect::vars_select(names(df), !!rlang::enquo(target))
   predictor_cols <- tidyselect::vars_select(names(df), !!!rlang::quos(...))
   validate_auto_fit_args(df, target_col, predictor_cols, models, eval_metric, test_rate,
                          test_split_type, group_col, split_col, cv_folds, time_limit,
-                         trials_per_model, automatic_features, feature_selection, order_col)
+                         trials_per_model, automatic_features, feature_selection, order_col,
+                         parallel_trials, threads)
   metric <- auto_fit_resolve_metric(df[[target_col]], eval_metric)
   # PRD 17: a model whose package cannot be loaded is left out of the run and named in the checks.
   unavailable_models <- models[!vapply(models, auto_fit_model_available, logical(1))]
@@ -128,75 +144,31 @@ exp_auto_fit <- function(df,
   feature_specs <- auto_fit_feature_specs(train_data, target_col, predictor_cols, automatic_features, seed)
   started <- Sys.time()
   run <- list(data = train_data, target_col = target_col, predictor_cols = predictor_cols,
+              feature_specs = feature_specs,
               max_nrow = max_nrow, folds = folds, metric = metric, holdout_ids = holdout_ids, started = started,
               time_limit = time_limit, progress_callback = progress_callback,
               cancel_callback = cancel_callback, phase_callback = phase_callback,
-              speed = new.env()) # Seconds per CatBoost iteration, for auto_fit_call_within_budget.
-  rows <- list()
-  recipes <- list()
-  trial_number <- 0L
+              speed = new.env(), # Measured fit speeds (model -> speed), for the caps in auto_fit_call_within_budget.
+              threads_per_trial = NULL) # Set by auto_fit_run_plan once it knows how many candidates run at once.
 
   # Models take turns (PRD 11.1): step 0 is every model's baseline, then one search trial per
-  # model per step, so a short time limit still reaches every model.
-  selected <- list() # Model -> its selected feature specs, chosen on its first search turn.
-  selection <- list() # Model -> what selection saw (candidates, per-fold importance), for tidy_auto_fit.
-  stopped <- FALSE
-  # When the baselines and the feature selection ended (seconds from the start), for the history chart's
-  # first segment (PRD 12.1). Selection runs on each model's first search turn, so it is the later of the two.
-  setup_end_seconds <- NA_real_
-  elapsed_now <- function() as.numeric(difftime(Sys.time(), started, units = "secs"))
-  end_reason <- NULL # How the run ended, saved in the result (auto_fit_end_reason).
-  for (step in seq(0L, trials_per_model)) {
-    for (model_name in models) {
-      if (auto_fit_should_stop(started, time_limit, cancel_callback)) {
-        stopped <- TRUE
-        end_reason <- auto_fit_end_reason(cancel_callback)
-        break
-      }
-      specs <- NULL
-      params <- AUTO_FIT_MODEL_DEFAULTS[[model_name]]
-      kind <- "baseline"
-      if (step > 0L) {
-        kind <- "search"
-        if (step == 1L) {
-          specs <- auto_fit_model_features(feature_specs, model_name)
-          candidates <- specs
-          fold_importance <- NULL
-          output_columns <- list()
-          if (feature_selection != "none" && length(specs) > 0) {
-            specs <- auto_fit_select_features(run, model_name, specs, seed)
-            fold_importance <- attr(specs, "fold_importance")
-            output_columns <- attr(specs, "output_columns")
-            attributes(specs) <- NULL
-            setup_end_seconds <- elapsed_now()
-          }
-          selection[[model_name]] <- list(candidates = candidates, kept = vapply(specs, function(s) s$name, character(1)),
-                                          importance = fold_importance, output_columns = output_columns)
-          if (feature_selection != "none" && length(candidates) > 0 &&
-              auto_fit_should_stop(started, time_limit, cancel_callback)) {
-            stopped <- TRUE
-            end_reason <- auto_fit_end_reason(cancel_callback)
-            break
-          }
-          selected[[model_name]] <- specs
-        }
-        specs <- selected[[model_name]]
-        # The first trial is the default settings with the selected features (PRD 11.2). Without
-        # a selected feature that would repeat the baseline, so it draws settings like the rest.
-        if (step > 1L || length(specs) == 0) {
-          params <- auto_fit_random_params(model_name, predictor_cols, seed + trial_number)
-        }
-      }
-      candidate_seed <- if (step == 0L) seed else seed + trial_number
-      evaluated <- auto_fit_evaluate_candidate(run, model_name, params, specs, candidate_seed,
-                                               trial_number + 1L, kind, auto_fit_best_cv_score(rows, metric))
-      trial_number <- trial_number + 1L
-      rows[[length(rows) + 1L]] <- evaluated$row
-      recipes[[length(recipes) + 1L]] <- evaluated$recipe
-    }
-    if (step == 0L) setup_end_seconds <- elapsed_now()
-    if (stopped) break
+  # model per step, so a short time limit still reaches every model (auto_fit_plan).
+  plan <- auto_fit_plan(models, trials_per_model, seed, feature_specs, feature_selection)
+  announce_plan <- function(concurrency) {
+    auto_fit_announce_phase(run, "plan", NA_character_,
+                            plan = list(models = models, trials_per_model = trials_per_model,
+                                        cv_folds = length(folds), n_tasks = nrow(plan),
+                                        concurrency = concurrency))
   }
+  # One at a time here, or in worker processes (R/auto_fit_parallel.R); they are closed when it returns.
+  dispatched <- auto_fit_run_plan(run, plan, parallel_trials, threads, announce_plan)
+  rows <- dispatched$rows
+  recipes <- dispatched$recipes
+  # In model order: parallel selections finish in any order.
+  selection <- dispatched$selection
+  if (length(selection) > 0) selection <- selection[intersect(models, names(selection))]
+  setup_end_seconds <- dispatched$setup_end_seconds
+  end_reason <- dispatched$end_reason
 
   # A fit the limit or a Stop cut short ends the run too, even when it was the last trial.
   if (is.null(end_reason) && any(vapply(rows, function(row) identical(row$status, "incomplete"), logical(1)))) {
@@ -226,7 +198,10 @@ exp_auto_fit <- function(df,
                    date_predictors = auto_fit_date_predictors(df, predictor_cols),
                    datetime_predictors = auto_fit_datetime_predictors(df, predictor_cols),
                    # Every fit names date parts with the short rule (R/date_part_names.R); recipes replay it.
-                   date_part_names = DATE_PART_NAMES_SHORT)
+                   date_part_names = DATE_PART_NAMES_SHORT,
+                   parallel_trials = dispatched$concurrency, parallel_trials_requested = parallel_trials,
+                   threads_per_trial = if (is.null(dispatched$threads_per_trial)) NA_integer_ else dispatched$threads_per_trial,
+                   parallel_fallback_reason = dispatched$fallback_reason)
   if (nrow(leaderboard) > 0) {
     leaderboard$holdout_score <- NA_real_
     leaderboard$holdout_score[winner_index] <- winner$score
@@ -269,7 +244,8 @@ print.auto_fit_result <- function(x, ...) {
 
 validate_auto_fit_args <- function(df, target_col, predictor_cols, models, eval_metric, test_rate,
                                    test_split_type, group_col, split_col, cv_folds, time_limit,
-                                   trials_per_model, automatic_features, feature_selection, order_col = NULL) {
+                                   trials_per_model, automatic_features, feature_selection, order_col = NULL,
+                                   parallel_trials = 1, threads = NULL) {
   if (!is.data.frame(df) || nrow(df) < 2) stop("df must contain at least two rows.")
   if (length(target_col) != 1 || !target_col %in% names(df)) stop("target must name one column in df.")
   if (!(is.numeric(df[[target_col]]) || is.logical(df[[target_col]]) || is.character(df[[target_col]]) || is.factor(df[[target_col]]))) {
@@ -307,6 +283,18 @@ validate_auto_fit_args <- function(df, target_col, predictor_cols, models, eval_
     stop("feature_selection = \"boruta\" is not supported by Auto Fit yet. Use \"permutation\" or \"none\".")
   }
   if (!feature_selection %in% c("permutation", "none")) stop("unsupported feature_selection.")
+  if (!is_whole_count(parallel_trials)) stop("parallel_trials must be a whole number >= 1.")
+  validate_thread_count(threads, "threads")
+}
+
+#' The threads each trial gets: the total split over the candidates run at once, at least 1.
+#' @param threads NULL or the total thread count (exp_auto_fit's threads).
+#' @param concurrency How many candidates run at once.
+#' @return An integer, or NULL to leave each library's default.
+#' @noRd
+auto_fit_threads_per_trial <- function(threads, concurrency) {
+  if (is.null(threads)) return(NULL)
+  max(1L, as.integer(base::floor(threads / concurrency)))
 }
 
 #' The predictors that are Date or POSIXct columns (the date column check of tidy_auto_fit).
@@ -467,10 +455,227 @@ auto_fit_end_reason <- function(cancel_callback) {
   if (!is.null(cancel_callback) && isTRUE(cancel_callback())) "stopped" else "time_limit"
 }
 
+# Why a leaderboard row is incomplete: it was running when the time limit was reached (or the parent
+# killed its worker after the grace), the iteration or tree cap that keeps a fit within the time left
+# stopped it, or it was running when the user stopped the run (tam#41680 Phase 0 A).
+AUTO_FIT_INCOMPLETE_REASONS <- c("time_limit", "budget_cap", "stopped")
+
 auto_fit_should_stop <- function(started, time_limit, cancel_callback) {
   timed_out <- as.numeric(difftime(Sys.time(), started, units = "secs")) >= time_limit
   cancelled <- !is.null(cancel_callback) && isTRUE(cancel_callback())
   timed_out || cancelled
+}
+
+#' The ordered task list of a run (tam#41680), in the order the models take turns (PRD 11.1).
+#'
+#' Step 0 is every model's baseline; each later step is one search trial per model. A model's
+#' feature selection comes right before its step-1 search trial, unless selection is off or the
+#' model has no candidate feature. Candidates are numbered in plan order; a baseline uses `seed`,
+#' a search trial `seed + candidate_index - 1`. A select task has no candidate number and uses `seed`.
+#' A model's search trials depend on its select task: they use the features it keeps.
+#' @param models The models that run, in turn order.
+#' @param trials_per_model Search steps after the baselines.
+#' @param seed The run's seed.
+#' @param feature_specs Every automatic feature candidate (auto_fit_feature_specs).
+#' @param feature_selection "permutation" or "none".
+#' @return data.frame(kind ("baseline", "select" or "search"), model, step, candidate_index, seed,
+#'   depends_on (the row of the model's select task, NA when none)), one row per task.
+#' @noRd
+auto_fit_plan <- function(models, trials_per_model, seed, feature_specs, feature_selection) {
+  kind <- character(0)
+  model <- character(0)
+  step_of <- integer(0)
+  candidate_index <- integer(0)
+  task_seed <- numeric(0)
+  depends_on <- integer(0)
+  select_row <- list() # Model -> the row of its select task.
+  add_task <- function(task_kind, model_name, step, index, s) {
+    kind <<- c(kind, task_kind)
+    model <<- c(model, model_name)
+    step_of <<- c(step_of, step)
+    candidate_index <<- c(candidate_index, index)
+    task_seed <<- c(task_seed, s)
+    depends_on <<- c(depends_on, if (task_kind == "search" && !is.null(select_row[[model_name]])) select_row[[model_name]] else NA_integer_)
+  }
+  trial_number <- 0L
+  for (step in seq(0L, trials_per_model)) {
+    for (model_name in models) {
+      if (step == 1L && feature_selection != "none" &&
+          length(auto_fit_model_features(feature_specs, model_name)) > 0) {
+        add_task("select", model_name, step, NA_integer_, seed)
+        select_row[[model_name]] <- length(kind)
+      }
+      add_task(if (step == 0L) "baseline" else "search", model_name, step, trial_number + 1L,
+               if (step == 0L) seed else seed + trial_number)
+      trial_number <- trial_number + 1L
+    }
+  }
+  data.frame(kind = kind, model = model, step = step_of, candidate_index = candidate_index, seed = task_seed,
+             depends_on = depends_on, stringsAsFactors = FALSE)
+}
+
+#' The settings of a candidate task, decided when it is handed out (they can depend on selection).
+#'
+#' The baseline uses the default settings. The first search trial is the default settings with the
+#' selected features (PRD 11.2); without a selected feature that would repeat the baseline, so it
+#' draws settings like the later trials do.
+#' @param task One baseline or search row of auto_fit_plan, as a list.
+#' @param selected Model -> its selected feature specs.
+#' @param predictor_cols The predictor column names (mtry's range).
+#' @noRd
+auto_fit_task_params <- function(task, selected, predictor_cols) {
+  if (task$step == 0L || (task$step == 1L && length(selected[[task$model]]) > 0)) {
+    return(AUTO_FIT_MODEL_DEFAULTS[[task$model]])
+  }
+  auto_fit_random_params(task$model, predictor_cols, task$seed)
+}
+
+#' Run one task in this R process: the executor of a run with concurrency 1.
+#' @param run The run context built in exp_auto_fit.
+#' @param job list(task, specs) for a select task; list(task, params, specs, best_cv_score) for a candidate.
+#' @return list(selected) for a select task (the kept specs with their selection attributes);
+#'   list(row, recipe) from auto_fit_evaluate_candidate for a candidate.
+#' @noRd
+auto_fit_inprocess_executor <- function(run, job) {
+  task <- job$task
+  if (task$kind == "select") {
+    return(list(selected = auto_fit_select_features(run, task$model, job$specs, task$seed)))
+  }
+  auto_fit_evaluate_candidate(run, task$model, job$params, job$specs, task$seed,
+                              task$candidate_index, task$kind, job$best_cv_score)
+}
+
+#' The empty state of a dispatch: nothing ran yet, every task of the plan is pending.
+#' @param plan The task list from auto_fit_plan.
+#' @return list(rows, recipes, selected, selection, setup_end_seconds, pending, not_started): rows and
+#'   recipes by candidate number, selected (model -> its kept feature specs), selection (model -> what
+#'   selection saw, for tidy_auto_fit), when the baselines and selections ended, the plan rows not handed
+#'   out yet, and the plan rows the start gate left out (auto_fit_candidate_may_start).
+#' @noRd
+auto_fit_dispatch_state <- function(plan) {
+  list(rows = list(), recipes = list(), selected = list(), selection = list(), setup_end_seconds = NA_real_,
+       pending = seq_len(nrow(plan)), not_started = integer(0))
+}
+
+#' Seconds a candidate of a model is expected to take: the mean elapsed_seconds of its ok rows so far.
+#' @param rows The leaderboard rows so far (the dispatch state's rows, with gaps).
+#' @return A number, or NA when the model has no ok candidate yet.
+#' @noRd
+auto_fit_expected_candidate_seconds <- function(rows, model_name) {
+  seconds <- unlist(lapply(rows, function(row) {
+    if (!is.null(row) && identical(row$model, model_name) && identical(row$status, "ok")) row$elapsed_seconds
+  }))
+  if (length(seconds) == 0) NA_real_ else mean(seconds)
+}
+
+#' The start gate of both dispatchers (tam#41680 Phase 0 A): a search trial starts only when the time
+#' left covers its model's expected candidate time. One started with seconds left could not finish
+#' its folds and only added an incomplete row (in a parallel run, every worker freed near the limit
+#' did). Baselines, select tasks and a model without an ok candidate yet keep the stop check alone.
+#' @param rows The leaderboard rows so far.
+#' @param task One row of the plan, as a list.
+#' @param left Seconds left of the budget (auto_fit_seconds_left).
+#' @noRd
+auto_fit_candidate_may_start <- function(rows, task, left) {
+  if (task$kind != "search") return(TRUE)
+  expected <- auto_fit_expected_candidate_seconds(rows, task$model)
+  is.na(expected) || left >= expected
+}
+
+#' How a dispatch ended when no stop signal ended it: by the time limit when the start gate left a
+#' task out (or "stopped" when the user stopped the run meanwhile), otherwise NULL.
+#' @noRd
+auto_fit_gate_end_reason <- function(run, state, end_reason) {
+  if (is.null(end_reason) && length(state$not_started) > 0) auto_fit_end_reason(run$cancel_callback) else end_reason
+}
+
+#' The job of a candidate task, built when it is handed out: its settings (which can depend on the
+#' model's selection) and the best CV score so far. A model without a select task keeps every
+#' candidate feature; that is recorded on its first search trial.
+#' @param run The run context built in exp_auto_fit.
+#' @param state The dispatch state (auto_fit_dispatch_state).
+#' @param task One baseline or search row of the plan, as a list.
+#' @return list(job, state).
+#' @noRd
+auto_fit_candidate_job <- function(run, state, task) {
+  if (task$step == 1L && is.null(state$selection[[task$model]])) {
+    # No selection for this model (selection off, or no candidate feature): it keeps every candidate.
+    candidates <- auto_fit_model_features(run$feature_specs, task$model)
+    state$selection[[task$model]] <- list(candidates = candidates, kept = vapply(candidates, function(s) s$name, character(1)),
+                                          importance = NULL, output_columns = list())
+    state$selected[[task$model]] <- candidates
+  }
+  job <- list(task = task, params = auto_fit_task_params(task, state$selected, run$predictor_cols),
+              specs = if (task$step == 0L) NULL else state$selected[[task$model]],
+              best_cv_score = auto_fit_best_cv_score(state$rows, run$metric))
+  list(job = job, state = state)
+}
+
+#' Store a model's selected features and what its selection saw.
+#' @param kept The specs auto_fit_select_features kept, with its fold_importance and output_columns attributes.
+#' @noRd
+auto_fit_store_selection <- function(run, state, model_name, kept) {
+  candidates <- auto_fit_model_features(run$feature_specs, model_name)
+  fold_importance <- attr(kept, "fold_importance")
+  output_columns <- attr(kept, "output_columns")
+  attributes(kept) <- NULL
+  state$selection[[model_name]] <- list(candidates = candidates, kept = vapply(kept, function(s) s$name, character(1)),
+                                        importance = fold_importance, output_columns = output_columns)
+  state$selected[[model_name]] <- kept
+  state
+}
+
+#' Run the plan's tasks in order through an executor until they end, the time limit passes or the
+#' user stops the run (tam#41680).
+#'
+#' Before each task the stop signals are checked, and a search trial whose model's expected time no
+#' longer fits is left out (auto_fit_candidate_may_start). A select task stores the model's selected
+#' features and what selection saw; a model without one keeps all its candidate features when it
+#' reaches its first search trial. Each candidate's row and recipe go to its candidate number.
+#' @param run The run context built in exp_auto_fit (run$feature_specs: every feature candidate).
+#' @param plan The task list from auto_fit_plan.
+#' @param executor function(run, job), e.g. auto_fit_inprocess_executor.
+#' @param state Where to start: the empty state, or what a parallel dispatch left when it fell back
+#'   to running the rest here (auto_fit_dispatch_state).
+#' @return list(rows, recipes, selection, setup_end_seconds, end_reason); end_reason is NULL when no
+#'   stop signal ended the dispatch.
+#' @noRd
+auto_fit_dispatch <- function(run, plan, executor, state = auto_fit_dispatch_state(plan)) {
+  # When the baselines and the feature selection ended (seconds from the start), for the history chart's
+  # first segment (PRD 12.1). Selection runs on each model's first search turn, so it is the later of the two.
+  end_reason <- NULL # How the run ended, saved in the result (auto_fit_end_reason).
+  elapsed_now <- function() as.numeric(difftime(Sys.time(), run$started, units = "secs"))
+  in_baselines <- is.na(state$setup_end_seconds) && all(plan$step[setdiff(seq_len(nrow(plan)), state$pending)] == 0L)
+  for (i in state$pending) {
+    task <- as.list(plan[i, , drop = FALSE])
+    if (in_baselines && task$step > 0L) {
+      state$setup_end_seconds <- elapsed_now()
+      in_baselines <- FALSE
+    }
+    if (auto_fit_should_stop(run$started, run$time_limit, run$cancel_callback)) {
+      end_reason <- auto_fit_end_reason(run$cancel_callback)
+      break
+    }
+    if (!auto_fit_candidate_may_start(state$rows, task, auto_fit_seconds_left(run))) {
+      state$not_started <- c(state$not_started, i)
+      next
+    }
+    if (task$kind == "select") {
+      candidates <- auto_fit_model_features(run$feature_specs, task$model)
+      kept <- executor(run, list(task = task, specs = candidates))$selected
+      state$setup_end_seconds <- elapsed_now()
+      state <- auto_fit_store_selection(run, state, task$model, kept)
+      next
+    }
+    built <- auto_fit_candidate_job(run, state, task)
+    state <- built$state
+    evaluated <- executor(run, built$job)
+    state$rows[[task$candidate_index]] <- evaluated$row
+    state$recipes[[task$candidate_index]] <- evaluated$recipe
+  }
+  if (in_baselines) state$setup_end_seconds <- elapsed_now()
+  list(rows = state$rows, recipes = state$recipes, selection = state$selection,
+       setup_end_seconds = state$setup_end_seconds, end_reason = auto_fit_gate_end_reason(run, state, end_reason))
 }
 
 auto_fit_model_function <- function(model_name) {
@@ -478,7 +683,15 @@ auto_fit_model_function <- function(model_name) {
          catboost = exp_catboost, random_forest = calc_feature_imp)
 }
 
-auto_fit_model_args <- function(model_name, params, feature_state, split, seed, max_nrow) {
+# Each booster's own thread count argument (exp_catboost, exp_xgboost, exp_lightgbm). ranger takes its
+# thread count from the option exploratory.num.threads instead (exploratory_num_threads).
+AUTO_FIT_THREAD_ARGS <- c(xgboost = "nthread", lightgbm = "num_threads", catboost = "thread_count")
+
+#' The arguments of one model fit.
+#' @param threads NULL, or the thread count of a search fit (run$threads_per_trial). NULL leaves the
+#'   library's default. Random Forest's goes through the option instead (auto_fit_call_model).
+#' @noRd
+auto_fit_model_args <- function(model_name, params, feature_state, split, seed, max_nrow, threads = NULL) {
   if (is.list(split)) split[[DATE_PART_NAMES_SPLIT_FIELD]] <- DATE_PART_NAMES_SHORT # Short date part names (tam#41427).
   # max_nrow: Auto Fit's own, which the data was already sampled to. The model's default
   # (50000) would sample the prepared rows again.
@@ -491,13 +704,21 @@ auto_fit_model_args <- function(model_name, params, feature_state, split, seed, 
     args$watchlist_rate <- 0.1
     args$od_wait <- AUTO_FIT_EARLY_STOPPING_ROUNDS
   }
+  if (!is.null(threads) && model_name %in% names(AUTO_FIT_THREAD_ARGS)) {
+    args[[AUTO_FIT_THREAD_ARGS[[model_name]]]] <- threads
+  }
   args
 }
 
 auto_fit_call_model <- function(data, target_col, predictor_cols, model_name, params,
-                                feature_specs, split, seed, max_nrow, score_only = TRUE) {
+                                feature_specs, split, seed, max_nrow, score_only = TRUE, threads = NULL) {
   fn <- auto_fit_model_function(model_name)
-  args <- auto_fit_model_args(model_name, params, feature_specs, split, seed, max_nrow)
+  args <- auto_fit_model_args(model_name, params, feature_specs, split, seed, max_nrow, threads = threads)
+  if (!is.null(threads) && model_name == "random_forest") {
+    # calc_feature_imp reads ranger's thread count from this option (exploratory_num_threads).
+    old_options <- options(exploratory.num.threads = threads)
+    on.exit(options(old_options), add = TRUE)
+  }
   args$score_only <- score_only
   # Predictors go unnamed into `...`: a name would bind a column such as "iterations" to that formal.
   call_args <- c(list(df = data, target = rlang::sym(target_col)),
@@ -520,11 +741,17 @@ auto_fit_seconds_left <- function(run) {
 #' so its tree count is capped using the measured speed of the baseline fit instead.
 #' A fit that the limit stopped or a cap cut short is timed out, so its candidate becomes
 #' incomplete. setTimeLimit replaces any elapsed limit the caller set; it is cleared on exit.
-#' @return list(model_df, timed_out). Errors other than the time limit propagate.
+#' Only a search or baseline fit (score_only) sets the speed the caps use: a feature selection fit
+#' also computes permutation importance inside the timed call, which made Random Forest look 13
+#' times slower per tree and cut the next search fit (tam#41680 Phase 0 A).
+#' @return list(model_df, timed_out, reason): reason is NA for a fit that finished, otherwise
+#'   "time_limit" (the clock ran out) or "budget_cap" (the iteration or tree cap stopped it).
+#'   Errors other than the time limit propagate.
 #' @noRd
 auto_fit_call_within_budget <- function(run, model_name, params, feature_specs, split, seed, score_only = TRUE) {
+  cut_short <- function(reason) list(model_df = NULL, timed_out = TRUE, reason = reason)
   left <- auto_fit_seconds_left(run)
-  if (left <= 0) return(list(model_df = NULL, timed_out = TRUE))
+  if (left <= 0) return(cut_short("time_limit"))
   requested <- if (model_name == "random_forest") {
     if (is.null(params$ntree)) 200 else params$ntree
   } else NULL
@@ -543,7 +770,8 @@ auto_fit_call_within_budget <- function(run, model_name, params, feature_specs, 
       on.exit(setTimeLimit(elapsed = Inf), add = TRUE)
     }
     auto_fit_call_model(run$data, run$target_col, run$predictor_cols, model_name, params,
-                        feature_specs, split, seed, run$max_nrow, score_only = score_only)
+                        feature_specs, split, seed, run$max_nrow, score_only = score_only,
+                        threads = run$threads_per_trial)
   }, error = function(e) {
     # The limit's message is translated, so the clock remains the primary signal.
     # Native learners can raise the elapsed-time error just before the R clock reaches
@@ -553,24 +781,25 @@ auto_fit_call_within_budget <- function(run, model_name, params, feature_specs, 
     if (timed_out_error || auto_fit_seconds_left(run) <= 0) NULL else stop(e)
   })
   # A model function can catch the limit's error itself and return; the clock still tells.
-  if (is.null(model_df) || auto_fit_seconds_left(run) <= 0) return(list(model_df = NULL, timed_out = TRUE))
+  if (is.null(model_df) || auto_fit_seconds_left(run) <= 0) return(cut_short("time_limit"))
   if (model_name == "catboost") {
     trained <- auto_fit_catboost_trained_iterations(model_df, params)
     seconds <- as.numeric(difftime(Sys.time(), fit_started, units = "secs"))
-    run$speed$catboost <- list(seconds_per_iteration = seconds / max(1, trained),
-                               depth = auto_fit_catboost_depth(params))
+    if (score_only) {
+      by_depth <- if (is.null(run$speed$catboost)) numeric(0) else run$speed$catboost$by_depth
+      by_depth[[as.character(auto_fit_catboost_depth(params))]] <- seconds / max(1, trained)
+      run$speed$catboost <- list(by_depth = by_depth)
+    }
     # Training ran to the cap instead of stopping early: the budget cut it short.
-    if (!is.null(cap) && trained >= cap) return(list(model_df = NULL, timed_out = TRUE))
+    if (!is.null(cap) && trained >= cap) return(cut_short("budget_cap"))
   }
   if (model_name == "random_forest") {
     trained <- model_df$model[[1]]$num.trees
     seconds <- as.numeric(difftime(Sys.time(), fit_started, units = "secs"))
-    run$speed$random_forest <- list(seconds_per_tree = seconds / max(1, trained))
-    if (!is.null(cap) && trained >= cap && cap < requested) {
-      return(list(model_df = NULL, timed_out = TRUE))
-    }
+    if (score_only) run$speed$random_forest <- list(seconds_per_tree = seconds / max(1, trained))
+    if (!is.null(cap) && trained >= cap && cap < requested) return(cut_short("budget_cap"))
   }
-  list(model_df = model_df, timed_out = FALSE)
+  list(model_df = model_df, timed_out = FALSE, reason = NA_character_)
 }
 
 AUTO_FIT_CATBOOST_DEFAULT_ITERATIONS <- 100 # exp_catboost's formal default, for a fit given no iterations.
@@ -580,22 +809,46 @@ auto_fit_catboost_depth <- function(params) {
   if (is.null(params$depth)) AUTO_FIT_CATBOOST_DEFAULT_DEPTH else params$depth
 }
 
+# Seconds per CatBoost iteration grow about 1.43x per depth level (tam#41680 Phase 0 A: medians at depth
+# 4 to 10; individual fits 1.45 to 1.62 per level). An unmeasured depth is priced from the nearest
+# measured one: 1.5x per level deeper (median-unbiased; a CatBoost fit cannot be interrupted, so the
+# cap is what keeps it inside the limit), and 1/1.3 per level shallower (the real ratio was about 1.45,
+# so the discount stays on the slow side). The old 2x per level priced a fit 3 levels deeper 2.3x
+# too slow and cut fits that would have finished.
+AUTO_FIT_CATBOOST_DEEPER_FACTOR <- 1.5
+AUTO_FIT_CATBOOST_SHALLOWER_FACTOR <- 1.3
+
+#' Seconds per iteration of a CatBoost fit at `depth`, from the run's speeds by depth, or NULL when
+#' no CatBoost fit has been timed. Two measured depths equally near give the higher estimate.
+#' @param speed run$speed$catboost: list(by_depth = named numeric, depth -> seconds per iteration).
+#' @noRd
+auto_fit_catboost_seconds_per_iteration <- function(speed, depth) {
+  by_depth <- if (is.null(speed)) numeric(0) else speed$by_depth
+  if (length(by_depth) == 0) return(NULL)
+  gap <- depth - as.numeric(names(by_depth))
+  estimates <- ifelse(gap >= 0, by_depth * AUTO_FIT_CATBOOST_DEEPER_FACTOR^gap,
+                      by_depth / AUTO_FIT_CATBOOST_SHALLOWER_FACTOR^(-gap))
+  max(estimates[abs(gap) == min(abs(gap))])
+}
+
 #' The iteration count that fits in `left` seconds, or NULL when the requested count fits
-#' or no CatBoost fit has been timed yet. A deeper tree is assumed twice as slow per extra
-#' level, which overestimates (depth 10 measured about 5 times depth 6), so the cap errs
-#' toward stopping early rather than overrunning.
+#' or no CatBoost fit has been timed yet.
 #' @noRd
 auto_fit_catboost_iteration_cap <- function(run, params, left) {
-  speed <- run$speed$catboost
-  if (is.null(speed)) return(NULL)
+  per_iteration <- auto_fit_catboost_seconds_per_iteration(run$speed$catboost, auto_fit_catboost_depth(params))
+  if (is.null(per_iteration)) return(NULL)
   requested <- if (is.null(params$iterations)) AUTO_FIT_CATBOOST_DEFAULT_ITERATIONS else params$iterations
-  per_iteration <- speed$seconds_per_iteration * 2^max(0, auto_fit_catboost_depth(params) - speed$depth)
   cap <- floor(left / per_iteration)
   if (cap >= requested) NULL else max(1L, as.integer(cap))
 }
 
+# Margin of the Random Forest tree cap over the measured seconds per tree. That speed already includes
+# model setup and prediction (the whole fit over its trees); x2 cut a fit needing 10.6 s with 17.6 s
+# left at an accurately measured speed (tam#41680 Phase 0 A).
+AUTO_FIT_RANDOM_FOREST_CAP_SAFETY_FACTOR <- 1.25
+
 #' The tree count that fits in `left` seconds, or NULL when no baseline speed is known
-#' or the requested count fits. A safety factor leaves room for model setup and prediction.
+#' or the requested count fits. A safety factor leaves room for variation between fits.
 #' @noRd
 auto_fit_random_forest_tree_cap <- function(run, params, left) {
   speed <- run$speed$random_forest
@@ -603,7 +856,7 @@ auto_fit_random_forest_tree_cap <- function(run, params, left) {
     return(NULL)
   }
   requested <- if (is.null(params$ntree)) 200 else params$ntree
-  cap <- floor(left / (speed$seconds_per_tree * 2))
+  cap <- floor(left / (speed$seconds_per_tree * AUTO_FIT_RANDOM_FOREST_CAP_SAFETY_FACTOR))
   if (cap >= requested) NULL else max(1L, as.integer(cap))
 }
 
@@ -754,20 +1007,27 @@ auto_fit_evaluate_candidate <- function(run, model_name, params, feature_specs, 
   fold_models <- list() # Each fold's model, until the candidate's score says whether it could win.
   feature_state <- NULL
   error <- NA_character_
+  incomplete_reason <- NA_character_ # Why the folds stopped early (auto_fit_candidate_result).
   for (fold_plan in run$folds) {
-    if (auto_fit_should_stop(run$started, run$time_limit, run$cancel_callback)) break
+    if (auto_fit_should_stop(run$started, run$time_limit, run$cancel_callback)) {
+      incomplete_reason <- auto_fit_end_reason(run$cancel_callback)
+      break
+    }
     fit <- auto_fit_fold_fit(run$data, fold_plan)
     fold <- tryCatch({
       fit_run <- run
       fit_run$data <- fit$data
       budget_fit <- auto_fit_call_within_budget(fit_run, model_name, params, feature_specs, fit$split, seed)
-      if (budget_fit$timed_out) list(timed_out = TRUE) else {
+      if (budget_fit$timed_out) list(timed_out = TRUE, reason = budget_fit$reason) else {
         model_df <- budget_fit$model_df
         evaluation <- auto_fit_test_evaluation(model_df, run$metric)
         list(score = evaluation[[run$metric$column]][[1]], evaluation = evaluation, model_df = model_df)
       }
     }, error = function(e) list(error = conditionMessage(e)))
-    if (isTRUE(fold$timed_out)) break
+    if (isTRUE(fold$timed_out)) {
+      incomplete_reason <- fold$reason
+      break
+    }
     if (!is.null(fold$error)) {
       error <- fold$error
       break
@@ -778,6 +1038,27 @@ auto_fit_evaluate_candidate <- function(run, model_name, params, feature_specs, 
     fold_metrics[[length(fold_metrics) + 1L]] <- fold$evaluation
     fold_models[[length(fold_models) + 1L]] <- fold$model_df
   }
+  evaluated <- auto_fit_candidate_result(run, model_name, params, feature_specs, seed, candidate_index, kind,
+                                         scores, rounds, fold_metrics, fold_models, feature_state, error,
+                                         candidate_started, best_cv_score, incomplete_reason)
+  if (!is.null(run$progress_callback)) run$progress_callback(c(evaluated$row, list(trial = candidate_index - 1L)))
+  evaluated
+}
+
+#' A candidate's leaderboard row and recipe from the folds it finished. Also builds the row of a
+#' candidate whose worker process was killed or crashed (no fold, tam#41680): incomplete without an
+#' error, error with one.
+#' @param scores,rounds,fold_metrics,fold_models What each finished fold gave.
+#' @param feature_state The first fold's fitted feature state (NULL when no fold finished).
+#' @param error The error message, or NA.
+#' @param candidate_started When the candidate started, for elapsed_seconds.
+#' @param incomplete_reason Why an incomplete candidate stopped (AUTO_FIT_INCOMPLETE_REASONS); NA reads
+#'   as "time_limit". The row's incomplete_reason is NA unless the status is incomplete.
+#' @return list(row = one leaderboard row, recipe).
+#' @noRd
+auto_fit_candidate_result <- function(run, model_name, params, feature_specs, seed, candidate_index, kind,
+                                      scores, rounds, fold_metrics, fold_models, feature_state, error,
+                                      candidate_started, best_cv_score = NA_real_, incomplete_reason = NA_character_) {
   status <- if (!is.na(error)) {
     "error"
   } else if (length(scores) < length(run$folds)) {
@@ -799,7 +1080,9 @@ auto_fit_evaluate_candidate <- function(run, model_name, params, feature_specs, 
                     folds = length(scores),
                     elapsed_seconds = as.numeric(difftime(Sys.time(), candidate_started, units = "secs")),
                     finished_seconds = as.numeric(difftime(Sys.time(), run$started, units = "secs")),
-                    status = status, error = error, stringsAsFactors = FALSE)
+                    status = status, error = error,
+                    incomplete_reason = if (status != "incomplete") NA_character_ else if (is.na(incomplete_reason)) "time_limit" else incomplete_reason,
+                    stringsAsFactors = FALSE)
   row <- cbind(row, auto_fit_row_details(model_name, params, feature_specs, rounds))
   # The winner's CV mean +/- SD of every Model Metrics metric (PRD 12.1) needs each fold's full
   # evaluation. Only a candidate not worse than every earlier one can win, so only its folds pay
@@ -807,7 +1090,6 @@ auto_fit_evaluate_candidate <- function(run, model_name, params, feature_specs, 
   could_win <- status == "ok" && (is.na(best_cv_score) ||
     (if (run$metric$higher_is_better) cv_score >= best_cv_score else cv_score <= best_cv_score))
   recipe$cv_model_metrics <- if (could_win) auto_fit_fold_model_metrics(fold_models) else data.frame()
-  if (!is.null(run$progress_callback)) run$progress_callback(c(row, list(trial = candidate_index - 1L)))
   list(row = row, recipe = recipe)
 }
 
