@@ -148,29 +148,47 @@ live_sftp <- function() {
        hostKeys = paste(paste(keys$keyType, keys$key), collapse = ","))
 }
 
+# Runs func(s) in a new R process that has loaded only this package, and returns its value.
+# With the native libraries that earlier test files load into the testthat process, libcurl's SFTP client on Linux
+# segfaults and takes the whole test run with it (tam#41861). Which files run earlier changes with the Jenkins shards.
+# func must not use anything from this file: callr sends it without its environment.
+in_fresh_r <- function(func, s) {
+  callr::r(function(root, func, s) {
+    pkgload::load_all(root, quiet = TRUE)
+    func(s)
+  }, args = list(root = normalizePath(testthat::test_path("..", "..")), func = func, s = s), timeout = 300)
+}
+
 test_that("live: list, download, merge and search files", {
   s <- live_sftp()
-  items <- listItemsInSFTP(host = s$host, port = s$port, user = s$user, keyFile = s$keyFile, hostKeys = s$hostKeys, folder = s$dir)
-  expect_true(all(c("sales_2025.csv", "sales_2026.csv") %in% items$name))
-
-  df <- getCSVFileFromSFTP(fileName = exploratory:::sftp_join_path(s$dir, "sales_2025.csv"), host = s$host, port = s$port, user = s$user,
-                           keyFile = s$keyFile, hostKeys = s$hostKeys, delim = ",")
-  expect_equal(colnames(df), c("a", "b"))
-
-  merged <- searchAndGetCSVFilesFromSFTP(searchKeyword = "^sales_", host = s$host, port = s$port, user = s$user,
-                                         keyFile = s$keyFile, hostKeys = s$hostKeys, folder = s$dir, delim = ",")
-  expect_equal(colnames(merged), c("id", "a", "b"))
-  expect_setequal(unique(merged$id), c("sales_2025.csv", "sales_2026.csv"))
+  res <- in_fresh_r(function(s) {
+    conn <- list(host = s$host, port = s$port, user = s$user, keyFile = s$keyFile, hostKeys = s$hostKeys)
+    call <- function(f, ...) do.call(f, c(conn, list(...)))
+    list(
+      items = call(exploratory::listItemsInSFTP, folder = s$dir),
+      df = call(exploratory::getCSVFileFromSFTP, fileName = exploratory:::sftp_join_path(s$dir, "sales_2025.csv"), delim = ","),
+      merged = call(exploratory::searchAndGetCSVFilesFromSFTP, searchKeyword = "^sales_", folder = s$dir, delim = ",")
+    )
+  }, s)
+  expect_true(all(c("sales_2025.csv", "sales_2026.csv") %in% res$items$name))
+  expect_equal(colnames(res$df), c("a", "b"))
+  expect_equal(colnames(res$merged), c("id", "a", "b"))
+  expect_setequal(unique(res$merged$id), c("sales_2025.csv", "sales_2026.csv"))
 })
 
 test_that("live: a wrong host key and a missing file are reported", {
   s <- live_sftp()
-  wrongKey <- "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
-  expect_error(listItemsInSFTP(host = s$host, port = s$port, user = s$user, keyFile = s$keyFile, hostKeys = wrongKey, folder = s$dir),
-               "EXP-DATASRC-39")
-  expect_error(downloadDataFileFromSFTP(host = s$host, port = s$port, user = s$user, keyFile = s$keyFile, hostKeys = s$hostKeys,
-                                        filePath = exploratory:::sftp_join_path(s$dir, "no_such_file.csv")),
-               "EXP-DATASRC-40")
+  messages <- in_fresh_r(function(s) {
+    messageOf <- function(expr) tryCatch({ expr; "no error" }, error = conditionMessage)
+    wrongKey <- "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+    list(
+      wrongKey = messageOf(exploratory::listItemsInSFTP(host = s$host, port = s$port, user = s$user, keyFile = s$keyFile, hostKeys = wrongKey, folder = s$dir)),
+      missingFile = messageOf(exploratory::downloadDataFileFromSFTP(host = s$host, port = s$port, user = s$user, keyFile = s$keyFile, hostKeys = s$hostKeys,
+                                                                    filePath = exploratory:::sftp_join_path(s$dir, "no_such_file.csv")))
+    )
+  }, s)
+  expect_match(messages$wrongKey, "EXP-DATASRC-39", fixed = TRUE)
+  expect_match(messages$missingFile, "EXP-DATASRC-40", fixed = TRUE)
 })
 
 test_that("getSFTPHostKeys rejects a host that looks like an option", {
@@ -340,4 +358,71 @@ test_that("live: host keys are read with the OpenSSH commands of this machine wi
   )[["elapsed"]]
   expect_gt(nrow(keys), 0)
   expect_lt(elapsed, 8)
+})
+
+# tam#41861: RDS files on SFTP. The download is mocked to return the local fixture path, so no server is needed.
+rds_fixture <- function(obj) {
+  path <- tempfile(fileext = ".rds")
+  saveRDS(obj, path)
+  path
+}
+
+rds_typed_df <- function() {
+  data.frame(
+    f = factor(c("b", "a"), levels = c("b", "a")),
+    o = factor(c("low", "high"), levels = c("low", "high"), ordered = TRUE),
+    d = as.Date(c("2026-01-01", "2026-12-31")),
+    t = as.POSIXct(c("2026-01-01 10:00:00", "2026-12-31 23:59:59"), tz = "Asia/Tokyo"),
+    i = 1:2,
+    l = c(TRUE, NA),
+    `航空 会社 !"#$%&'()*+, -./:;<=>?@[]^_{|}~ 表` = c("001", "002"),
+    check.names = FALSE, stringsAsFactors = FALSE
+  )
+}
+
+test_that("getRDSFileFromSFTP returns the data frame with its column types", {
+  df <- rds_typed_df()
+  path <- rds_fixture(df)
+  testthat::local_mocked_bindings(downloadDataFileFromSFTP = function(..., filePath) path)
+  expect_identical(getRDSFileFromSFTP("/data/航空 会社.rds", host = "h"), df)
+})
+
+test_that("getRDSFileFromSFTP rejects an RDS that is not a data frame", {
+  path <- rds_fixture(list(a = 1))
+  testthat::local_mocked_bindings(downloadDataFileFromSFTP = function(..., filePath) path)
+  expect_error(getRDSFileFromSFTP("/data/model.rds", host = "h"), "EXP-DATASRC-43 :: \"/data/model.rds\"", fixed = TRUE)
+})
+
+test_that("getRDSFileFromSFTP reports a file that is not RDS", {
+  path <- tempfile(fileext = ".rds")
+  writeLines("a,b", path)
+  testthat::local_mocked_bindings(downloadDataFileFromSFTP = function(..., filePath) path)
+  expect_error(suppressWarnings(getRDSFileFromSFTP("/data/broken.rds", host = "h")), "EXP-DATASRC-13", fixed = TRUE)
+})
+
+test_that("getRDSFilesFromSFTP merges files with an id column and unions factor levels", {
+  paths <- c(`/a.rds` = rds_fixture(data.frame(f = factor("x"), n = 1L)), `/b.rds` = rds_fixture(data.frame(f = factor("y"), n = 2L)))
+  testthat::local_mocked_bindings(downloadDataFileFromSFTP = function(..., filePath) paths[[filePath]])
+  df <- getRDSFilesFromSFTP(c("/a.rds", "/b.rds"), host = "h")
+  expect_equal(df$id, c("a.rds", "b.rds"))
+  expect_equal(df$n, c(1L, 2L))
+  expect_equal(as.character(df$f), c("x", "y"))
+  preview <- getRDSFilesFromSFTP(c("/a.rds", "/b.rds"), host = "h", forPreview = TRUE)
+  expect_equal(preview$id, "a.rds")
+})
+
+test_that("getRDSFilesFromSFTP fails when one of the files is not a data frame", {
+  paths <- c(`/a.rds` = rds_fixture(data.frame(n = 1L)), `/b.rds` = rds_fixture(1:3))
+  testthat::local_mocked_bindings(downloadDataFileFromSFTP = function(..., filePath) paths[[filePath]])
+  expect_error(getRDSFilesFromSFTP(c("/a.rds", "/b.rds"), host = "h"), "EXP-DATASRC-43", fixed = TRUE)
+})
+
+test_that("searchAndGetRDSFilesFromSFTP reads only the matched files", {
+  paths <- c(`dir/a.rds` = rds_fixture(data.frame(n = 1L)))
+  testthat::local_mocked_bindings(
+    listItemsInSFTP = function(...) data.frame(name = c("a.rds", "a.csv"), isdir = FALSE, stringsAsFactors = FALSE),
+    downloadDataFileFromSFTP = function(..., filePath) paths[[filePath]]
+  )
+  df <- searchAndGetRDSFilesFromSFTP("\\.rds$", host = "h", folder = "dir")
+  expect_equal(df$id, "a.rds")
 })
