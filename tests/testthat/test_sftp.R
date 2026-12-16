@@ -148,29 +148,47 @@ live_sftp <- function() {
        hostKeys = paste(paste(keys$keyType, keys$key), collapse = ","))
 }
 
+# Runs func(s) in a new R process that has loaded only this package, and returns its value.
+# With the native libraries that earlier test files load into the testthat process, libcurl's SFTP client on Linux
+# segfaults and takes the whole test run with it (tam#41861). Which files run earlier changes with the Jenkins shards.
+# func must not use anything from this file: callr sends it without its environment.
+in_fresh_r <- function(func, s) {
+  callr::r(function(root, func, s) {
+    pkgload::load_all(root, quiet = TRUE)
+    func(s)
+  }, args = list(root = normalizePath(testthat::test_path("..", "..")), func = func, s = s), timeout = 300)
+}
+
 test_that("live: list, download, merge and search files", {
   s <- live_sftp()
-  items <- listItemsInSFTP(host = s$host, port = s$port, user = s$user, keyFile = s$keyFile, hostKeys = s$hostKeys, folder = s$dir)
-  expect_true(all(c("sales_2025.csv", "sales_2026.csv") %in% items$name))
-
-  df <- getCSVFileFromSFTP(fileName = exploratory:::sftp_join_path(s$dir, "sales_2025.csv"), host = s$host, port = s$port, user = s$user,
-                           keyFile = s$keyFile, hostKeys = s$hostKeys, delim = ",")
-  expect_equal(colnames(df), c("a", "b"))
-
-  merged <- searchAndGetCSVFilesFromSFTP(searchKeyword = "^sales_", host = s$host, port = s$port, user = s$user,
-                                         keyFile = s$keyFile, hostKeys = s$hostKeys, folder = s$dir, delim = ",")
-  expect_equal(colnames(merged), c("id", "a", "b"))
-  expect_setequal(unique(merged$id), c("sales_2025.csv", "sales_2026.csv"))
+  res <- in_fresh_r(function(s) {
+    conn <- list(host = s$host, port = s$port, user = s$user, keyFile = s$keyFile, hostKeys = s$hostKeys)
+    call <- function(f, ...) do.call(f, c(conn, list(...)))
+    list(
+      items = call(exploratory::listItemsInSFTP, folder = s$dir),
+      df = call(exploratory::getCSVFileFromSFTP, fileName = exploratory:::sftp_join_path(s$dir, "sales_2025.csv"), delim = ","),
+      merged = call(exploratory::searchAndGetCSVFilesFromSFTP, searchKeyword = "^sales_", folder = s$dir, delim = ",")
+    )
+  }, s)
+  expect_true(all(c("sales_2025.csv", "sales_2026.csv") %in% res$items$name))
+  expect_equal(colnames(res$df), c("a", "b"))
+  expect_equal(colnames(res$merged), c("id", "a", "b"))
+  expect_setequal(unique(res$merged$id), c("sales_2025.csv", "sales_2026.csv"))
 })
 
 test_that("live: a wrong host key and a missing file are reported", {
   s <- live_sftp()
-  wrongKey <- "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
-  expect_error(listItemsInSFTP(host = s$host, port = s$port, user = s$user, keyFile = s$keyFile, hostKeys = wrongKey, folder = s$dir),
-               "EXP-DATASRC-39")
-  expect_error(downloadDataFileFromSFTP(host = s$host, port = s$port, user = s$user, keyFile = s$keyFile, hostKeys = s$hostKeys,
-                                        filePath = exploratory:::sftp_join_path(s$dir, "no_such_file.csv")),
-               "EXP-DATASRC-40")
+  messages <- in_fresh_r(function(s) {
+    messageOf <- function(expr) tryCatch({ expr; "no error" }, error = conditionMessage)
+    wrongKey <- "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+    list(
+      wrongKey = messageOf(exploratory::listItemsInSFTP(host = s$host, port = s$port, user = s$user, keyFile = s$keyFile, hostKeys = wrongKey, folder = s$dir)),
+      missingFile = messageOf(exploratory::downloadDataFileFromSFTP(host = s$host, port = s$port, user = s$user, keyFile = s$keyFile, hostKeys = s$hostKeys,
+                                                                    filePath = exploratory:::sftp_join_path(s$dir, "no_such_file.csv")))
+    )
+  }, s)
+  expect_match(messages$wrongKey, "EXP-DATASRC-39", fixed = TRUE)
+  expect_match(messages$missingFile, "EXP-DATASRC-40", fixed = TRUE)
 })
 
 test_that("getSFTPHostKeys rejects a host that looks like an option", {
