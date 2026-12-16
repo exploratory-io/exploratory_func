@@ -543,6 +543,39 @@ searchAndGetParquetFilesFromSFTP <- function(searchKeyword, host, port = SFTP_DE
                           passphrase = passphrase, hostKeys = hostKeys, forPreview = forPreview, col_select = col_select, skip_nul = skip_nul)
 }
 
+#'API that imports an RDS file from SFTP. The file must contain a data frame, and its column types are kept as is.
+#'@export
+getRDSFileFromSFTP <- function(fileName, host, port = SFTP_DEFAULT_PORT, user = "", password = "", keyFile = "", passphrase = "", hostKeys = "") {
+  filePath <- downloadDataFileFromSFTP(host = host, port = port, user = user, password = password, keyFile = keyFile,
+                                       passphrase = passphrase, hostKeys = hostKeys, filePath = fileName)
+  # Errors name the file on the server, not the downloaded temporary file.
+  obj <- tryCatch(readRDS(filePath), error = function(e) {
+    stop(paste0('EXP-DATASRC-13 :: ', jsonlite::toJSON(c(fileName, conditionMessage(e))), ' :: Failed to import file.'))
+  })
+  if (!is.data.frame(obj)) {
+    stop(paste0('EXP-DATASRC-43 :: ', jsonlite::toJSON(fileName, auto_unbox = TRUE), ' :: The RDS file does not contain a data frame.'))
+  }
+  obj
+}
+
+#'API that imports multiple RDS files from SFTP and merge them.
+#'@export
+getRDSFilesFromSFTP <- function(files, host, port = SFTP_DEFAULT_PORT, user = "", password = "", keyFile = "", passphrase = "", hostKeys = "",
+                                forPreview = FALSE) {
+  sftp_read_and_merge_files(files, forPreview, exploratory::getRDSFileFromSFTP,
+                            host = host, port = port, user = user, password = password, keyFile = keyFile,
+                            passphrase = passphrase, hostKeys = hostKeys)
+}
+
+#'API that searches RDS files in an SFTP folder, then imports and merges them.
+#'@export
+searchAndGetRDSFilesFromSFTP <- function(searchKeyword, host, port = SFTP_DEFAULT_PORT, user = "", password = "", keyFile = "", passphrase = "", hostKeys = "",
+                                         folder = "", forPreview = FALSE) {
+  files <- sftp_search_files(searchKeyword, host, port, user, password, keyFile, passphrase, hostKeys, folder)
+  getRDSFilesFromSFTP(files = files, host = host, port = port, user = user, password = password, keyFile = keyFile,
+                      passphrase = passphrase, hostKeys = hostKeys, forPreview = forPreview)
+}
+
 #'API that imports an Excel file from SFTP.
 #'@export
 getExcelFileFromSFTP <- function(fileName, host, port = SFTP_DEFAULT_PORT, user = "", password = "", keyFile = "", passphrase = "", hostKeys = "",

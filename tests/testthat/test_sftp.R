@@ -341,3 +341,70 @@ test_that("live: host keys are read with the OpenSSH commands of this machine wi
   expect_gt(nrow(keys), 0)
   expect_lt(elapsed, 8)
 })
+
+# tam#41861: RDS files on SFTP. The download is mocked to return the local fixture path, so no server is needed.
+rds_fixture <- function(obj) {
+  path <- tempfile(fileext = ".rds")
+  saveRDS(obj, path)
+  path
+}
+
+rds_typed_df <- function() {
+  data.frame(
+    f = factor(c("b", "a"), levels = c("b", "a")),
+    o = factor(c("low", "high"), levels = c("low", "high"), ordered = TRUE),
+    d = as.Date(c("2026-01-01", "2026-12-31")),
+    t = as.POSIXct(c("2026-01-01 10:00:00", "2026-12-31 23:59:59"), tz = "Asia/Tokyo"),
+    i = 1:2,
+    l = c(TRUE, NA),
+    `航空 会社 !"#$%&'()*+, -./:;<=>?@[]^_{|}~ 表` = c("001", "002"),
+    check.names = FALSE, stringsAsFactors = FALSE
+  )
+}
+
+test_that("getRDSFileFromSFTP returns the data frame with its column types", {
+  df <- rds_typed_df()
+  path <- rds_fixture(df)
+  testthat::local_mocked_bindings(downloadDataFileFromSFTP = function(..., filePath) path)
+  expect_identical(getRDSFileFromSFTP("/data/航空 会社.rds", host = "h"), df)
+})
+
+test_that("getRDSFileFromSFTP rejects an RDS that is not a data frame", {
+  path <- rds_fixture(list(a = 1))
+  testthat::local_mocked_bindings(downloadDataFileFromSFTP = function(..., filePath) path)
+  expect_error(getRDSFileFromSFTP("/data/model.rds", host = "h"), "EXP-DATASRC-43 :: \"/data/model.rds\"", fixed = TRUE)
+})
+
+test_that("getRDSFileFromSFTP reports a file that is not RDS", {
+  path <- tempfile(fileext = ".rds")
+  writeLines("a,b", path)
+  testthat::local_mocked_bindings(downloadDataFileFromSFTP = function(..., filePath) path)
+  expect_error(suppressWarnings(getRDSFileFromSFTP("/data/broken.rds", host = "h")), "EXP-DATASRC-13", fixed = TRUE)
+})
+
+test_that("getRDSFilesFromSFTP merges files with an id column and unions factor levels", {
+  paths <- c(`/a.rds` = rds_fixture(data.frame(f = factor("x"), n = 1L)), `/b.rds` = rds_fixture(data.frame(f = factor("y"), n = 2L)))
+  testthat::local_mocked_bindings(downloadDataFileFromSFTP = function(..., filePath) paths[[filePath]])
+  df <- getRDSFilesFromSFTP(c("/a.rds", "/b.rds"), host = "h")
+  expect_equal(df$id, c("a.rds", "b.rds"))
+  expect_equal(df$n, c(1L, 2L))
+  expect_equal(as.character(df$f), c("x", "y"))
+  preview <- getRDSFilesFromSFTP(c("/a.rds", "/b.rds"), host = "h", forPreview = TRUE)
+  expect_equal(preview$id, "a.rds")
+})
+
+test_that("getRDSFilesFromSFTP fails when one of the files is not a data frame", {
+  paths <- c(`/a.rds` = rds_fixture(data.frame(n = 1L)), `/b.rds` = rds_fixture(1:3))
+  testthat::local_mocked_bindings(downloadDataFileFromSFTP = function(..., filePath) paths[[filePath]])
+  expect_error(getRDSFilesFromSFTP(c("/a.rds", "/b.rds"), host = "h"), "EXP-DATASRC-43", fixed = TRUE)
+})
+
+test_that("searchAndGetRDSFilesFromSFTP reads only the matched files", {
+  paths <- c(`dir/a.rds` = rds_fixture(data.frame(n = 1L)))
+  testthat::local_mocked_bindings(
+    listItemsInSFTP = function(...) data.frame(name = c("a.rds", "a.csv"), isdir = FALSE, stringsAsFactors = FALSE),
+    downloadDataFileFromSFTP = function(..., filePath) paths[[filePath]]
+  )
+  df <- searchAndGetRDSFilesFromSFTP("\\.rds$", host = "h", folder = "dir")
+  expect_equal(df$id, "a.rds")
+})
