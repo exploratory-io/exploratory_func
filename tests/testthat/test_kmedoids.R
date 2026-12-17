@@ -1030,7 +1030,18 @@ test_that('numeric-only output is identical to the pre-ordinal implementation ap
       # widths by ~1e-9 relative, hence 1e-8 here rather than the 1e-10 used for the matrices.
       expect_identical(lapply(as.data.frame(actual)[kept], class), lapply(as.data.frame(before), class),
         info = paste(mode, type))
-      expect_equal(as.data.frame(actual)[kept], as.data.frame(before), tolerance = 1e-8,
+      actual_kept <- as.data.frame(actual)[kept]
+      before_kept <- as.data.frame(before)
+      # The fixture's 'const' column has zero variance, so in raw mode its total and
+      # within-cluster sums of squares in the ANOVA are floating-point noise. Its F and p
+      # therefore vary by BLAS (openblas 0.3.26 in the R Docker image: F 1.0277, p 0.3604;
+      # macOS ARM golden: F 1.0, p 0.3704), and even eta_squared depends on that noise.
+      # Leave the whole 'const' row out of this one comparison; everything else stays at 1e-8.
+      if (identical(mode, 'raw') && identical(type, 'variable_importance')) {
+        actual_kept <- actual_kept[actual_kept$variable != 'const', , drop = FALSE]
+        before_kept <- before_kept[before_kept$variable != 'const', , drop = FALSE]
+      }
+      expect_equal(actual_kept, before_kept, tolerance = 1e-8,
         info = paste(mode, type))
     }
     # Numeric-only rows: the new columns exist but are inert.
