@@ -136,7 +136,7 @@ test_that("sftp_create_handle refuses a connection without host keys", {
 
 # Live tests against a real SFTP server. Set these environment variables to run them:
 #   EXP_TEST_SFTP_HOST, EXP_TEST_SFTP_PORT, EXP_TEST_SFTP_USER, EXP_TEST_SFTP_KEYFILE,
-#   EXP_TEST_SFTP_DIR (a folder that has sales_2025.csv and sales_2026.csv with columns a,b).
+#   EXP_TEST_SFTP_DIR (a folder that has sales_2025.csv and sales_2026.csv with columns a,b, and the rds folder described below).
 live_sftp <- function() {
   skip_if_not(nzchar(Sys.getenv("EXP_TEST_SFTP_HOST")), "EXP_TEST_SFTP_HOST is not set")
   skip_if_not("sftp" %in% curl::curl_version()$protocols, "curl does not support sftp")
@@ -189,6 +189,62 @@ test_that("live: a wrong host key and a missing file are reported", {
   }, s)
   expect_match(messages$wrongKey, "EXP-DATASRC-39", fixed = TRUE)
   expect_match(messages$missingFile, "EXP-DATASRC-40", fixed = TRUE)
+})
+
+# The rds folder of EXP_TEST_SFTP_DIR has:
+#   sales_2025.rds, sales_2026.rds - data frames with region (factor, levels west/east and north/west), date (Date),
+#                                    updated (POSIXct, Asia/Tokyo, 10:30) and a numeric column with a Japanese name.
+#   not_a_data_frame.rds           - a list.
+test_that("live: an RDS file is imported with its column types", {
+  s <- live_sftp()
+  df <- in_fresh_r(function(s) {
+    exploratory::getRDSFileFromSFTP(exploratory:::sftp_join_path(s$dir, "rds/sales_2025.rds"),
+                                    host = s$host, port = s$port, user = s$user, keyFile = s$keyFile, hostKeys = s$hostKeys)
+  }, s)
+  dates <- c("2025-01-15", "2025-02-15")
+  expected <- data.frame(
+    region = factor(c("east", "west"), levels = c("west", "east")),
+    date = as.Date(dates),
+    updated = as.POSIXct(paste(dates, "10:30:00"), tz = "Asia/Tokyo"),
+    `売上` = c(100, 200),
+    check.names = FALSE
+  )
+  expect_identical(df, expected)
+})
+
+test_that("live: RDS files are merged, from a file list and from a search", {
+  s <- live_sftp()
+  res <- in_fresh_r(function(s) {
+    conn <- list(host = s$host, port = s$port, user = s$user, keyFile = s$keyFile, hostKeys = s$hostKeys)
+    folder <- exploratory:::sftp_join_path(s$dir, "rds")
+    files <- exploratory:::sftp_join_path(folder, "sales_2025.rds")
+    files <- c(files, exploratory:::sftp_join_path(folder, "sales_2026.rds"))
+    list(
+      merged = do.call(exploratory::getRDSFilesFromSFTP, c(conn, list(files = files))),
+      searched = do.call(exploratory::searchAndGetRDSFilesFromSFTP, c(conn, list(searchKeyword = "^sales_", folder = folder)))
+    )
+  }, s)
+  for (df in res) {
+    df <- df[order(df$date), ]
+    expect_equal(df$id, rep(c("sales_2025.rds", "sales_2026.rds"), each = 2))
+    expect_equal(as.character(df$region), c("east", "west", "west", "north"))
+    expect_setequal(levels(df$region), c("west", "east", "north"))
+    expect_s3_class(df$date, "Date")
+    expect_s3_class(df$updated, "POSIXct")
+    expect_equal(df[["売上"]], c(100, 200, 300, 400))
+  }
+})
+
+test_that("live: an RDS file that does not contain a data frame is rejected", {
+  s <- live_sftp()
+  message <- in_fresh_r(function(s) {
+    tryCatch({
+      exploratory::getRDSFileFromSFTP(exploratory:::sftp_join_path(s$dir, "rds/not_a_data_frame.rds"),
+                                      host = s$host, port = s$port, user = s$user, keyFile = s$keyFile, hostKeys = s$hostKeys)
+      "no error"
+    }, error = conditionMessage)
+  }, s)
+  expect_match(message, "EXP-DATASRC-43", fixed = TRUE)
 })
 
 test_that("getSFTPHostKeys rejects a host that looks like an option", {
