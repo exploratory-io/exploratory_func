@@ -204,6 +204,10 @@ test_that("only a multiclass target sets the early-stopping metric, in the fits 
   }
   expect_identical(stopping_metric("xgboost", "multiclass"), "mlogloss")
   expect_identical(stopping_metric("lightgbm", "multiclass"), "multi_logloss")
+  expect_identical(auto_fit_model_args("xgboost", list(eval_metric_multiclass = "merror"), NULL, NULL, 1, 100,
+                                       target_type = "multiclass")$eval_metric_multiclass, "merror")
+  expect_identical(auto_fit_model_args("lightgbm", list(eval_metric_multiclass = "multi_error"), NULL, NULL, 1, 100,
+                                       target_type = "multiclass")$eval_metric_multiclass, "multi_error")
   for (model_name in c("catboost", "random_forest")) expect_null(stopping_metric(model_name, "multiclass"))
   for (kind in list("binary", "regression", NULL)) expect_null(stopping_metric("xgboost", kind))
   for (kind in c("multiclass", "binary")) {

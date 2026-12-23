@@ -713,7 +713,8 @@ auto_fit_model_args <- function(model_name, params, feature_state, split, seed, 
     args$watchlist_rate <- 0.1
     args$od_wait <- AUTO_FIT_EARLY_STOPPING_ROUNDS
   }
-  if (identical(target_type, "multiclass") && model_name %in% names(AUTO_FIT_MULTICLASS_STOPPING_METRICS)) {
+  if (identical(target_type, "multiclass") && model_name %in% names(AUTO_FIT_MULTICLASS_STOPPING_METRICS) &&
+      is.null(args$eval_metric_multiclass)) {
     args$eval_metric_multiclass <- AUTO_FIT_MULTICLASS_STOPPING_METRICS[[model_name]]
   }
   if (!is.null(threads) && model_name %in% names(AUTO_FIT_THREAD_ARGS)) {
