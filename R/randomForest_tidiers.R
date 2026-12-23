@@ -4729,8 +4729,15 @@ prediction_probability_matrix <- function(prediction_df, expected_rows) {
   prefix <- "predicted_probability_"
   columns <- grep(paste0("^", prefix), names(prediction_df), value = TRUE)
   columns <- columns[columns != "predicted_probability"]
-  if (length(columns) == 0 || nrow(prediction_df) != expected_rows) return(NULL)
+  if (length(columns) == 0) return(NULL)
   probabilities <- as.matrix(prediction_df[, columns, drop = FALSE])
+  # prediction(data = "test") restores rows that were removed because their
+  # predictors contain unknown categories. Those rows have no probabilities,
+  # while the model's stored test actuals do not include them. Drop them before
+  # comparing row counts so valid test rows can still be scored.
+  valid_rows <- rowSums(!is.na(probabilities)) > 0L
+  if (sum(valid_rows) != expected_rows) return(NULL)
+  probabilities <- probabilities[valid_rows, , drop = FALSE]
   colnames(probabilities) <- substring(columns, nchar(prefix) + 1L)
   probabilities
 }

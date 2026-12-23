@@ -316,3 +316,30 @@ test_that("the Test row of a multiclass xgboost evaluation has the Macro AUCs au
   expect_equal(test_row$macro_roc_auc, unname(aucs[["roc_auc"]]))
   expect_equal(test_row$macro_pr_auc, unname(aucs[["pr_auc"]]))
 })
+
+test_that("multiclass Test AUCs ignore test-only categorical rows", {
+  set.seed(11)
+  n <- 240
+  x1 <- rnorm(n)
+  x2 <- sample(c("a", "b"), n, replace = TRUE)
+  x2[[1]] <- "test-only"
+  y <- ifelse(x1 > 0.6, "B", ifelse(x1 < -0.6, "C", "A"))
+  d <- tibble::tibble(
+    y = y,
+    x1 = x1,
+    x2 = factor(x2, levels = c("a", "b", "test-only"))
+  )
+
+  model_df <- suppressWarnings(d %>% exp_xgboost(
+    y, x1, x2, test_rate = 0.3, seed = 8, nrounds = 3
+  ))
+  evaluation <- suppressWarnings(rf_evaluation_training_and_test(model_df, report_metrics = TRUE))
+  test_row <- evaluation[evaluation$is_test_data %in% TRUE, ]
+  test_prediction <- suppressWarnings(model_df %>% prediction(data = "test"))
+  probability_columns <- grep("^predicted_probability_", names(test_prediction), value = TRUE)
+  valid_rows <- rowSums(!is.na(test_prediction[, probability_columns, drop = FALSE])) > 0L
+
+  expect_gt(sum(!valid_rows), 0L)
+  expect_false(is.na(test_row$macro_roc_auc))
+  expect_false(is.na(test_row$macro_pr_auc))
+})
