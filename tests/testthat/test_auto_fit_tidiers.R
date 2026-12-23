@@ -80,9 +80,9 @@ TIDIER_RESULTS <- local({
   results
 })
 
-RUN_METRIC_LABELS <- c(numeric = "RMSE", logical = "AUC", multiclass = "Accuracy")
+RUN_METRIC_LABELS <- c(numeric = "RMSE", logical = "AUC", multiclass = "Macro AUC")
 # The same metrics as the Model Metrics table names them (winner_metrics rows).
-RUN_MODEL_METRIC_LABELS <- c(numeric = "RMSE", logical = "ROC AUC", multiclass = "Accuracy Rate")
+RUN_MODEL_METRIC_LABELS <- c(numeric = "RMSE", logical = "ROC AUC", multiclass = "Macro ROC AUC")
 
 expect_report_columns <- function(x, type, ...) {
   pretty <- tidy_auto_fit(x, type = type, pretty.name = TRUE, ...)
@@ -525,7 +525,7 @@ model_metric_names <- function(x) {
 }
 
 test_that("winner_metrics: every Model Metrics metric, run's metric first, CV mean and sd next to the test value", {
-  run_raw <- c(numeric = "root_mean_square_error", logical = "roc_auc", multiclass = "accuracy_rate")
+  run_raw <- c(numeric = "root_mean_square_error", logical = "roc_auc", multiclass = "macro_roc_auc")
   for (target_type in names(TIDIER_RESULTS)) {
     x <- TIDIER_RESULTS[[target_type]]
     out <- expect_report_columns(x, "winner_metrics")
@@ -633,7 +633,7 @@ MODEL_METRICS_COLUMNS <- list(
   multiclass = c("Data Type", "Micro-Averaged F Score", "Macro-Averaged F Score", "Accuracy Rate", "Misclass. Rate", "Rows",
                  "Balanced Accuracy", "Macro ROC AUC", "Macro PR AUC")
 )
-MODEL_METRICS_RUN_COLUMN <- c(numeric = "RMSE", logical = "ROC AUC", multiclass = "Accuracy Rate")
+MODEL_METRICS_RUN_COLUMN <- c(numeric = "RMSE", logical = "ROC AUC", multiclass = "Macro ROC AUC")
 
 test_that("winner_model_metrics: a Training row and a Test row, a column per metric, as the model analytics' Model Metrics", {
   for (target_type in names(TIDIER_RESULTS)) {

@@ -160,6 +160,64 @@ test_that("every metric offered for a target type runs end to end and ranks the 
   }
 })
 
+test_that("auto is rmse, auc and macro_auc per target type", {
+  resolved <- vapply(c("regression", "binary", "multiclass"), function(kind) {
+    auto_fit_resolve_metric(auto_fit_metric_data(kind)$y, "auto")$name
+  }, character(1))
+  expect_identical(resolved, c(regression = "rmse", binary = "auc", multiclass = "macro_auc"))
+})
+
+test_that("a text target with two categories runs on the default metric with every model", {
+  dat <- auto_fit_metric_data("binary")
+  dat$y <- ifelse(dat$y, "yes", "no") # Text, so multiclass for Auto Fit, though it has two classes.
+  result <- auto_fit_metric_run(dat, "y", c("x1", "x2", "x3"), cv_folds = 3, trials_per_model = 0,
+                         automatic_features = character(0), feature_selection = "none", time_limit = 120, seed = 3)
+  lb <- result$leaderboard
+  expect_setequal(lb$model, AUTO_FIT_MODELS)
+  expect_true(all(lb$status == "ok"), info = paste(unique(lb$error), collapse = "; "))
+  expect_true(all(lb$metric == "macro_auc"))
+  expect_true(all(is.finite(lb$cv_score)))
+  expect_true(is.finite(result$winner$score))
+})
+
+test_that("early stopping of a multiclass target watches the log loss in every booster", {
+  dat <- auto_fit_metric_data("multiclass", n = 400)
+  dat$.row_id <- seq_len(nrow(dat))
+  split <- list(method = "row_ids", test_row_ids = 1:80)
+  params <- list(xgboost = list(nrounds = 1000, eta = 0.05), lightgbm = list(nrounds = 1000, learning_rate = 0.05),
+                 catboost = list(iterations = 1000, learning_rate = 0.05))
+  for (model_name in names(params)) {
+    model_df <- suppressWarnings(auto_fit_call_model(dat, "y", c("x1", "x2", "x3"), model_name,
+                                                     params[[model_name]], NULL, split, 1, nrow(dat)))
+    log <- as.data.frame(model_df$model[[1]]$evaluation_log)
+    column <- grep("^validation_.*(logloss|multiclass)", names(log), value = TRUE, ignore.case = TRUE)
+    expect_length(column, 1)
+    expect_false(any(grepl("error", names(log))), info = model_name)
+    expect_lt(nrow(log), 1000) # Early stopping fired.
+    expect_equal(auto_fit_model_rounds(model_df), which.min(log[[column]]), info = model_name)
+  }
+})
+
+test_that("only a multiclass target sets the early-stopping metric, in the fits and in the recipe", {
+  stopping_metric <- function(model_name, kind) {
+    auto_fit_model_args(model_name, list(), NULL, NULL, 1, 100, target_type = kind)$eval_metric_multiclass
+  }
+  expect_identical(stopping_metric("xgboost", "multiclass"), "mlogloss")
+  expect_identical(stopping_metric("lightgbm", "multiclass"), "multi_logloss")
+  for (model_name in c("catboost", "random_forest")) expect_null(stopping_metric(model_name, "multiclass"))
+  for (kind in list("binary", "regression", NULL)) expect_null(stopping_metric("xgboost", kind))
+  for (kind in c("multiclass", "binary")) {
+    result <- auto_fit_metric_run(auto_fit_metric_data(kind), "y", c("x1", "x2", "x3"), models = "lightgbm", cv_folds = 3,
+                           trials_per_model = 0, automatic_features = character(0), feature_selection = "none",
+                           time_limit = 120, seed = 3)
+    args <- jsonlite::fromJSON(auto_fit_recipe_args(result, 1), simplifyVector = FALSE)$args
+    expect_identical(args$eval_metric_multiclass, if (kind == "multiclass") "multi_logloss" else NULL, info = kind)
+    result$settings$target_type <- NULL # A result made before the target type was kept.
+    old <- jsonlite::fromJSON(auto_fit_recipe_args(result, 1), simplifyVector = FALSE)$args
+    expect_null(old$eval_metric_multiclass, info = kind)
+  }
+})
+
 # ---- F1 of a fold that predicts no positive row (tam#41427 binary_f1_two_models) ----
 
 # An evaluation row like rf_evaluation_training_and_test gives for a binary model.

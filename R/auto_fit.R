@@ -46,7 +46,9 @@ AUTO_FIT_REPORT_ONLY_COLUMNS <- c("mean_absolute_error", "mean_error", "pr_auc",
                                   "balanced_accuracy", "specificity", "macro_roc_auc", "macro_pr_auc")
 # The report_metrics evaluation names these differently from the default one; the default name is kept.
 AUTO_FIT_REPORT_RENAMES <- c(roc_auc = "auc")
-AUTO_FIT_DEFAULT_METRICS <- c(regression = "rmse", binary = "auc", multiclass = "accuracy")
+# Multiclass is macro AUC, not accuracy: like the binary AUC it ranks by the predicted probabilities, and
+# a candidate that only predicts the largest class scores 0.5 instead of that class's share.
+AUTO_FIT_DEFAULT_METRICS <- c(regression = "rmse", binary = "auc", multiclass = "macro_auc")
 
 #' Run a reproducible Auto Fit search over the existing tree models
 #'
@@ -186,7 +188,7 @@ exp_auto_fit <- function(df,
     winner <- auto_fit_evaluate_holdout(prepared, target_col, predictor_cols, winner_recipe,
                                         holdout_ids, metric, max_nrow)
   }
-  settings <- list(target = unname(target_col), predictors = unname(predictor_cols), models = models,
+  settings <- list(target = unname(target_col), target_type = auto_fit_target_type(prepared[[target_col]]), predictors = unname(predictor_cols), models = models,
                    metric = metric$name, test_rate = test_rate, test_split_type = test_split_type,
                    unavailable_models = unavailable_models,
                    group_col = group_col, split_col = split_col, order_col = order_col, cv_folds = length(folds),
@@ -683,6 +685,12 @@ auto_fit_model_function <- function(model_name) {
          catboost = exp_catboost, random_forest = calc_feature_imp)
 }
 
+# The metric early stopping watches for a multiclass target. The formal defaults of exp_xgboost and
+# exp_lightgbm are the misclassification rate, which stays flat while the predicted probabilities still
+# improve, so 20 rounds of patience could end the training after a tree or two. exp_catboost's default,
+# MultiClass, is already the log loss.
+AUTO_FIT_MULTICLASS_STOPPING_METRICS <- c(xgboost = "mlogloss", lightgbm = "multi_logloss")
+
 # Each booster's own thread count argument (exp_catboost, exp_xgboost, exp_lightgbm). ranger takes its
 # thread count from the option exploratory.num.threads instead (exploratory_num_threads).
 AUTO_FIT_THREAD_ARGS <- c(xgboost = "nthread", lightgbm = "num_threads", catboost = "thread_count")
@@ -690,8 +698,9 @@ AUTO_FIT_THREAD_ARGS <- c(xgboost = "nthread", lightgbm = "num_threads", catboos
 #' The arguments of one model fit.
 #' @param threads NULL, or the thread count of a search fit (run$threads_per_trial). NULL leaves the
 #'   library's default. Random Forest's goes through the option instead (auto_fit_call_model).
+#' @param target_type NULL, or the auto_fit_target_type of the target: only a multiclass one sets the early-stopping metric.
 #' @noRd
-auto_fit_model_args <- function(model_name, params, feature_state, split, seed, max_nrow, threads = NULL) {
+auto_fit_model_args <- function(model_name, params, feature_state, split, seed, max_nrow, threads = NULL, target_type = NULL) {
   if (is.list(split)) split[[DATE_PART_NAMES_SPLIT_FIELD]] <- DATE_PART_NAMES_SHORT # Short date part names (tam#41427).
   # max_nrow: Auto Fit's own, which the data was already sampled to. The model's default
   # (50000) would sample the prepared rows again.
@@ -704,6 +713,9 @@ auto_fit_model_args <- function(model_name, params, feature_state, split, seed, 
     args$watchlist_rate <- 0.1
     args$od_wait <- AUTO_FIT_EARLY_STOPPING_ROUNDS
   }
+  if (identical(target_type, "multiclass") && model_name %in% names(AUTO_FIT_MULTICLASS_STOPPING_METRICS)) {
+    args$eval_metric_multiclass <- AUTO_FIT_MULTICLASS_STOPPING_METRICS[[model_name]]
+  }
   if (!is.null(threads) && model_name %in% names(AUTO_FIT_THREAD_ARGS)) {
     args[[AUTO_FIT_THREAD_ARGS[[model_name]]]] <- threads
   }
@@ -713,7 +725,8 @@ auto_fit_model_args <- function(model_name, params, feature_state, split, seed, 
 auto_fit_call_model <- function(data, target_col, predictor_cols, model_name, params,
                                 feature_specs, split, seed, max_nrow, score_only = TRUE, threads = NULL) {
   fn <- auto_fit_model_function(model_name)
-  args <- auto_fit_model_args(model_name, params, feature_specs, split, seed, max_nrow, threads = threads)
+  args <- auto_fit_model_args(model_name, params, feature_specs, split, seed, max_nrow, threads = threads,
+                              target_type = auto_fit_target_type(data[[target_col]]))
   if (!is.null(threads) && model_name == "random_forest") {
     # calc_feature_imp reads ranger's thread count from this option (exploratory_num_threads).
     old_options <- options(exploratory.num.threads = threads)
