@@ -300,3 +300,19 @@ test_that("an f1 run on rare positives ranks every candidate with a finite SD", 
   expect_true(all(is.finite(lb$cv_sd)))
   expect_true(all(lb$cv_score >= 0 & lb$cv_score <= 1))
 })
+
+test_that("the Test row of a multiclass xgboost evaluation has the Macro AUCs auto fit scores (tam#42052)", {
+  set.seed(1)
+  n <- 600
+  x1 <- rnorm(n); x2 <- rnorm(n)
+  z <- 0.8 * x1 - 0.6 * x2
+  d <- tibble::tibble(cls = ifelse(z > 0.6, "B", ifelse(z < -0.8, "C", "A")), f1 = x1, f2 = x2)
+  model_df <- suppressWarnings(d %>% exp_xgboost(cls, f1, f2, test_rate = 0.2, nrounds = 10))
+  evaluation <- suppressWarnings(rf_evaluation_training_and_test(model_df, report_metrics = TRUE))
+  test_row <- evaluation[evaluation$is_test_data %in% TRUE, ]
+  test_prediction <- suppressWarnings(model_df %>% prediction(data = "test"))
+  aucs <- auto_fit_macro_aucs(test_prediction$cls, test_prediction)
+  expect_false(is.na(test_row$macro_roc_auc))
+  expect_equal(test_row$macro_roc_auc, unname(aucs[["roc_auc"]]))
+  expect_equal(test_row$macro_pr_auc, unname(aucs[["pr_auc"]]))
+})

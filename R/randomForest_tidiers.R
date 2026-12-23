@@ -1573,7 +1573,10 @@ rf_evaluation_training_and_test <- function(data, type = "evaluation", pretty.na
                         model_object$class_levels
                       )
                     } else {
-                      NULL
+                      # The other models (xgboost, lightgbm, catboost) carry the per-class
+                      # test probabilities in the test prediction (predicted_probability_<class>),
+                      # the columns Auto Fit scores its macro_auc from, so the Test row agrees.
+                      prediction_probability_matrix(test_pred_ret, length(actual))
                     }
                   }, error = function(e) NULL)
                   auc_by_class <- multiclass_auc_by_class(actual, test_probability)
@@ -4714,4 +4717,20 @@ glance.Boruta_exploratory <- function(x, pretty.name = FALSE, ...) {
     res <- res %>% dplyr::rename(Iterations = iterations, `Time Taken (Second)` = time_taken, `P Value Threshold` = p_value)
   }
   res
+}
+
+
+#' The per-class probability matrix of a prediction result (predicted_probability_<class> columns).
+#' @param prediction_df prediction(data = "test") of a multiclass model.
+#' @param expected_rows the number of rows it must have (the test actuals); NULL when it does not match.
+#' @return A matrix with one column per class, or NULL when there is none.
+#' @noRd
+prediction_probability_matrix <- function(prediction_df, expected_rows) {
+  prefix <- "predicted_probability_"
+  columns <- grep(paste0("^", prefix), names(prediction_df), value = TRUE)
+  columns <- columns[columns != "predicted_probability"]
+  if (length(columns) == 0 || nrow(prediction_df) != expected_rows) return(NULL)
+  probabilities <- as.matrix(prediction_df[, columns, drop = FALSE])
+  colnames(probabilities) <- substring(columns, nchar(prefix) + 1L)
+  probabilities
 }
