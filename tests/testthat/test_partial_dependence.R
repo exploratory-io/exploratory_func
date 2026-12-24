@@ -139,3 +139,39 @@ test_that("Test partial dependence by factor predictor with survival forest", {
   expect_true(predicted_df$value[1] == "Female")
 })
 
+# tam#41983: a predictor that arrives as a one-column numeric matrix -- e.g. a custom R
+# step that assigned base::scale(col) straight into a column without unwrapping it
+# (scale() always returns a matrix, even for a single-vector input) -- used to survive
+# all the way into mmpf::marginalPrediction() and crash with:
+#   "Assertion on 'points' failed: May only contain the following types: {matrix},
+#    but element 1 has type 'numeric'."
+# preprocess_regression_data_before_sample() must flatten such a column to a plain
+# vector before anything else (filtering, modeling, partial dependence) touches it.
+aq_data_matrix_col <- aq_data %>% mutate(Temp_scaled = scale(Temp))
+
+test_that("preprocess_regression_data_before_sample flattens a one-column matrix predictor", {
+  expect_true(!is.null(dim(aq_data_matrix_col$Temp_scaled))) # sanity check: scale() really made it a matrix.
+
+  out <- expect_silent(
+    preprocess_regression_data_before_sample(aq_data_matrix_col, "Ozone", c("Temp_scaled", "Wind"))
+  )
+  expect_null(dim(out$Temp_scaled))
+  expect_true(is.numeric(out$Temp_scaled))
+})
+
+test_that("preprocess_regression_data_before_sample flattens a one-column matrix target", {
+  out <- expect_silent(
+    preprocess_regression_data_before_sample(aq_data_matrix_col, "Temp_scaled", c("Wind"))
+  )
+  expect_null(dim(out$Temp_scaled))
+})
+
+test_that("Test partial dependence does not crash on a one-column matrix predictor (linear regression)", {
+  skip_if_not_installed("mmpf")
+  model_df <- aq_data_matrix_col %>%
+    build_lm.fast(`Ozone`, `Temp_scaled`, `Wind`, target_fun = "none", predictor_funs = list(`Temp_scaled`="none", `Wind`="none"), model_type = "lm", importance_measure = "firm", test_split_type = "random", test_rate = 0.1)
+  res <- model_df %>% lm_partial_dependence()
+  predicted_df <- res %>% filter(y_name=="Predicted")
+  expect_gt(nrow(predicted_df), 0)
+})
+

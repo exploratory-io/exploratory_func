@@ -331,6 +331,31 @@ test_that("lm_partial_dependence() produces a faceted table keyed by the ORIGINA
   expect_equal(unique(pd$chart_type[pd$x_name == "部署 名!#"]), "scatter")
 })
 
+test_that("build_polr flattens a one-column matrix predictor before NA-filtering/modeling", {
+  # tam#41983: base::scale() always returns a matrix, even for a single-vector input.
+  # A predictor accidentally left in that shape (e.g. from a custom R mutate step) must
+  # not survive into the fit -- it used to crash partial dependence with
+  # "Assertion on 'points' failed: ... but element 1 has type 'numeric'".
+  df <- make_ordinal_test_df(n = 80)
+  df$年齢_scaled <- scale(df$`年齢`)
+  expect_true(!is.null(dim(df$年齢_scaled))) # sanity check: scale() really made it a matrix.
+
+  trial <- expect_silent(df %>% build_polr(`満足度`, `年齢_scaled`, `部署 名!#`))
+  expect_true("model" %in% colnames(trial))
+  expect_null(dim(trial$source.data[[1]]$年齢_scaled))
+})
+
+test_that("partial dependence does not crash on a one-column matrix predictor (ordinal regression)", {
+  skip_if_not_installed("mmpf")
+  df <- make_ordinal_test_df(n = 150)
+  df$年齢_scaled <- scale(df$`年齢`)
+  trial <- df %>% build_polr(`満足度`, `年齢_scaled`, `部署 名!#`)
+
+  pd <- trial %>% lm_partial_dependence()
+  expect_true(nrow(pd) > 0)
+  expect_true("年齢_scaled" %in% unique(pd$x_name))
+})
+
 test_that("partial dependence survives a column name full of regex/mmpf-hostile symbols", {
   skip_if_not_installed("mmpf")
   # mmpf::marginalPrediction cannot handle such names directly (a comma alone
