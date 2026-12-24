@@ -179,6 +179,22 @@ build_polr <- function(df,
     stop(paste0(paste(grouped_var, collapse = ", "), " are grouping columns. Please remove them from variables."))
   }
 
+  # tam#41983: a predictor can arrive as a one-column numeric matrix -- e.g. a custom R
+  # step that assigned base::scale(col) straight into a column without unwrapping it
+  # (scale() always returns a matrix, even for a single-vector input). Such a column is
+  # still is.numeric() == TRUE, so it is untouched by the coercions above, and it would
+  # (1) make the dplyr::filter()/if_all() calls below emit dplyr 1.1.0's "one column
+  # matrices in filter()" deprecation warning, and later (2) crash
+  # mmpf::marginalPrediction() inside partial_dependence.polr_exploratory() with
+  # "Assertion on 'points' failed: ... but element 1 has type 'numeric'" (mmpf requires
+  # each points[[var]] we build to match class(data[[var]])[1] exactly, but the grid
+  # points we build there are always plain vectors). Flatten any such column up front.
+  for (col in unique(c(target_col, selected_cols, weight_col))) {
+    if (is.numeric(df[[col]]) && !is.null(dim(df[[col]])) && NCOL(df[[col]]) == 1L) {
+      df[[col]] <- as.vector(df[[col]])
+    }
+  }
+
   # Preserve the number of rows that the following NA filter removes, separately for each
   # Repeat By group. The count travels through nesting in a temporary column and is removed
   # from both the fitted input and the returned source.data.
