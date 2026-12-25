@@ -420,7 +420,13 @@ exp_textanal <- function(df, text = NULL,
 
     feats_selected <- quanteda::topfeatures(dfm_res, cooccurrence_network_num_words)
     feat_names <- names(feats_selected)
-    fcm_selected <- quanteda::fcm_select(fcm_res, pattern = feat_names)
+    # feat_names are literal feature names taken directly from dfm_res's own column names, never
+    # glob/regex patterns, so match them with valuetype = "fixed". Without it, fcm_select()'s default
+    # valuetype = "glob" sends each feature name through utils::glob2rx() as if it were a wildcard
+    # pattern; glob2rx() escapes "(", "[", "{" but not ")", "]", "}", so free-form text containing an
+    # unmatched ")" (e.g. a whole review that ended up as a single token) produces an invalid ICU regex
+    # and throws "Incorrectly nested parentheses in regex pattern." (tam#36782).
+    fcm_selected <- quanteda::fcm_select(fcm_res, pattern = feat_names, valuetype = "fixed")
 
     model <- list()
     model$tokens <- tokens

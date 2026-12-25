@@ -297,6 +297,34 @@ test_that("exp_textanal Pattern B2: word column with empty strings and NA", {
   expect_true(length(unique(res$document)) <= 2)
 })
 
+test_that("exp_textanal Pattern B2: word column with no comma becomes one long token with an unmatched paren (tam#36782)", {
+  # When the "word" column holds free-form text with no ASCII comma, parse_comma_separated_tokens()
+  # (inside exp_textanal) leaves the WHOLE row as a single "word"/token, exactly as the customer's
+  # review text did. get_cooccurrence_graph_data() -> fcm_select(fcm_res, pattern = feat_names) must
+  # not treat that literal feature name as a glob/regex pattern: an unmatched ")" (common in free-form
+  # text) used to make quanteda's default valuetype = "glob" build an invalid ICU regex via
+  # utils::glob2rx() (which escapes "(" but not ")"), raising
+  # "Incorrectly nested parentheses in regex pattern. (U_REGEX_MISMATCHED_PAREN, ...)".
+  canonical_stress_name <- "\u822a\u7a7a \u4f1a\u793e !\"#$%&'()*+, -./:;<=>?@[]^_'{|}~ \u8868" # 航空 会社 !"#$%&'()*+, -./:;<=>?@[]^_'{|}~ 表
+  df <- tibble::tibble(
+    word = c(
+      "\u79c1\u306b\u3068\u3063\u3066\u306f\u3001\u3053\u306e\u7269\u8a9e\u306b\u5fc3\u9154\u3059\u308b\u4eba\u306f\u3001\u81ea\u5206\u306e\u5468\u56f2\u306e\u51fa\u6765\u4e8b\u3084\u30cb\u30e5\u30fc\u30b9?\u3001\u5b66\u6821\u306e\u516c\u6c11\u3084\u6b74\u53f2\u306e\u6388\u696d\u3067\u7591\u554f\u70b9\u3092\u6281\u304b\u306a\u304b\u3063\u305f)\u5e78\u798f\u306b\u751f\u304d\u3066\u304d\u305f\u4eba\u304b\u306a\u3001\u3068\u601d\u3044\u307e\u3057\u305f",
+      canonical_stress_name,
+      "normal review with no special characters at all"
+    )
+  )
+
+  model_df <- df %>% exp_textanal(word = word, stopwords_lang = "japanese")
+  res <- model_df %>% tidy_rowwise(model, type="word_count")
+  # With no ASCII comma, each whole row becomes a single title-cased "word"/token.
+  expect_true(any(stringr::str_detect(res$word, "^Normal Review")))
+
+  # This is the call inside exp_textanal/get_cooccurrence_graph_data that used to throw
+  # U_REGEX_MISMATCHED_PAREN for feature text containing an unmatched ")".
+  graph_data_res <- model_df %>% get_cooccurrence_graph_data(cluster_method="none")
+  expect_true(is.data.frame(graph_data_res$model[[1]]$vertices))
+})
+
 test_that("exp_textanal Pattern B1: word column with document_id", {
   # Pattern B1: word column with document_id provided
   df <- tibble::tibble(
