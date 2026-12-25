@@ -2400,6 +2400,30 @@ test_that("summarize_row", {
  expect_equal(colnames(df), c("Ozone", "Solar.R", "Wind", "Temp", "Month", "Day", "total"))
 })
 
+test_that("summarize_row gives a clear error when across() is missing (#35964)", {
+  # Customer repro (tam#35964): summarize_row(c(col1, col2)) without across()
+  # lets dplyr::mutate() evaluate c(col1, col2) as a plain concatenated vector
+  # (no dim), which used to reach apply() and fail with the opaque
+  # "dim(X) must have a positive length" instead of telling the user to add across().
+  df <- data.frame(`健康保険料` = c(1000, 2000, 3000), `介護保険料` = c(10, 20, 30), check.names = FALSE)
+  expect_error(
+    df %>% mutate(`健康勘定` = summarize_row(c(`健康保険料`, `介護保険料`))),
+    "across"
+  )
+
+  # Canonical stress-test column name (r-coding-best-practices skill, section 0):
+  # the same missing-across() mistake must be caught for a complex/escaped name too.
+  df2 <- data.frame(`航空 会社 !"#$%&'()*+, -./:;<=>?@[]^_'{|}~ 表` = c(1, 2, 3), col2 = c(4, 5, 6), check.names = FALSE)
+  expect_error(
+    df2 %>% mutate(total = summarize_row(c(`航空 会社 !"#$%&'()*+, -./:;<=>?@[]^_'{|}~ 表`, col2))),
+    "across"
+  )
+
+  # The correct form (wrapped with across()) keeps working for that same complex name.
+  df3 <- df2 %>% mutate(total = summarize_row(across(c(`航空 会社 !"#$%&'()*+, -./:;<=>?@[]^_'{|}~ 表`, col2)), sum, na.rm = TRUE))
+  expect_equal(df3$total, c(5, 7, 9))
+})
+
 test_that("revert_factor_cols_to_logical", {
   df <- data.frame(col1 = I(factor(c(TRUE, FALSE, NA))),
                    col2 = I(forcats::fct_rev(factor(c(TRUE,FALSE,NA)))),
