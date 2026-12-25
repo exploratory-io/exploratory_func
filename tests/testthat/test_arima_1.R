@@ -545,3 +545,29 @@ test_that("exp_arima emits warning for sparse grouped data in test_mode", {
     regexp = "Some groups have fewer observations"
   )
 })
+
+test_that("exp_arima null model error identifies the failing Repeat By group (#41477)", {
+  # auto=FALSE with p=d=q=0 and no seasonal order asks fable::ARIMA() for a fully
+  # specified model without saying whether a constant/mean term should be included --
+  # the exact ambiguous case fable's own error describes ("Null model was selected...
+  # have not said if a constant should be included", see the comment on the stop()
+  # call this exercises). The customer reports behind #41477 showed this exact fable
+  # text with no Repeat By grouping; this test instead covers the grouped case, which
+  # must still identify which group failed instead of only the generic message.
+  set.seed(1)
+  ts <- seq.Date(as.Date("2020-01-01"), as.Date("2020-12-01"), by = "month") # 12 rows
+  df_a <- data.frame(timestamp = ts, value = rnorm(length(ts)), group = "Store A")
+  df_b <- data.frame(timestamp = ts, value = rnorm(length(ts)), group = "Store B")
+  raw_data <- dplyr::bind_rows(df_a, df_b) %>% dplyr::group_by(group)
+
+  err <- tryCatch({
+    raw_data %>% exp_arima(timestamp, value, periods = 3, time_unit = "month",
+                            auto = FALSE, p = 0, d = 0, q = 0, seasonal = FALSE)
+    NULL
+  }, error = function(e) e$message)
+
+  expect_true(!is.null(err))
+  expect_true(grepl("Null model was selected", err, fixed = TRUE))
+  expect_true(grepl("(Group:", err, fixed = TRUE))
+  expect_true(grepl("group = Store", err, fixed = TRUE))
+})

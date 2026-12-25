@@ -387,7 +387,12 @@ exp_arima <- function(df, time, valueColumn,
       stop("ARIMA model fitting returned an empty result. Check that training data has enough observations.")
     }
     if (class(model_df$arima[[1]]$fit) == "null_mdl") {
-      stop("Null model was selected.") # Error, because it cannot produce forecast. https://github.com/tidyverts/fable/issues/304
+      # Issue #41477: identify which Repeat By group failed, the same way the test_mode
+      # guard above this one already does with current_group_info -- otherwise a user
+      # with several Repeat By groups has no way to tell which group's data produced
+      # the null model. current_group_info is "" when there is no Repeat By grouping,
+      # so this is unchanged for the (more common) non-grouped case.
+      stop(paste0("Null model was selected.", current_group_info)) # Error, because it cannot produce forecast. https://github.com/tidyverts/fable/issues/304
     }
     forecasted_df <- model_df %>% fabletools::forecast(h=periods)
 
