@@ -697,7 +697,14 @@ calc_vif_polr <- function(model) {
     stop("model contains fewer than 2 terms")
   }
 
-  mm <- stats::model.matrix(model)
+  # ordinal::model.matrix.clm() warns "variable 'x' is absent: its contrasts will be ignored" for any
+  # factor whose name needs backticks: it compares the bare contrasts name with the backticked term
+  # label. The design matrix is still correct, so muffle only that message.
+  mm <- withCallingHandlers(stats::model.matrix(model), warning = function(w) {
+    if (grepl("contrasts will be ignored", conditionMessage(w), fixed = TRUE)) {
+      invokeRestart("muffleWarning")
+    }
+  })
   # clm's model.matrix() returns list(X = <design matrix>, ...).
   if (is.list(mm) && !is.matrix(mm) && "X" %in% names(mm)) {
     mm <- mm$X
