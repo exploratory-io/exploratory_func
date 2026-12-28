@@ -52,13 +52,13 @@ test_that("normalize_holiday_country_names maps full names and codes to the supp
   # the real prophet package loaded.
   supported <- c("US", "GB", "NO", "JP")
   expect_equal(
-    normalize_holiday_country_names(c("NORWAY", "Norway", "norway", "nor", "NO", "us", "gb"), supported),
+    exploratory:::normalize_holiday_country_names(c("NORWAY", "Norway", "norway", "nor", "NO", "us", "gb"), supported),
     c("NO", "NO", "NO", "NO", "NO", "US", "GB")
   )
   # A value that does not map to any supported code is left unchanged, so the caller's
   # error still reports what the user actually typed.
   expect_equal(
-    normalize_holiday_country_names(c("Not A Country"), supported),
+    exploratory:::normalize_holiday_country_names(c("Not A Country"), supported),
     c("Not A Country")
   )
 })
