@@ -3776,6 +3776,12 @@ count_unique <- dplyr::n_distinct
 #' @param f - function
 #' @export
 summarize_row <- function(x, f = mean, ...) {
+  if (is.null(dim(x))) {
+    # Without across(), e.g. summarize_row(c(col1, col2)), dplyr::mutate() evaluates
+    # c(col1, col2) as a plain concatenated vector with no dim, which used to reach
+    # apply() and fail with the opaque "dim(X) must have a positive length" (#35964).
+    stop("summarize_row: the column(s) must be selected with across(), e.g. summarize_row(across(c(col1, col2)), sum). Without across(), c(col1, col2) concatenates the column values into a single vector instead of selecting the columns.")
+  }
   apply(x, 1, f, ...)
 }
 

@@ -38,6 +38,8 @@ test_that("exp_arima with aggregation", {
 })
 
 test_that("exp_arima with column names including special characters with group_by." , {
+  # Fix the random data. For some draws of these 13 points fable selects the null model, which exp_arima rejects.
+  set.seed(1)
   ts <- seq.Date(as.Date("2010-01-01"), as.Date("2010-01-13"), by="day")
   raw_data <- data.frame(timestamp=ts, data=runif(length(ts)), group="A") %>%
     dplyr::rename(`time stamp !"#$%&'()*+, -./:;<=>?@[]^_'{|}~`=timestamp, `data !"#$%&'()*+, -./:;<=>?@[]^_'{|}~`=data, `group !"#$%&'()*+, -./:;<=>?@[]^_'{|}~`=group) %>%
