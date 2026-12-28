@@ -26,13 +26,24 @@ test_that("do_prophet with holiday_country_names given as a full country name (t
   raw_data <- data.frame(timestamp=ts, data=runif(length(ts)))
   ret <- raw_data %>%
     do_prophet(timestamp, data, 10, time_unit = "day", holiday_country_names=c("NORWAY"))
-  # Norwegian Constitution Day ("Grunnlovsdag") is one of Norway's ("NO") holidays.
-  expect_true("Grunnlovsdag" %in% names(ret))
+  # Holiday names differ between prophet builds (Norway's May 17 is "Grunnlovsdag" in some,
+  # "Constitution Day" in others), so look the name up by date in the installed data.
+  holiday_on <- function(code, date) {
+    rows <- generated_holidays$country %in% code & as.character(generated_holidays$ds) %in% date
+    as.character(generated_holidays$holiday[rows])
+  }
+  norway_day <- holiday_on("NO", "2011-05-17")
+  expect_length(norway_day, 1)
+  expect_true(norway_day %in% names(ret))
 
   # Mixed case, and a second country given as a name alongside a code, together in one call.
   ret2 <- raw_data %>%
     do_prophet(timestamp, data, 10, time_unit = "day", holiday_country_names=c("Norway", "US"))
-  expect_true("Grunnlovsdag" %in% names(ret2))
+  expect_true(norway_day %in% names(ret2))
+  # July 4 is a US holiday only. "Christmas Day" alone could come from Norway's data.
+  us_day <- holiday_on("US", "2011-07-04")
+  expect_length(us_day, 1)
+  expect_true(us_day %in% names(ret2))
   expect_true("Christmas Day" %in% names(ret2))
 })
 
