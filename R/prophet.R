@@ -69,6 +69,40 @@ do_prophet <- function(df, time, value = NULL, periods = 10, holiday = NULL, ...
   do_prophet_(df, time_col, value_col, periods, holiday_col = holiday_col, ...)
 }
 
+# Normalize a holiday_country_names value typed by the user (an ISO 3166-1 alpha-2/alpha-3
+# code in any case, or a full English country name such as "Norway"/"NORWAY") to the code
+# prophet::generated_holidays$country actually uses, so a close-but-not-exact value (the
+# country's name instead of its code) does not fail with "are not currently supported".
+# @param country_names - Character vector typed by the user (codes and/or full names).
+# @param supported_codes - Character vector of codes prophet's holiday data recognizes.
+#        Defaults to the real data (not forced unless this default is actually used, so
+#        tests can pass a fixture without loading prophet). Not exported (like
+#        add_country_holidays below): an internal helper, reachable from tests via
+#        pkgload::load_all(), same as every other unexported function in this file.
+normalize_holiday_country_names <- function(country_names, supported_codes = generated_holidays$country) {
+  # For ISO2C/ISO3C codes, make it upper case.
+  country_names <- dplyr::if_else(stringr::str_length(country_names) %in% c(2, 3), stringr::str_to_upper(country_names), country_names)
+  # Mapping to support some ISO2C codes, that are actually supported but with different names.
+  country_names <- dplyr::recode(country_names, `UnitedKingdom`="GB", `Turkey`="TR", `France`="FR")
+  # Accept full country names too (e.g. "Norway", "NORWAY"), by mapping anything that is not
+  # already a supported code to its ISO 3166-1 alpha-2 code. countrycode() (R/geolocation.R)
+  # tries iso2c, then iso3c, then country.name, and its matching is case-insensitive.
+  # OPEN-DECISION #41912-D1: use countrycode()'s own country-name dictionary instead of a
+  # hand-maintained name list, so coverage follows the full generated_holidays$country set
+  # rather than a few names guessed by hand.
+  not_yet_supported <- !(country_names %in% supported_codes)
+  if (any(not_yet_supported)) {
+    mapped <- countrycode(country_names[not_yet_supported], origin = "flex", destination = "iso2c")
+    mapped <- stringr::str_to_upper(mapped)
+    country_names[not_yet_supported] <- dplyr::if_else(
+      !is.na(mapped) & mapped %in% supported_codes,
+      mapped,
+      country_names[not_yet_supported]
+    )
+  }
+  country_names
+}
+
 # Modified version of prophet::add_country_holidays to allow multiple country names
 # under R4.2's stricter rule of if condition having to be length-1 vector.
 add_country_holidays <- function(m, country_names) {
@@ -77,7 +111,9 @@ add_country_holidays <- function(m, country_names) {
   }
   for (country_name in country_names) {
     if (!(country_name %in% generated_holidays$country)){
-      stop("Holidays in ", country_name, " are not currently supported!")
+      stop("Holidays in ", country_name, " are not currently supported! Enter a supported",
+           " ISO country code (e.g. US, JP, NO) or the country's English name (e.g. \"United States\",",
+           " \"Japan\", \"Norway\").")
     }
   }
   # Validate names.
@@ -206,10 +242,7 @@ do_prophet_ <- function(df, time_col, value_col = NULL, periods = 10, time_unit 
   }
 
   if (!is.null(holiday_country_names)) {
-    # For ISO2C codes, make it upper case.
-    holiday_country_names <- dplyr::if_else(stringr::str_length(holiday_country_names) == 2, stringr::str_to_upper(holiday_country_names), holiday_country_names)
-    # Mapping to support some ISO2C codes, that are actually supported but with different names.
-    holiday_country_names <- dplyr::recode(holiday_country_names, `UnitedKingdom`="GB", `Turkey`="TR", `France`="FR")
+    holiday_country_names <- normalize_holiday_country_names(holiday_country_names)
   }
 
   if (!is.null(holidays)) {
