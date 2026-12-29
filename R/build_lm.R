@@ -437,6 +437,24 @@ map_terms_to_orig <- function(terms, mapping) {
 # keep_na_cols: predictor columns whose NA rows are kept (Inf rows are still dropped). The model functions pass
 # the missing_flag sources of a feature spec here, because the spec fills those NAs after the split (tam#41427).
 preprocess_regression_data_before_sample <- function(df, target_col, predictor_cols, filter_predictor_numeric_na=TRUE, keep_na_cols=NULL) {
+  # tam#41983: the target or a predictor can arrive as a one-column numeric matrix --
+  # e.g. a custom R step that assigned base::scale(col) straight into a column without
+  # unwrapping it (scale() always returns a matrix, even for a single-vector input).
+  # A one-column matrix is still is.numeric() == TRUE, so none of the type branches below
+  # (or in preprocess_regression_data_after_sample()) would otherwise touch it, and it
+  # would (1) make the dplyr::filter() calls just below emit dplyr 1.1.0's "one column
+  # matrices in filter()" deprecation warning, and later (2) crash
+  # mmpf::marginalPrediction()'s partial-dependence computation with "Assertion on
+  # 'points' failed: ... but element 1 has type 'numeric'" -- mmpf requires each
+  # points[[var]] we build to match class(data[[var]])[1] exactly, but the grid points we
+  # build in partial_dependence.lm_exploratory() etc. are always plain vectors. Flatten
+  # any such column to a plain vector up front, before anything else sees it.
+  for (col in unique(c(target_col, predictor_cols))) {
+    if (is.numeric(df[[col]]) && !is.null(dim(df[[col]])) && NCOL(df[[col]]) == 1L) {
+      df[[col]] <- as.vector(df[[col]])
+    }
+  }
+
   # ranger and rpart works with NA or Inf in the target, but we decided it would build rather meaningless or biased model.
   # For example, rpart binary classification just replaces NAs with FALSE, which would change the meaning of data inadvertently.
   # lm will filter out NAs anyway internally, and errors out if the remaining rows are with single value in any predictor column.

@@ -137,6 +137,25 @@ test_that("vif, importance, partial dependence and report helpers return data", 
   expect_equal(nrow(probs), 3 * nrow(df))
 })
 
+test_that("build_multinom_logit flattens a one-column matrix predictor and partial dependence does not crash", {
+  skip_if_not_installed("mmpf")
+  # tam#41983: base::scale() always returns a matrix, even for a single-vector input.
+  # A predictor accidentally left in that shape (e.g. from a custom R mutate step) must
+  # not survive into the fit -- it used to crash partial dependence (reused from
+  # partial_dependence.polr_exploratory()) with "Assertion on 'points' failed: ... but
+  # element 1 has type 'numeric'".
+  df <- make_multinom_test_df()
+  df$x1_scaled <- scale(df$x1)
+  expect_true(!is.null(dim(df$x1_scaled))) # sanity check: scale() really made it a matrix.
+
+  model_df <- expect_silent(df %>% build_multinom_logit(nps, x1_scaled, `部署 名!#`))
+  expect_null(dim(model_df$source.data[[1]]$x1_scaled))
+
+  pd_df <- model_df %>% tidy_rowwise(model, type = "partial_dependence")
+  expect_true(nrow(pd_df) > 0)
+  expect_true("x1_scaled" %in% unique(pd_df$x_name))
+})
+
 test_that("importance p-values match exact predictor terms", {
   set.seed(22)
   n <- 800

@@ -143,6 +143,22 @@ build_multinom_logit <- function(df,
     df <- dplyr::group_by(df, !!!rlang::syms(colnames(df)[group_col_index]))
   }
 
+  # tam#41983: a predictor can arrive as a one-column numeric matrix -- e.g. a custom R
+  # step that assigned base::scale(col) straight into a column without unwrapping it
+  # (scale() always returns a matrix, even for a single-vector input). Such a column is
+  # still is.numeric() == TRUE, so it is untouched by the coercions above, and it would
+  # (1) make the dplyr::filter() call below emit dplyr 1.1.0's "one column matrices in
+  # filter()" deprecation warning, and later (2) crash mmpf::marginalPrediction() inside
+  # partial_dependence.polr_exploratory() (reused here for partial dependence) with
+  # "Assertion on 'points' failed: ... but element 1 has type 'numeric'" (mmpf requires
+  # each points[[var]] we build to match class(data[[var]])[1] exactly, but the grid
+  # points we build there are always plain vectors). Flatten any such column up front.
+  for (col in unique(c(target_col, selected_cols, weight_col))) {
+    if (is.numeric(df[[col]]) && !is.null(dim(df[[col]])) && NCOL(df[[col]]) == 1L) {
+      df[[col]] <- as.vector(df[[col]])
+    }
+  }
+
   for (col in c(target_col, selected_cols)) {
     df <- df %>% dplyr::filter(!is.na(!!rlang::sym(col)))
   }
