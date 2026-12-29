@@ -137,7 +137,7 @@ exp_conjoint <- function(df, ...,
 
 #' Return one report table of a Conjoint Analysis model.
 #' @param x Model created by exp_conjoint().
-#' @param type One of "data_check", "warnings", "importance", "partworths", "price", "wtp",
+#' @param type One of "data_check", "warnings", "attributes", "importance", "partworths", "price", "wtp",
 #'   "simulation", "coefficients", "summary". A table with no content has 0 rows.
 #' @export
 tidy.conjoint_exploratory <- function(x, type = "summary", ...) {
@@ -357,6 +357,7 @@ conjoint_prepare_rows <- function(df, settings, roles, choice_value, no_choice_v
 # survival package is attached.
 conjoint_estimate <- function(design, rows, cluster_se) {
   messages <- character()
+  converged <- TRUE
   strata <- survival::strata
   chosen <- rows$chosen
   set <- rows$set
@@ -379,6 +380,7 @@ conjoint_estimate <- function(design, rows, cluster_se) {
   }, warning = function(w) {
     # The likelihood is concave, so an infinite coefficient is the usual reason for both warnings.
     if (grepl("infinite|did not converge", conditionMessage(w))) {
+      converged <<- FALSE
       messages <<- c(messages, "The model did not converge. Some attribute values may almost completely determine the choice (complete separation), so the coefficients may be extremely large and unreliable.")
       invokeRestart("muffleWarning")
     }
@@ -396,7 +398,10 @@ conjoint_estimate <- function(design, rows, cluster_se) {
   set_weight <- weight[is_chosen][order(set[is_chosen])]
   log_likelihood <- -sum(set_weight * log(rowsum(relative, set)[, 1]))
   null_log_likelihood <- -sum(set_weight * log(rowsum(rep(1, length(set)), set)[, 1]))
-  list(beta = beta, vcov = unname(as.matrix(stats::vcov(fit))), log_likelihood = log_likelihood,
+  vcov <- unname(as.matrix(stats::vcov(fit)))
+  # The variance of an infinite coefficient is an artifact of the iteration at which the fit stopped.
+  if (!converged) vcov[] <- NA_real_
+  list(beta = beta, vcov = vcov, converged = converged, log_likelihood = log_likelihood,
        null_log_likelihood = null_log_likelihood, messages = unique(messages))
 }
 
@@ -430,7 +435,10 @@ conjoint_fit_group <- function(df, settings, roles, price_col, choice_value, clu
     attributes[[setting$name]] <- attribute
     blocks[[setting$name]] <- block
   }
-  if (length(attributes) == 0) stop("No attribute varies between alternatives, so the model cannot be estimated.")
+  if (length(attributes) == 0) {
+    stop(paste0("No attribute varies between alternatives, so the model cannot be estimated. Attribute: ",
+                paste0("\"", names(settings), "\"", collapse = ", ")))
+  }
 
   has_no_choice <- any(rows$no_choice)
   if (!is.null(no_choice_value) && !has_no_choice) {
@@ -528,7 +536,9 @@ conjoint_fit_group <- function(df, settings, roles, price_col, choice_value, clu
   )
   if (!has_price) price <- price[0, ]
   if (has_price && price_coefficient > 0) {
-    messages <- c(messages, "The price coefficient is positive, which means that higher prices are chosen more often. The willingness to pay may not be meaningful.")
+    messages <- c(messages, "The price coefficient is positive, which means that higher prices are chosen more often. The willingness to pay is not shown because it would not be meaningful.")
+  } else if (has_price && price_coefficient == 0) {
+    messages <- c(messages, "The price coefficient is 0, which means that the price does not influence the choice. The willingness to pay is not shown because it cannot be calculated.")
   }
 
   wtp <- lapply(attributes[setdiff(names(attributes), price_col)], function(attribute) {
@@ -546,7 +556,7 @@ conjoint_fit_group <- function(df, settings, roles, price_col, choice_value, clu
     Attribute = character(), Level = character(), Utility = numeric(), WTP = numeric())), unname(wtp)))
   wtp$Attribute <- attribute_factor(wtp$Attribute)
   wtp$Level <- factor(wtp$Level, levels = unique(wtp$Level))
-  if (!has_price || price_coefficient == 0) wtp <- wtp[0, ]
+  if (!has_price || price_coefficient >= 0 || !fit$converged) wtp <- wtp[0, ]
 
   simulation <- conjoint_simulate(products, settings, attributes, rows$data, column_index, fit,
                                   no_choice_utility = if (has_no_choice) fit$beta[[ncol(design)]] else NULL,
@@ -565,12 +575,19 @@ conjoint_fit_group <- function(df, settings, roles, price_col, choice_value, clu
     `McFadden R Squared` = 1 - fit$log_likelihood / fit$null_log_likelihood
   )
 
+  attribute_table <- dplyr::bind_rows(lapply(unname(attributes), function(attribute) {
+    is_categorical <- attribute$type == "categorical"
+    tibble::tibble(Attribute = attribute$name, Type = attribute$type,
+                   Coding = if (is_categorical) attribute$coding else NA_character_,
+                   Baseline = if (is_categorical) attribute$baseline else NA_character_)
+  }))
+
   structure(list(
     attributes = attributes,
     beta = fit$beta,
     vcov = fit$vcov,
     tables = list(data_check = rows$data_check, warnings = tibble::tibble(Message = messages),
-                  importance = importance, partworths = partworths, price = price, wtp = wtp,
+                  attributes = attribute_table, importance = importance, partworths = partworths, price = price, wtp = wtp,
                   simulation = simulation$table, coefficients = coefficients, summary = summary)
   ), class = c("conjoint_exploratory", "list"))
 }

@@ -8,7 +8,7 @@ STRESS_NAME <- "航空 会社 !\"#$%&'()*+, -./:;<=>?@[]^_'{|}~ 表"
 PRICES <- c(980, 1180, 1480, 1780, 1980, 2480, 2980)
 STORAGES <- c("100GB", "500GB", "1TB")
 STORAGE_UTILITY <- c(`100GB` = 0, `500GB` = 0.6, `1TB` = 1)
-TABLES <- c("data_check", "warnings", "importance", "partworths", "price", "wtp", "simulation", "coefficients", "summary")
+TABLES <- c("data_check", "warnings", "attributes", "importance", "partworths", "price", "wtp", "simulation", "coefficients", "summary")
 
 # The alternative with the largest utility + Gumbel noise is chosen, which is exactly the conditional logit model.
 choose <- function(df) {
@@ -303,7 +303,14 @@ test_that("warnings are raised for attributes that cannot be estimated, complete
   expect_equal(sum(is.na(report(aliased, "coefficients")$Coefficient)), 1)
 
   separated <- df %>% dplyr::group_by(id, task) %>% dplyr::mutate(choice = as.integer(dplyr::row_number(price) == 1)) %>% dplyr::ungroup()
-  expect_true(any(grepl("complete separation", report(fit_conjoint(separated), "warnings")$Message)))
+  separated <- fit_conjoint(separated)
+  expect_true(any(grepl("complete separation", report(separated, "warnings")$Message)))
+  expect_equal(nrow(report(separated, "wtp")), 0)
+  expect_false(anyNA(report(separated, "coefficients")$Coefficient))
+  expect_true(all(is.na(report(separated, "coefficients")[c("Std Error", "z Value", "P Value", "Conf Low", "Conf High")])))
+  expect_true(all(is.na(report(separated, "price")[c("Std Error", "P Value", "Conf Low", "Conf High")])))
+  expect_false(anyNA(report(separated, "partworths")$Utility))
+  expect_true(all(is.na(report(separated, "partworths")[c("Conf Low", "Conf High")])))
 
   never_chosen <- dplyr::mutate(df, storage = as.character(storage))
   never_chosen$storage[which(df$choice == 0)[1:30]] <- "Never"
@@ -311,7 +318,35 @@ test_that("warnings are raised for attributes that cannot be estimated, complete
 
   positive <- fit_conjoint(make_conjoint_data(price_beta = 0.002))
   expect_match(report(positive, "warnings")$Message, "price coefficient is positive", fixed = TRUE)
-  expect_equal(nrow(report(positive, "wtp")), 5)
+  expect_match(report(positive, "warnings")$Message, "willingness to pay is not shown", fixed = TRUE)
+  expect_equal(nrow(report(positive, "wtp")), 0)
+  expect_equal(nrow(report(positive, "price")), 1)
+})
+
+test_that("a price coefficient of 0 gives no WTP and says why", {
+  # Both prices are chosen equally often.
+  df <- expand.grid(alt = 1:2, task = 1:4, id = 1:20) %>%
+    dplyr::mutate(price = alt * 100, choice = as.integer((task %% 2 == 0) == (alt == 1)))
+  model_df <- exp_conjoint(df, price, respondent = id, task = task, alternative = alt, choice = choice, price = price)
+  expect_equal(report(model_df, "price")[["Price Coefficient"]], 0)
+  expect_equal(nrow(report(model_df, "wtp")), 0)
+  expect_match(report(model_df, "warnings")$Message, "price coefficient is 0", fixed = TRUE)
+})
+
+test_that("the error names every attribute when none of them varies", {
+  df <- dplyr::mutate(make_conjoint_data(20), support = "Email", plan = "Free")
+  fit <- function(...) exp_conjoint(df, ..., respondent = id, task = task, alternative = alt, choice = choice)
+  expect_error(fit(support), "No attribute varies between alternatives, so the model cannot be estimated. Attribute: \"support\"", fixed = TRUE)
+  expect_error(fit(support, plan), "Attribute: \"support\", \"plan\"", fixed = TRUE)
+})
+
+test_that("the attributes table gives the type, coding and baseline that were used", {
+  df <- dplyr::mutate(make_conjoint_data(60), support = "Email")
+  model_df <- exp_conjoint(df, price, storage, ai, support, respondent = id, task = task, alternative = alt, choice = choice, price = price,
+                           attribute_settings = list(storage = list(coding = "effects", baseline = "9TB"), ai = list(baseline = "Yes")))
+  expect_equal(report(model_df, "attributes"), tibble::tibble(
+    Attribute = c("price", "storage", "ai"), Type = c("numeric", "categorical", "categorical"),
+    Coding = c(NA, "effects", "dummy"), Baseline = c(NA, "100GB", "Yes")))
 })
 
 test_that("Repeat By fits each segment, and a segment that cannot be fitted does not stop the others", {
