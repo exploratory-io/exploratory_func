@@ -265,7 +265,7 @@ test_that("simulation probabilities are the softmax of plan utilities", {
 
   no_plan <- report(fit_conjoint(make_conjoint_data()), "simulation")
   expect_equal(nrow(no_plan), 0)
-  expect_equal(names(no_plan), names(simulation))
+  expect_equal(lapply(no_plan, class), lapply(simulation, class))
 
   unknown <- fit_conjoint(make_conjoint_data(), products = transform(plans, storage = c("100GB", "500GB", "9TB")))
   expect_true(all(is.na(report(unknown, "simulation")[["Choice Probability"]])))
@@ -364,6 +364,7 @@ test_that("missing settings and unknown table types give clear errors", {
   expect_error(fit_conjoint(dplyr::group_by(df, ai)), "Repeat-By column")
   expect_error(fit_conjoint(df, attribute_settings = list(ai = list(type = "numeric"))), "values that are not numbers")
   expect_error(tidy_rowwise(fit_conjoint(df), model, type = "nothing"))
+  expect_error(fit_conjoint(df, attribute_settings = list(price = list(type = "numeric", coding = "-"))), NA)
   without_ai <- fit_conjoint(df, attribute_settings = list(ai = list(use = FALSE)))
   expect_false("ai" %in% report(without_ai, "importance")$Attribute)
 })

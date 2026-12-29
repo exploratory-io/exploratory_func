@@ -95,9 +95,12 @@ exp_conjoint <- function(df, ...,
   settings <- lapply(stats::setNames(attribute_cols, attribute_cols), function(col) {
     given <- attribute_settings[[col]]
     default_type <- if (is.numeric(df[[col]])) "numeric" else "categorical"
+    type <- match.arg(tolower(c(conjoint_blank_to_null(given$type), default_type)[[1]]), c("numeric", "categorical"))
+    # Coding has no meaning for a numeric attribute, so whatever the settings table holds there is ignored.
+    coding <- if (type == "numeric") "dummy" else tolower(c(conjoint_blank_to_null(given$coding), "dummy")[[1]])
     list(name = col,
-         type = match.arg(tolower(c(conjoint_blank_to_null(given$type), default_type)[[1]]), c("numeric", "categorical")),
-         coding = match.arg(tolower(c(conjoint_blank_to_null(given$coding), "dummy")[[1]]), c("dummy", "effects")),
+         type = type,
+         coding = match.arg(coding, c("dummy", "effects")),
          baseline = conjoint_blank_to_null(given$baseline))
   })
 
@@ -151,12 +154,15 @@ conjoint_blank_to_null <- function(x) {
 # as.character() writes 100000 as "1e+05", which is not the price level the user sees.
 conjoint_label <- function(x) {
   if (!is.numeric(x)) return(as.character(x))
-  ifelse(is.finite(x), formatC(as.numeric(x), format = "fg", digits = 15, width = 1), NA_character_)
+  label <- formatC(as.numeric(x), format = "fg", digits = 15, width = 1)
+  label[!is.finite(x)] <- NA_character_
+  label
 }
 
 conjoint_to_number <- function(x) {
   x <- suppressWarnings(as.numeric(as.character(x)))
-  ifelse(is.finite(x), x, NA_real_)
+  x[!is.finite(x)] <- NA_real_
+  x
 }
 
 # Settings arrive as text ("1", "TRUE", "980"). Write them the way conjoint_label() writes the column.
@@ -578,7 +584,7 @@ conjoint_simulate <- function(products, settings, attributes, data, column_index
       shown[[setting$name]] <- conjoint_to_number(values)
     } else {
       label <- conjoint_label_like(values, column)
-      shown[[setting$name]] <- ifelse(is.na(label), as.character(values), label)
+      shown[[setting$name]] <- dplyr::coalesce(label, as.character(values))
     }
     attribute <- attributes[[setting$name]]
     if (is.null(attribute)) next
