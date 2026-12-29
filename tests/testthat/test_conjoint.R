@@ -312,6 +312,12 @@ test_that("warnings are raised for attributes that cannot be estimated, complete
   expect_false(anyNA(report(separated, "partworths")$Utility))
   expect_true(all(is.na(report(separated, "partworths")[c("Conf Low", "Conf High")])))
 
+  # The sign of an unreliable price coefficient is not a finding.
+  highest_price <- df %>% dplyr::group_by(id, task) %>% dplyr::mutate(choice = as.integer(dplyr::row_number(-price) == 1)) %>% dplyr::ungroup()
+  highest_price <- fit_conjoint(highest_price)
+  expect_gt(report(highest_price, "price")[["Price Coefficient"]], 0)
+  expect_match(report(highest_price, "warnings")$Message, "complete separation", fixed = TRUE)
+
   never_chosen <- dplyr::mutate(df, storage = as.character(storage))
   never_chosen$storage[which(df$choice == 0)[1:30]] <- "Never"
   expect_true(any(grepl("complete separation", report(fit_conjoint(never_chosen), "warnings")$Message)))

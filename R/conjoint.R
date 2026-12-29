@@ -535,9 +535,10 @@ conjoint_fit_group <- function(df, settings, roles, price_col, choice_value, clu
     `P Value` = coefficients[["P Value"]][price_index]
   )
   if (!has_price) price <- price[0, ]
-  if (has_price && price_coefficient > 0) {
+  # The sign says nothing when the coefficients are not reliable.
+  if (has_price && fit$converged && price_coefficient > 0) {
     messages <- c(messages, "The price coefficient is positive, which means that higher prices are chosen more often. The willingness to pay is not shown because it would not be meaningful.")
-  } else if (has_price && price_coefficient == 0) {
+  } else if (has_price && fit$converged && price_coefficient == 0) {
     messages <- c(messages, "The price coefficient is 0, which means that the price does not influence the choice. The willingness to pay is not shown because it cannot be calculated.")
   }
 
