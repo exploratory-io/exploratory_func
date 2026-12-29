@@ -182,6 +182,22 @@ conjoint_levels <- function(x) {
   conjoint_label(sort(unique(x), method = "radix"))
 }
 
+# The desktop sorts the part-worth table by Attribute and Level, so 1 list of levels has to fit every attribute.
+# Take a level only when no attribute has another level before it. When 2 attributes disagree, the first one wins.
+conjoint_level_order <- function(levels_by_attribute) {
+  ordered <- character()
+  remaining <- Filter(length, levels_by_attribute)
+  while (length(remaining) > 0) {
+    first <- vapply(remaining, function(levels) levels[[1]], character(1))
+    later <- unlist(lapply(remaining, function(levels) levels[-1]))
+    ready <- setdiff(first, later)
+    level <- if (length(ready) > 0) ready[[1]] else first[[1]]
+    ordered <- c(ordered, level)
+    remaining <- Filter(length, lapply(remaining, setdiff, level))
+  }
+  ordered
+}
+
 # Complete one attribute's settings with what the used rows tell. `contrast` has one row per level and
 # one column per coefficient, so both codings go through the same matrix.
 conjoint_define_attribute <- function(setting, values) {
@@ -488,7 +504,8 @@ conjoint_fit_group <- function(df, settings, roles, price_col, choice_value, clu
     Attribute = character(), Level = character(), Utility = numeric(),
     `Conf Low` = numeric(), `Conf High` = numeric())), unname(partworths)))
   partworths$Attribute <- attribute_factor(partworths$Attribute)
-  partworths$Level <- factor(partworths$Level, levels = unique(partworths$Level))
+  partworths$Level <- factor(partworths$Level,
+                             levels = conjoint_level_order(lapply(unname(categorical), function(attribute) attribute$levels)))
 
   has_price <- !is.null(price_col) && isTRUE(attributes[[price_col]]$type == "numeric")
   price_index <- if (has_price) column_index[[price_col]] else NA_integer_

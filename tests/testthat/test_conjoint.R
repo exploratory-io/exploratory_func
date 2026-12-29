@@ -151,6 +151,21 @@ test_that("the baseline setting changes the reference level", {
   expect_equal(report(unknown, "partworths")$Utility[[1]], 0)
 })
 
+test_that("sorting by Level keeps the order of every attribute when 2 attributes share a level name", {
+  df <- make_conjoint_data(60) %>%
+    dplyr::mutate(ai = ifelse(ai == "Yes", "Unlimited", "100GB"),
+                  storage = factor(dplyr::recode(as.character(storage), `100GB` = "50GB", `500GB` = "100GB"), levels = c("50GB", "100GB", "1TB")),
+                  plan = factor(ifelse(alt == 1, "Free", "50GB"), levels = c("Free", "50GB")))
+  partworths <- report(fit_conjoint(df, attribute_settings = list()), "partworths")
+  with_plan <- exp_conjoint(df, storage, ai, plan, respondent = id, task = task, alternative = alt, choice = choice) %>% report("partworths")
+  for (table in list(partworths, with_plan)) {
+    expect_equal(dplyr::arrange(table, Attribute, Level), table)
+  }
+  expect_equal(as.character(with_plan$Level), c("50GB", "100GB", "1TB", "100GB", "Unlimited", "Free", "50GB"))
+  # 2 attributes with opposite orders cannot both be kept. The first one is.
+  expect_equal(conjoint_level_order(list(c("a", "b"), c("b", "a"))), c("a", "b"))
+})
+
 test_that("the no-choice alternative gets its own utility", {
   model_df <- fit_conjoint(make_no_choice_data(), no_choice_value = "none", products = plans, sim_include_no_choice = TRUE)
   coefficients <- report(model_df, "coefficients")
