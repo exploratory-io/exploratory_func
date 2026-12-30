@@ -557,12 +557,22 @@ conjoint_fit_group <- function(df, settings, roles, price_col, choice_value, clu
     Attribute = character(), Level = character(), Utility = numeric(), WTP = numeric())), unname(wtp)))
   wtp$Attribute <- attribute_factor(wtp$Attribute)
   wtp$Level <- factor(wtp$Level, levels = unique(wtp$Level))
-  if (!has_price || price_coefficient >= 0 || !fit$converged) wtp <- wtp[0, ]
+  if (!has_price || price_coefficient >= 0) wtp <- wtp[0, ]
 
   simulation <- conjoint_simulate(products, settings, attributes, rows$data, column_index, fit,
                                   no_choice_utility = if (has_no_choice) fit$beta[[ncol(design)]] else NULL,
                                   include_no_choice = sim_include_no_choice)
-  messages <- c(messages, simulation$messages)
+  if (fit$converged) {
+    messages <- c(messages, simulation$messages)
+  } else {
+    # Everything below is computed from the coefficients, which are not reliable. The coefficients and the fit statistics stay
+    # as diagnostics.
+    importance <- importance[0, ]
+    partworths <- partworths[0, ]
+    price <- price[0, ]
+    wtp <- wtp[0, ]
+    simulation$table <- simulation$table[0, ]
+  }
 
   n_sets <- length(unique(rows$set))
   if (is_segment && n_sets < CONJOINT_MIN_SEGMENT_CHOICE_SETS) {

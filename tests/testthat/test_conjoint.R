@@ -303,19 +303,23 @@ test_that("warnings are raised for attributes that cannot be estimated, complete
   expect_equal(sum(is.na(report(aliased, "coefficients")$Coefficient)), 1)
 
   separated <- df %>% dplyr::group_by(id, task) %>% dplyr::mutate(choice = as.integer(dplyr::row_number(price) == 1)) %>% dplyr::ungroup()
-  separated <- fit_conjoint(separated)
+  separated <- fit_conjoint(separated, products = plans)
   expect_true(any(grepl("complete separation", report(separated, "warnings")$Message)))
-  expect_equal(nrow(report(separated, "wtp")), 0)
+  # The importance, the utilities and what follows from them are not results of a model that did not converge.
+  converged <- fit_conjoint(df, products = plans)
+  for (type in c("importance", "partworths", "price", "wtp", "simulation")) {
+    expect_equal(nrow(report(separated, type)), 0, info = type)
+    expect_gt(nrow(report(converged, type)), 0)
+    expect_equal(names(report(separated, type)), names(report(converged, type)), info = type)
+  }
+  expect_equal(nrow(report(separated, "summary")), 1)
   expect_false(anyNA(report(separated, "coefficients")$Coefficient))
   expect_true(all(is.na(report(separated, "coefficients")[c("Std Error", "z Value", "P Value", "Conf Low", "Conf High")])))
-  expect_true(all(is.na(report(separated, "price")[c("Std Error", "P Value", "Conf Low", "Conf High")])))
-  expect_false(anyNA(report(separated, "partworths")$Utility))
-  expect_true(all(is.na(report(separated, "partworths")[c("Conf Low", "Conf High")])))
 
   # The sign of an unreliable price coefficient is not a finding.
   highest_price <- df %>% dplyr::group_by(id, task) %>% dplyr::mutate(choice = as.integer(dplyr::row_number(-price) == 1)) %>% dplyr::ungroup()
   highest_price <- fit_conjoint(highest_price)
-  expect_gt(report(highest_price, "price")[["Price Coefficient"]], 0)
+  expect_gt(report(highest_price, "coefficients")$Coefficient[1], 0)
   expect_match(report(highest_price, "warnings")$Message, "complete separation", fixed = TRUE)
 
   never_chosen <- dplyr::mutate(df, storage = as.character(storage))
@@ -327,6 +331,19 @@ test_that("warnings are raised for attributes that cannot be estimated, complete
   expect_match(report(positive, "warnings")$Message, "willingness to pay is not shown", fixed = TRUE)
   expect_equal(nrow(report(positive, "wtp")), 0)
   expect_equal(nrow(report(positive, "price")), 1)
+})
+
+test_that("with Repeat By, a segment that did not converge hides its own results only", {
+  good <- dplyr::mutate(make_conjoint_data(), segment = "A")
+  bad <- dplyr::mutate(good, segment = "B") %>% dplyr::group_by(id, task) %>%
+    dplyr::mutate(choice = as.integer(dplyr::row_number(price) == 1)) %>% dplyr::ungroup()
+  model_df <- fit_conjoint(dplyr::group_by(dplyr::bind_rows(good, bad), segment))
+  for (type in c("importance", "partworths", "price", "wtp")) {
+    expect_equal(unique(as.character(report(model_df, type)$segment)), "A", info = type)
+  }
+  expect_equal(as.character(report(model_df, "summary")$segment), c("A", "B"))
+  expect_equal(unique(as.character(report(model_df, "coefficients")$segment)), c("A", "B"))
+  expect_equal(as.character(report(model_df, "warnings")$segment), "B")
 })
 
 test_that("a price coefficient of 0 gives no WTP and says why", {
