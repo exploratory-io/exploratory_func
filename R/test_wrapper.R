@@ -2976,7 +2976,8 @@ exp_kruskal <- function(df, var1, var2, func2 = NULL, test_sig_level = 0.05, pai
       # the variable names with " - ".
       preprocessed <- is.character(df.dunn[[var2_col]]) || is.factor(df.dunn[[var2_col]])
       if (preprocessed) {
-        df.dunn[[var2_col]] <- stringr::str_replace_all(df.dunn[[var2_col]], " - ", "__SeP__")
+        # Character groups would coerce the Dunn rank matrix to text.
+        df.dunn[[var2_col]] <- factor(stringr::str_replace_all(df.dunn[[var2_col]], " - ", "__SeP__"))
       }
 
       # Run dunn.test.
