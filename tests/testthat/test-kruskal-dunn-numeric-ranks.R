@@ -6,8 +6,7 @@ test_that("Dunn pairwise comparisons use numeric ranks", {
   expected_p <- list(
     none = p,
     bonferroni = stats::p.adjust(p, method = "bonferroni"),
-    # The table reports the Holm step multipliers in ascending P-value order.
-    holm = p * c(2, 3, 1)
+    holm = p * c(2, 3, 2) # The largest P value must not be smaller than the 2nd one.
   )
 
   for (method in names(expected_p)) {
@@ -60,4 +59,42 @@ test_that("Dunn pairwise comparisons report two-sided P values", {
   saved <- fit
   names(saved$model[[1]]$dunn.test) <- sub("^altP", "P", names(saved$model[[1]]$dunn.test))
   expect_equal(tidy_rowwise(saved, model, type = "pairs"), pairs)
+})
+
+test_that("Dunn pairwise comparisons support Holm and Hochberg with any number of groups (tam#42375)", {
+  # Step-down (Holm) and step-up (Hochberg) procedures by definition.
+  holm <- function(p) {
+    o <- order(p)
+    adjusted <- p
+    adjusted[o] <- pmin(1, cummax(p[o] * rev(seq_along(p))))
+    adjusted
+  }
+  hochberg <- function(p) {
+    o <- order(p, decreasing = TRUE)
+    adjusted <- p
+    adjusted[o] <- pmin(1, cummin(p[o] * seq_along(p)))
+    adjusted
+  }
+  get_pairs <- function(data, method) {
+    exp_kruskal(data, value, group, pairs_adjust = method) %>% tidy_rowwise(model, type = "pairs")
+  }
+  even <- tibble::tibble(group = rep(c("A", "B", "C"), each = 10), value = 1:30)
+  cars <- tibble::tibble(group = as.character(mtcars$carb), value = mtcars$mpg) # 6 groups.
+  for (data in list(even[even$group != "C", ], even, cars)) {
+    none <- get_pairs(data, "none")
+    for (method in c("holm", "hochberg")) {
+      pairs <- get_pairs(data, method)
+      expect_equal(pairs[c("Group 1", "Group 2", "Z Value")], none[c("Group 1", "Group 2", "Z Value")])
+      expect_equal(pairs$`P Value`, get(method)(none$`P Value`))
+    }
+  }
+  expect_equal(get_pairs(even, "holm")$Method[1], "Dunn's Test with Holm Correction")
+
+  # With group_by, the adjustment is done within each group.
+  repeated <- dplyr::bind_rows(two = even[even$group != "C", ], three = even, .id = "set") %>% dplyr::group_by(set)
+  for (method in c("holm", "hochberg")) {
+    pairs <- dplyr::ungroup(get_pairs(repeated, method))
+    expect_equal(pairs$`P Value`[pairs$set == "two"], get_pairs(even[even$group != "C", ], method)$`P Value`)
+    expect_equal(pairs$`P Value`[pairs$set == "three"], get_pairs(even, method)$`P Value`)
+  }
 })

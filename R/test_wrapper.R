@@ -2991,7 +2991,13 @@ exp_kruskal <- function(df, var1, var2, func2 = NULL, test_sig_level = 0.05, pai
       # Run dunn.test.
       # altp = TRUE is for two-sided P values, which can be compared with the significance level as they are.
       # By default, dunn.test returns one-sided ones, which are to be compared with the half of it.
-      res.dunn <- dunn.test::dunn.test(df.dunn[[var1_col]],df.dunn[[var2_col]], method=pairs_adjust, alpha=test_sig_level, altp=TRUE)
+      # dunn.test 1.4.1 fails with 2 groups and can return wrong P values with 3 or more groups
+      # for holm and hochberg. Use p.adjust for them instead. (tam#42375)
+      use_p_adjust <- pairs_adjust %in% c("holm", "hochberg")
+      res.dunn <- dunn.test::dunn.test(df.dunn[[var1_col]],df.dunn[[var2_col]], method=if (use_p_adjust) "none" else pairs_adjust, alpha=test_sig_level, altp=TRUE)
+      if (use_p_adjust) {
+        res.dunn$altP.adjusted <- p.adjust(res.dunn$altP, method=pairs_adjust)
+      }
 
       # Separate comparisons values like "Cat 1 - Cat 2" into "Cat 1" and "Cat 2".
       res.dunn <- tibble::as.tibble(res.dunn) %>%
