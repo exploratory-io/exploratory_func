@@ -1964,6 +1964,12 @@ exp_anova <- function(df, var1, var2, covariates = NULL, func2 = NULL, covariate
         df$.is.outlier <- NULL
       }
 
+      if (!with_repeated_measures) {
+        # oneway.test() and lm() do not use the rows with NA in a category or a covariate. Remove them so that the sum
+        # of squares, effect sizes, number of rows and power are from the same rows as the test. (tam#42083)
+        df <- df %>% tidyr::drop_na(dplyr::all_of(unname(c(var2_col, covariates))))
+      }
+
       # Re-check regardless of grouping -- see tam#38168 (same fix applied to
       # exp_ttest for this hand-copied block, "TODO: duplicated code with
       # exp_ttest" above). The top-level check can pass even when outlier
@@ -2001,6 +2007,8 @@ exp_anova <- function(df, var1, var2, covariates = NULL, func2 = NULL, covariate
       }
       if (with_repeated_measures) {
         model <- afex::aov_car(formula, data = df, type = "III")
+        # aov_car() does not use the subjects with missing data. Same as the above, remove their rows. (tam#42083)
+        df <- df %>% dplyr::filter(subject_id %in% model$data$long$subject_id)
       }
       else if (!is.null(covariates) || length(var2_col) > 1) {
         # For ANCOVA/2-way ANOVA, use lm() rather than aov(), since we need F statistic and P value as a lm in our summary later.
@@ -2089,11 +2097,10 @@ exp_anova <- function(df, var1, var2, covariates = NULL, func2 = NULL, covariate
                                                   var = var(x), 
                                                   n = length(x)))
           
-          # Welch's modified calculations
-          weights <- 1 / (group_stats$x[,"var"] / group_stats$x[,"n"])
-          grand_mean <- sum(group_stats$x[,"mean"] * weights) / sum(weights)
-          
-          ss_groups <- sum(weights * (group_stats$x[,"mean"] - grand_mean)^2)
+          # Use the unweighted sum of squares. The inverse-variance weights of Welch's method are
+          # only for the F value, and make this unitless, unlike ss_residuals. (tam#42083)
+          grand_mean <- mean(df[[var1_col]])
+          ss_groups <- sum(group_stats$x[,"n"] * (group_stats$x[,"mean"] - grand_mean)^2)
           ss_residuals <- sum((group_stats$x[,"n"] - 1) * group_stats$x[,"var"])
           
           ms_groups <- ss_groups / df_groups
@@ -2475,7 +2482,8 @@ tidy.anova_exploratory <- function(x, type="model", conf_level=0.95, pairs_adjus
         total <- sum(ret$sumsq)
         total_df <- sum(ret$df)
         error_sumsq <- (ret %>% filter(term=="Residuals"))$sumsq
-        error_meansq <- (ret %>% filter(term=="Residuals"))$meansq
+        # Not the Mean Square in the table, which is based on Welch's DF when equal variances are not assumed. (tam#42083)
+        error_meansq <- error_sumsq / (tot_n_rows - k)
         ret <- ret %>% dplyr::mutate(`Eta Squared`=sumsq/!!total)
         ret <- ret %>% dplyr::mutate(`Partial Eta Squared`=sumsq/(sumsq+error_sumsq))
         ret <- ret %>% dplyr::mutate(`Cohen's F`=ifelse(`Eta Squared`<1, sqrt(`Eta Squared`/(1-`Eta Squared`)), NA_real_))
@@ -2976,11 +2984,20 @@ exp_kruskal <- function(df, var1, var2, func2 = NULL, test_sig_level = 0.05, pai
       # the variable names with " - ".
       preprocessed <- is.character(df.dunn[[var2_col]]) || is.factor(df.dunn[[var2_col]])
       if (preprocessed) {
-        df.dunn[[var2_col]] <- stringr::str_replace_all(df.dunn[[var2_col]], " - ", "__SeP__")
+        # Character groups would coerce the Dunn rank matrix to text.
+        df.dunn[[var2_col]] <- factor(stringr::str_replace_all(df.dunn[[var2_col]], " - ", "__SeP__"))
       }
 
       # Run dunn.test.
-      res.dunn <- dunn.test::dunn.test(df.dunn[[var1_col]],df.dunn[[var2_col]], method=pairs_adjust, alpha=test_sig_level)
+      # altp = TRUE is for two-sided P values, which can be compared with the significance level as they are.
+      # By default, dunn.test returns one-sided ones, which are to be compared with the half of it.
+      # dunn.test 1.4.1 fails with 2 groups and can return wrong P values with 3 or more groups
+      # for holm and hochberg. Use p.adjust for them instead. (tam#42375)
+      use_p_adjust <- pairs_adjust %in% c("holm", "hochberg")
+      res.dunn <- dunn.test::dunn.test(df.dunn[[var1_col]],df.dunn[[var2_col]], method=if (use_p_adjust) "none" else pairs_adjust, alpha=test_sig_level, altp=TRUE)
+      if (use_p_adjust) {
+        res.dunn$altP.adjusted <- p.adjust(res.dunn$altP, method=pairs_adjust)
+      }
 
       # Separate comparisons values like "Cat 1 - Cat 2" into "Cat 1" and "Cat 2".
       res.dunn <- tibble::as.tibble(res.dunn) %>%
@@ -3049,10 +3066,12 @@ tidy.kruskal_exploratory <- function(x, type="model", conf_level=0.95) {
   }
   else if (type == "pairs") {
     ret <- tibble::as_tibble(x$dunn.test)
-    ret <- ret %>% dplyr::select(-chi2, -P)
+    # P and P.adjusted are for the models saved before we started using altp = TRUE.
+    ret <- ret %>% dplyr::select(-any_of(c("chi2", "altP", "P")))
     ret <- ret %>% dplyr::select(`Group 1`, `Group 2`, everything())
-    ret <- ret %>% dplyr::rename(`Z Value`=Z,
-                                 `P Value`=P.adjusted)
+    ret <- ret %>% dplyr::rename(any_of(c(`Z Value`="Z",
+                                          `P Value`="altP.adjusted",
+                                          `P Value`="P.adjusted")))
     method <- switch(x$pairs_adjust,
       "none" = "Dunn's Test with No Adjustment",
       "bonferroni" = "Dunn's Test with Bonferroni Correction",

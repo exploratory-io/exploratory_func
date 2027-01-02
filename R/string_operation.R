@@ -790,7 +790,8 @@ str_replace_word <- function(string, start = 1L, end = start, sep = fixed(" "), 
 }
 
 get_emoji_regex <- function() {
-  regexp = "\\p{EMOJI}|\\p{EMOJI_PRESENTATION}|\\p{EMOJI_MODIFIER_BASE}|\\p{EMOJI_MODIFIER}\\p{EMOJI_COMPONENT}";
+  # ASCII keycap bases have the Emoji property even when used as plain text.
+  regexp = "(?![0-9#*])\\p{EMOJI}|\\p{EMOJI_PRESENTATION}|\\p{EMOJI_MODIFIER_BASE}|\\p{EMOJI_MODIFIER}\\p{EMOJI_COMPONENT}";
   # it seems above condition does not cover all emojis.
   # So we will manually add below emojis. (ref: https://github.com/gagolews/stringi/issues/279)
   regexp = stringr::str_c(regexp, "|\U0001f970|\U0001f975|\U0001f976|\U0001f973|\U0001f974|\U0001f97a|\U0001f9b8|\U0001f9b9|\U0001f9b5|\U0001f9b6|\U0001f9b0|\U0001f9b1|\U0001f9b2", sep = "")
@@ -801,7 +802,9 @@ get_emoji_regex <- function() {
   regexp = stringr::str_c(regexp, "|\U0001f9ef|\u267e",  sep = "")
   # Handle zero-width joiner (\u200d) prefixing another emoji. https://en.wikipedia.org/wiki/Zero-width_joiner
   # Also handle variation selector (\ufe0e, \ufe0f) suffixing emoji. https://en.wikipedia.org/wiki/Variation_Selectors_(Unicode_block)
-  regexp = stringr::str_c("\u200d?(", regexp, ")(\ufe0e|\ufe0f)?",  sep = "")
+  # A keycap requires the enclosing mark, with an optional emoji variation selector.
+  keycap <- "[0-9#*]\ufe0f?\u20e3"
+  regexp = stringr::str_c("\u200d?(?:", keycap, "|(?:", regexp, ")(?:\ufe0e|\ufe0f)?)")
   regexp
 }
 

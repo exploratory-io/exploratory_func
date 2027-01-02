@@ -4618,6 +4618,10 @@ filter_cascade <- function(.data, ...){
 #'@export
 
 within_date_range <- function(date_column, operator){
+  # Compare by date. Otherwise, only 0:00 of today matches with today. (tam#42085)
+  if (lubridate::is.POSIXct(date_column)) {
+    date_column <- lubridate::as_date(date_column)
+  }
   if (operator == "today") {
     result <- date_column == lubridate::today()
   } else if (operator == "last_7_days") {

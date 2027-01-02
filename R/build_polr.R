@@ -408,6 +408,14 @@ clm_predict <- function(object, newdata = NULL, type = "prob") {
       object$orig_target_col %in% colnames(newdata)) {
     newdata <- newdata[, setdiff(colnames(newdata), object$orig_target_col), drop = FALSE]
   }
+  # predict.clm() adds the response column back by the backticked name when the name is
+  # non-syntactic, e.g. has a space, and then cannot find it. Give this copy of the model
+  # a syntactic response name that is not in newdata. (tam#42092)
+  resp <- utils::tail(make.unique(c(colnames(newdata), ".response")), 1)
+  object$terms[[2]] <- as.name(resp)
+  attr(object$terms, "variables")[[2]] <- as.name(resp)
+  attr(object$terms, "predvars")[[2]] <- as.name(resp)
+  names(attr(object$terms, "dataClasses"))[[1]] <- resp
   res <- if (is.null(newdata)) {
     stats::predict(object, type = type)
   } else {

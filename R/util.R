@@ -549,7 +549,13 @@ list_extract <- function(column, position = 1, rownum = 1) {
 #' @export
 list_to_text <- function(column, sep = ", ") {
   loadNamespace("stringr")
+  # Extract menu generates list_to_text(str_extract_all(...)) or list_to_text(str_extract_inside(...)).
+  # Only for them, keep NA as NA. Converting a list column to text, list_to_text(column), gives "NA". (tam#42089)
+  keep_na <- rlang::is_call(substitute(column), c("str_extract_all", "str_extract_inside"))
   ret <- sapply(column, function(x) {
+    if (keep_na && identical(x, NA_character_)) {
+      return(NA_character_)
+    }
     ret <- stringr::str_c(stringr::str_replace_na(x), collapse = sep)
     if(identical(ret, character(0))){
       # if it's character(0). Not too sure if this would still happen now that we do str_replace_na first.

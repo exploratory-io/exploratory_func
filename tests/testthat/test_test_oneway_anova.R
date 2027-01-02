@@ -90,7 +90,7 @@ test_that("Test One-way ANOVA", {
                 "Eta Squared", "Partial Eta Squared", "Cohen's F", "Omega Squared"))
   expect_equal(ret.model$`F Value`[1], 2.50, tolerance = 0.01)
   expect_equal(ret.model$`P Value`[1], 0.114, tolerance = 0.001)
-  expect_equal(ret.model$Power[1], 0.236, tolerance = 0.001)
+  expect_equal(ret.model$Power[1], 0.347, tolerance = 0.001)
 
 
   ret.shapiro <- ret %>% tidy_rowwise(model, type="shapiro", shapiro_seed=)
@@ -98,7 +98,7 @@ test_that("Test One-way ANOVA", {
               c("W Value", "P Value", "Method", "Rows", "Result"))
   expect_equal(unname(ret.shapiro$`W Value`), 0.997, tolerance = 0.001)
   expect_equal(unname(ret.shapiro$`P Value`), 0.137, tolerance = 0.001)
-  expect_equal(ret.shapiro$Rows, 900)
+  expect_equal(ret.shapiro$Rows, 722) # Rows with NA category are not included.
   expect_equal(ret.shapiro$Result, "Normality assumption is valid.")
 
   ret.prob_dist <- ret %>% tidy_rowwise(model, type="prob_dist")
@@ -139,7 +139,7 @@ test_that("Test One-way ANOVA", {
                 "Eta Squared", "Partial Eta Squared", "Cohen's F", "Omega Squared"))
   expect_equal(nrow(ret.model), 9)  # 3 rows for each facet level
   expect_equal(ret.model$`F Value`[c(1,4,7)], c(0.966, 1.31, 0.166), tolerance = 0.01)
-  expect_equal(ret.model$Power[c(1,4,7)], c(0.210, 0.125, 0.0645), tolerance = 0.001)
+  expect_equal(ret.model$Power[c(1,4,7)], c(0.1641, 0.1988, 0.0691), tolerance = 0.001)
 
 
   ret.shapiro <- ret %>% tidy_rowwise(model, type="shapiro", shapiro_seed=)
@@ -187,7 +187,7 @@ test_that("Test One-way ANOVA", {
                 "Eta Squared", "Partial Eta Squared", "Cohen's F", "Omega Squared"))
   expect_equal(ret.model$`F Value`[1], 2.50, tolerance = 0.01)
   expect_equal(ret.model$`P Value`[1], 0.114, tolerance = 0.001)
-  expect_equal(ret.model$Power[1], 0.236, tolerance = 0.001)
+  expect_equal(ret.model$Power[1], 0.347, tolerance = 0.001)
 
 
   ret.shapiro <- ret %>% tidy_rowwise(model, type="shapiro", shapiro_seed=)
@@ -195,7 +195,7 @@ test_that("Test One-way ANOVA", {
               c("W Value", "P Value", "Method", "Rows", "Result"))
   expect_equal(unname(ret.shapiro$`W Value`), 0.997, tolerance = 0.001)
   expect_equal(unname(ret.shapiro$`P Value`), 0.167, tolerance = 0.001)
-  expect_equal(ret.shapiro$Rows, 900)
+  expect_equal(ret.shapiro$Rows, 722) # Rows with NA category are not included.
   expect_equal(ret.shapiro$Result, "Normality assumption is valid.")
 
   ret.prob_dist <- ret %>% tidy_rowwise(model, type="prob_dist")
@@ -236,7 +236,7 @@ test_that("Test One-way ANOVA", {
                 "Eta Squared", "Partial Eta Squared", "Cohen's F", "Omega Squared"))
   expect_equal(nrow(ret.model), 9)  # 3 rows for each facet level
   expect_equal(ret.model$`F Value`[c(1,4,7)], c(0.969, 1.32, 0.166), tolerance = 0.01)
-  expect_equal(ret.model$Power[c(1,4,7)], c(0.210, 0.125, 0.0645), tolerance = 0.001)
+  expect_equal(ret.model$Power[c(1,4,7)], c(0.1641, 0.1988, 0.0691), tolerance = 0.001)
 
   ret.shapiro <- ret %>% tidy_rowwise(model, type="shapiro", shapiro_seed=)
   expect_equal(colnames(ret.shapiro),
@@ -315,4 +315,96 @@ test_that("One-way ANOVA with unequal variances is not affected by an empty leve
   expect_equal(ret.model$DF[1], 1)
   expect_equal(ret.model$DF[2], unname(ow$parameter[2]), tolerance = 1e-8)
   expect_false(any(is.na(ret.model$`Sum of Squares`[1:3])))
+})
+
+test_that("One-way ANOVA with unequal variances reports unweighted sum of squares and effect sizes (tam#42083)", {
+  set.seed(3)
+  # Unbalanced groups with different variances.
+  data <- data.frame(y = c(rnorm(8, 5, 1), rnorm(20, 7, 4), rnorm(35, 6, 2)), g = rep(c("a", "b", "c"), c(8, 20, 35)))
+
+  check <- function(data) {
+    ret <- data %>% exp_anova(y, g, var.equal = FALSE) %>% tidy_rowwise(model, type = "model")
+    aov_summary <- summary(aov(y ~ g, data = data))[[1]]
+    ss <- aov_summary$`Sum Sq`
+    ms_error <- aov_summary$`Mean Sq`[2]
+    expect_equal(ret$`Sum of Squares`, c(ss, sum(ss)), tolerance = 1e-8)
+    expect_equal(ret$`SS Ratio`, c(ss, sum(ss)) / sum(ss), tolerance = 1e-8)
+    expect_equal(ret$`Mean Square`[1], aov_summary$`Mean Sq`[1], tolerance = 1e-8)
+    expect_equal(ret$`Eta Squared`[1], ss[1] / sum(ss), tolerance = 1e-8)
+    expect_equal(ret$`Partial Eta Squared`[1], ss[1] / sum(ss), tolerance = 1e-8)
+    expect_equal(ret$`Cohen's F`[1], sqrt(ss[1] / ss[2]), tolerance = 1e-8)
+    expect_equal(ret$`Omega Squared`[1], (ss[1] - aov_summary$Df[1] * ms_error) / (sum(ss) + ms_error), tolerance = 1e-8)
+    # The test itself stays Welch's.
+    ow <- oneway.test(y ~ g, data = data, var.equal = FALSE)
+    expect_equal(ret$`F Value`[1], unname(ow$statistic), tolerance = 1e-8)
+    expect_equal(ret$DF[1:2], unname(ow$parameter), tolerance = 1e-8)
+    expect_equal(ret$`P Value`[1], ow$p.value, tolerance = 1e-8)
+  }
+  check(data)
+  check(data %>% dplyr::mutate(y = y / 100)) # Effect sizes do not depend on the unit.
+  check(data %>% dplyr::filter(g != "c")) # 2 groups.
+})
+
+test_that("One-way ANOVA does not use the rows whose category is NA (tam#42083)", {
+  data <- datasets::ToothGrowth %>% dplyr::mutate(dose = as.character(dose), supp = as.character(supp))
+  # c() is to make exp_anova take the value of the variable rather than its name.
+  expect_same_as_complete <- function(data, category, ...) {
+    complete <- data[!is.na(data[[category]]), ]
+    for (type in c("model", "emmeans", "pairs", "levene", "shapiro", "data_summary", "data")) {
+      actual <- data %>% exp_anova("len", c(category), ...) %>% tidy_rowwise(model, type = type)
+      expected <- complete %>% exp_anova("len", c(category), ...) %>% tidy_rowwise(model, type = type)
+      expect_equal(as.data.frame(actual), as.data.frame(expected), info = type)
+    }
+  }
+  for (var.equal in c(TRUE, FALSE)) {
+    for (rows in list(c(1, 5, 22, 30, 41, 60), 7)) { # 6 rows, and only 1 row with NA category.
+      na_data <- data
+      na_data$dose[rows] <- NA
+      na_data$supp[rows] <- NA
+      na_data$len[rows] <- 200 # Far from the other rows, so that it is noticeable if they are used.
+      expect_same_as_complete(na_data, "dose", var.equal = var.equal)
+      expect_same_as_complete(na_data, "supp", var.equal = var.equal) # 2 groups.
+      expect_same_as_complete(na_data, "dose", var.equal = var.equal, power = 0.8)
+
+      ret <- na_data %>% exp_anova(len, dose, var.equal = var.equal) %>% tidy_rowwise(model, type = "model")
+      ss <- summary(aov(len ~ dose, data = na_data))[[1]]$`Sum Sq`
+      expect_equal(ret$`Sum of Squares`, c(ss, sum(ss)), tolerance = 1e-8)
+      expect_equal(ret$`Eta Squared`[1], ss[1] / sum(ss), tolerance = 1e-8)
+      expect_equal(ret$Rows[1], 60 - length(rows))
+    }
+  }
+})
+
+test_that("2-way ANOVA and ANCOVA do not use the rows with NA in a category or a covariate (tam#42083)", {
+  set.seed(1)
+  data <- datasets::ToothGrowth %>% dplyr::mutate(dose = as.character(dose), supp = as.character(supp),
+                                                  cov1 = rnorm(60), cov2 = rnorm(60) + len / 10)
+  rows <- c(1, 5, 22, 30, 41, 60)
+  expect_same_as_complete <- function(na_cols, var2, covariates = NULL, with_interaction = FALSE) {
+    na_data <- data
+    for (i in seq_along(na_cols)) { # Different rows for each column.
+      na_data[[na_cols[i]]][rows + i - 1 - (rows == 60) * (i - 1) * 2] <- NA
+    }
+    complete <- na_data[stats::complete.cases(na_data), ]
+    na_data$len[!stats::complete.cases(na_data)] <- 200 # Noticeable if they are used.
+    run <- function(df, type) {
+      as.data.frame(df %>% exp_anova("len", c(var2), covariates = covariates, with_interaction = with_interaction) %>%
+                      tidy_rowwise(model, type = type))
+    }
+    for (type in c("model", "emmeans", "pairs", "levene", "shapiro", "data_summary", "data")) {
+      expect_equal(run(na_data, type), run(complete, type), info = paste(c(na_cols, type), collapse = " "))
+    }
+    ret <- run(na_data, "model")
+    fml <- as.formula(paste("len ~", paste(c(var2, covariates), collapse = if (with_interaction) "*" else "+")))
+    contrasts <- stats::setNames(rep(list("contr.helmert"), length(var2)), var2)
+    ss3 <- car::Anova(lm(fml, data = complete, contrasts = contrasts), type = "III")$`Sum Sq`[-1]
+    total <- sum((complete$len - mean(complete$len))^2)
+    expect_equal(ret$`Sum of Squares`, c(ss3, total), tolerance = 1e-8)
+    expect_equal(head(ret$`Eta Squared`, -2), head(ss3, -1) / total, tolerance = 1e-8)
+  }
+  expect_same_as_complete("dose", c("dose", "supp"))
+  expect_same_as_complete(c("dose", "supp"), c("dose", "supp"), with_interaction = TRUE)
+  expect_same_as_complete("dose", "dose", covariates = "cov1")
+  expect_same_as_complete("cov1", "dose", covariates = "cov1", with_interaction = TRUE)
+  expect_same_as_complete(c("dose", "cov1", "cov2"), "dose", covariates = c("cov1", "cov2"))
 })
