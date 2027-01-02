@@ -1,0 +1,307 @@
+target	position	row	is_na	value
+alphabets	any	1	FALSE	a, b
+alphabets	any	2	TRUE	
+alphabets	any	3	FALSE	
+alphabets	any	4	FALSE	
+alphabets	any	5	FALSE	NA
+alphabets	any	6	FALSE	
+alphabets	any	7	FALSE	NA
+alphabets	any	8	FALSE	
+alphabets	any	9	FALSE	x, y, jp, z, w, com
+alphabets	any	10	FALSE	
+alphabets	any	11	FALSE	
+alphabets	any	12	FALSE	a
+alphabets	any	13	FALSE	a
+alphabets	any	14	FALSE	NANA
+alphabets	any	15	FALSE	n
+alphabets	any	16	FALSE	nan
+alphabets	any	17	FALSE	
+alphabets	start	1	FALSE	a
+alphabets	start	2	TRUE	
+alphabets	start	3	FALSE	
+alphabets	start	4	FALSE	
+alphabets	start	5	FALSE	NA
+alphabets	start	6	FALSE	
+alphabets	start	7	FALSE	NA
+alphabets	start	8	FALSE	
+alphabets	start	9	FALSE	x
+alphabets	start	10	FALSE	
+alphabets	start	11	FALSE	
+alphabets	start	12	FALSE	a
+alphabets	start	13	FALSE	
+alphabets	start	14	FALSE	NANA
+alphabets	start	15	FALSE	
+alphabets	start	16	FALSE	nan
+alphabets	start	17	FALSE	
+alphabets	end	1	FALSE	
+alphabets	end	2	TRUE	
+alphabets	end	3	FALSE	
+alphabets	end	4	FALSE	
+alphabets	end	5	FALSE	NA
+alphabets	end	6	FALSE	
+alphabets	end	7	FALSE	
+alphabets	end	8	FALSE	
+alphabets	end	9	FALSE	com
+alphabets	end	10	FALSE	
+alphabets	end	11	FALSE	
+alphabets	end	12	FALSE	
+alphabets	end	13	FALSE	a
+alphabets	end	14	FALSE	
+alphabets	end	15	FALSE	
+alphabets	end	16	FALSE	nan
+alphabets	end	17	FALSE	
+characters	any	1	FALSE	a, b
+characters	any	2	TRUE	
+characters	any	3	FALSE	なし
+characters	any	4	FALSE	
+characters	any	5	FALSE	NA
+characters	any	6	FALSE	
+characters	any	7	FALSE	NA
+characters	any	8	FALSE	
+characters	any	9	FALSE	x, y, jp, と, z, w, com
+characters	any	10	FALSE	東京, と, 大阪
+characters	any	11	FALSE	
+characters	any	12	FALSE	a
+characters	any	13	FALSE	a
+characters	any	14	FALSE	NANA
+characters	any	15	FALSE	Ünï
+characters	any	16	FALSE	nan
+characters	any	17	FALSE	
+characters	start	1	FALSE	a
+characters	start	2	TRUE	
+characters	start	3	FALSE	なし
+characters	start	4	FALSE	
+characters	start	5	FALSE	NA
+characters	start	6	FALSE	
+characters	start	7	FALSE	NA
+characters	start	8	FALSE	
+characters	start	9	FALSE	x
+characters	start	10	FALSE	
+characters	start	11	FALSE	
+characters	start	12	FALSE	a
+characters	start	13	FALSE	
+characters	start	14	FALSE	NANA
+characters	start	15	FALSE	Ünï
+characters	start	16	FALSE	nan
+characters	start	17	FALSE	
+characters	end	1	FALSE	
+characters	end	2	TRUE	
+characters	end	3	FALSE	なし
+characters	end	4	FALSE	
+characters	end	5	FALSE	NA
+characters	end	6	FALSE	
+characters	end	7	FALSE	
+characters	end	8	FALSE	
+characters	end	9	FALSE	com
+characters	end	10	FALSE	
+characters	end	11	FALSE	
+characters	end	12	FALSE	
+characters	end	13	FALSE	a
+characters	end	14	FALSE	
+characters	end	15	FALSE	
+characters	end	16	FALSE	nan
+characters	end	17	FALSE	
+numbers	any	1	FALSE	12, 3
+numbers	any	2	TRUE	
+numbers	any	3	FALSE	
+numbers	any	4	FALSE	
+numbers	any	5	FALSE	
+numbers	any	6	FALSE	12
+numbers	any	7	FALSE	7
+numbers	any	8	FALSE	
+numbers	any	9	FALSE	9
+numbers	any	10	FALSE	
+numbers	any	11	FALSE	
+numbers	any	12	FALSE	1
+numbers	any	13	FALSE	1
+numbers	any	14	FALSE	3
+numbers	any	15	FALSE	3
+numbers	any	16	FALSE	
+numbers	any	17	FALSE	0
+numbers	start	1	FALSE	
+numbers	start	2	TRUE	
+numbers	start	3	FALSE	
+numbers	start	4	FALSE	
+numbers	start	5	FALSE	
+numbers	start	6	FALSE	12
+numbers	start	7	FALSE	
+numbers	start	8	FALSE	
+numbers	start	9	FALSE	
+numbers	start	10	FALSE	
+numbers	start	11	FALSE	
+numbers	start	12	FALSE	
+numbers	start	13	FALSE	1
+numbers	start	14	FALSE	
+numbers	start	15	FALSE	
+numbers	start	16	FALSE	
+numbers	start	17	FALSE	0
+numbers	end	1	FALSE	3
+numbers	end	2	TRUE	
+numbers	end	3	FALSE	
+numbers	end	4	FALSE	
+numbers	end	5	FALSE	
+numbers	end	6	FALSE	12
+numbers	end	7	FALSE	7
+numbers	end	8	FALSE	
+numbers	end	9	FALSE	
+numbers	end	10	FALSE	
+numbers	end	11	FALSE	
+numbers	end	12	FALSE	1
+numbers	end	13	FALSE	
+numbers	end	14	FALSE	3
+numbers	end	15	FALSE	3
+numbers	end	16	FALSE	
+numbers	end	17	FALSE	0
+alphanumeric	any	1	FALSE	a12b3
+alphanumeric	any	2	TRUE	
+alphanumeric	any	3	FALSE	
+alphanumeric	any	4	FALSE	
+alphanumeric	any	5	FALSE	NA
+alphanumeric	any	6	FALSE	12
+alphanumeric	any	7	FALSE	NA, 7
+alphanumeric	any	8	FALSE	
+alphanumeric	any	9	FALSE	x, y, jp, z9, w, com
+alphanumeric	any	10	FALSE	
+alphanumeric	any	11	FALSE	
+alphanumeric	any	12	FALSE	a1
+alphanumeric	any	13	FALSE	1a
+alphanumeric	any	14	FALSE	NANA3
+alphanumeric	any	15	FALSE	n, 3
+alphanumeric	any	16	FALSE	nan
+alphanumeric	any	17	FALSE	0
+alphanumeric	start	1	FALSE	a12b3
+alphanumeric	start	2	TRUE	
+alphanumeric	start	3	FALSE	
+alphanumeric	start	4	FALSE	
+alphanumeric	start	5	FALSE	NA
+alphanumeric	start	6	FALSE	12
+alphanumeric	start	7	FALSE	NA
+alphanumeric	start	8	FALSE	
+alphanumeric	start	9	FALSE	x
+alphanumeric	start	10	FALSE	
+alphanumeric	start	11	FALSE	
+alphanumeric	start	12	FALSE	a1
+alphanumeric	start	13	FALSE	1a
+alphanumeric	start	14	FALSE	NANA3
+alphanumeric	start	15	FALSE	
+alphanumeric	start	16	FALSE	nan
+alphanumeric	start	17	FALSE	0
+alphanumeric	end	1	FALSE	a12b3
+alphanumeric	end	2	TRUE	
+alphanumeric	end	3	FALSE	
+alphanumeric	end	4	FALSE	
+alphanumeric	end	5	FALSE	NA
+alphanumeric	end	6	FALSE	12
+alphanumeric	end	7	FALSE	7
+alphanumeric	end	8	FALSE	
+alphanumeric	end	9	FALSE	com
+alphanumeric	end	10	FALSE	
+alphanumeric	end	11	FALSE	
+alphanumeric	end	12	FALSE	a1
+alphanumeric	end	13	FALSE	1a
+alphanumeric	end	14	FALSE	NANA3
+alphanumeric	end	15	FALSE	3
+alphanumeric	end	16	FALSE	nan
+alphanumeric	end	17	FALSE	0
+charactersAndNumbers	any	1	FALSE	a12b3
+charactersAndNumbers	any	2	TRUE	
+charactersAndNumbers	any	3	FALSE	なし
+charactersAndNumbers	any	4	FALSE	
+charactersAndNumbers	any	5	FALSE	NA
+charactersAndNumbers	any	6	FALSE	12
+charactersAndNumbers	any	7	FALSE	NA, 7
+charactersAndNumbers	any	8	FALSE	
+charactersAndNumbers	any	9	FALSE	x, y, jp, と, z9, w, com
+charactersAndNumbers	any	10	FALSE	東京, と, 大阪
+charactersAndNumbers	any	11	FALSE	
+charactersAndNumbers	any	12	FALSE	a1
+charactersAndNumbers	any	13	FALSE	1a
+charactersAndNumbers	any	14	FALSE	NANA3
+charactersAndNumbers	any	15	FALSE	Ünï3
+charactersAndNumbers	any	16	FALSE	nan
+charactersAndNumbers	any	17	FALSE	0
+charactersAndNumbers	start	1	FALSE	a12b3
+charactersAndNumbers	start	2	TRUE	
+charactersAndNumbers	start	3	FALSE	なし
+charactersAndNumbers	start	4	FALSE	
+charactersAndNumbers	start	5	FALSE	NA
+charactersAndNumbers	start	6	FALSE	12
+charactersAndNumbers	start	7	FALSE	NA
+charactersAndNumbers	start	8	FALSE	
+charactersAndNumbers	start	9	FALSE	x
+charactersAndNumbers	start	10	FALSE	
+charactersAndNumbers	start	11	FALSE	
+charactersAndNumbers	start	12	FALSE	a1
+charactersAndNumbers	start	13	FALSE	1a
+charactersAndNumbers	start	14	FALSE	NANA3
+charactersAndNumbers	start	15	FALSE	Ünï3
+charactersAndNumbers	start	16	FALSE	nan
+charactersAndNumbers	start	17	FALSE	0
+charactersAndNumbers	end	1	FALSE	a12b3
+charactersAndNumbers	end	2	TRUE	
+charactersAndNumbers	end	3	FALSE	なし
+charactersAndNumbers	end	4	FALSE	
+charactersAndNumbers	end	5	FALSE	NA
+charactersAndNumbers	end	6	FALSE	12
+charactersAndNumbers	end	7	FALSE	7
+charactersAndNumbers	end	8	FALSE	
+charactersAndNumbers	end	9	FALSE	com
+charactersAndNumbers	end	10	FALSE	
+charactersAndNumbers	end	11	FALSE	
+charactersAndNumbers	end	12	FALSE	a1
+charactersAndNumbers	end	13	FALSE	1a
+charactersAndNumbers	end	14	FALSE	NANA3
+charactersAndNumbers	end	15	FALSE	Ünï3
+charactersAndNumbers	end	16	FALSE	nan
+charactersAndNumbers	end	17	FALSE	0
+email	any	1	FALSE	
+email	any	2	TRUE	
+email	any	3	FALSE	
+email	any	4	FALSE	
+email	any	5	FALSE	
+email	any	6	FALSE	
+email	any	7	FALSE	
+email	any	8	FALSE	
+email	any	9	FALSE	x@y.jp, z9@w.com
+email	any	10	FALSE	
+email	any	11	FALSE	
+email	any	12	FALSE	
+email	any	13	FALSE	
+email	any	14	FALSE	
+email	any	15	FALSE	
+email	any	16	FALSE	
+email	any	17	FALSE	
+email	start	1	FALSE	
+email	start	2	TRUE	
+email	start	3	FALSE	
+email	start	4	FALSE	
+email	start	5	FALSE	
+email	start	6	FALSE	
+email	start	7	FALSE	
+email	start	8	FALSE	
+email	start	9	FALSE	x@y.jp
+email	start	10	FALSE	
+email	start	11	FALSE	
+email	start	12	FALSE	
+email	start	13	FALSE	
+email	start	14	FALSE	
+email	start	15	FALSE	
+email	start	16	FALSE	
+email	start	17	FALSE	
+email	end	1	FALSE	
+email	end	2	TRUE	
+email	end	3	FALSE	
+email	end	4	FALSE	
+email	end	5	FALSE	
+email	end	6	FALSE	
+email	end	7	FALSE	
+email	end	8	FALSE	
+email	end	9	FALSE	z9@w.com
+email	end	10	FALSE	
+email	end	11	FALSE	
+email	end	12	FALSE	
+email	end	13	FALSE	
+email	end	14	FALSE	
+email	end	15	FALSE	
+email	end	16	FALSE	
+email	end	17	FALSE	
