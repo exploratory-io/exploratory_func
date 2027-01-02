@@ -3,8 +3,9 @@
 cd "$(dirname "$0")"; REF=${1:-origin/feature/v17-4-fixes}; W=${2:-$(mktemp -d)}; mkdir -p "$W/log" results
 ISSUES="42083 42084 42085 42087 42088 42089 42092"; : "${CHECK_DEPS:?依存パッケージの library を指定}"; export CHECK_DEPS
 ./install.sh origin/master "$W/lib-master" & a=$!; ./install.sh "$REF" "$W/lib-fix" & b=$!; wait $a || exit 2; wait $b || exit 2
-for l in master fix; do for i in $ISSUES; do (Rscript check.R "$W/lib-$l" $l $i > "$W/log/$l-$i.log" 2>&1; echo "終了コード $?" >> "$W/log/$l-$i.log") & done; done; wait
-{ for l in master fix; do echo "$l = $(cat "$W/lib-$l/REF")"; done; for i in $ISSUES; do cat "$W/log/master-$i.log" "$W/log/fix-$i.log"; done; } > results/summary.txt
+for l in master fix; do for i in $ISSUES; do (Rscript check.R "$W/lib-$l" $l $i > "$W/log/$l-$i.log" 2>&1; echo "終了コード $?" >> "$W/log/$l-$i.log") & done; (Rscript check_multi.R "$W/lib-$l" $l "$W/$l.rds" > "$W/log/$l-multi.log" 2>&1; echo "終了コード $?" >> "$W/log/$l-multi.log") & done; wait
+Rscript same_as_before.R "$W/master.rds" "$W/fix.rds" > "$W/log/fix-same.log" 2>&1; echo "終了コード $?" >> "$W/log/fix-same.log"
+{ for l in master fix; do echo "$l = $(cat "$W/lib-$l/REF")"; done; for i in $ISSUES; do cat "$W/log/master-$i.log" "$W/log/fix-$i.log"; done; cat "$W/log/master-multi.log" "$W/log/fix-multi.log" "$W/log/fix-same.log"; } > results/summary.txt
 cat results/summary.txt
 # JAVA・TLA2TOOLS・LEAN があれば、モデルを流し、反例を本物の R の関数でもたどる
 if [ -n "${JAVA:-}" ] && [ -n "${TLA2TOOLS:-}" ] && [ -n "${LEAN:-}" ]; then

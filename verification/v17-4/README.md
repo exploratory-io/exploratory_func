@@ -2,7 +2,7 @@
 
 直した人とは別の担当が、計算と加工の結果を確かめた記録です。製品のコード（`R/`）は変えていません。
 
-- 直す前: origin/master `68651aa4`。直した後: origin/feature/v17-4-fixes `a71166db`。
+- 直す前: origin/master `68651aa4`。直した後: origin/feature/v17-4-fixes `8ccb9b34`（1 回目は `a71166db`）。
 - 正しい値（`expected/`）は、直しの差分を読む前に `5b9f193b` で固定しました。後から変えたのは `42088.tsv` に絵文字の版の列を足したことだけで、正しい結果の列は同じです。
 
 ## 流し直す
@@ -23,6 +23,9 @@ CHECK_DEPS=<依存パッケージの library> JAVA=<java> TLA2TOOLS=<tla2tools.j
 | `make_expected.R` | 正しい値を 2 通り以上で計算し、合わなければ止まる |
 | `check.R` | 正しい値と R パッケージの値を比べる |
 | `models/` | TLA+ の 3 つのモデルと Lean 4 の証明。`-before`・`-shifted`・`-tz` は違反が出るのが正しい |
+| `cases_multi.R`・`make_expected_multi.R`・`check_multi.R` | 2 要因・共変量・繰り返しの分散分析の検算。正しい値は `90eb62bd` で固定 |
+| `same_as_before.R` | 空の行が無いデータで、直す前と後の表が同じか |
+| `pvalue_dunn.R` | ペアの比較の片側と両側の P値 |
 | `replay.R` | モデルの反例を、本物の R の関数に 1 本ずつ流す |
 | `examples.R` | 残った問題の小さな例 |
 | `results/` | 最後に流した結果。`*-mismatch.tsv` の `gate` が FALSE の行は参考 |

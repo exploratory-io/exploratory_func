@@ -1,5 +1,5 @@
 master = 68651aa4c7b56aeca38d7a8500d93866ef6990f4
-fix = a71166db8e1bd1d4d305b4e06159f2dc215c22b1
+fix = 8ccb9b3423c95c093ce5c72c853eaa9447e42403
 master #42083 合否の項目 3672 / 一致 1224 / 不一致 2448 (データ 204 組のうち 204 組で不一致)
    不一致 cohenf 204 / 204 
    不一致 eta2 204 / 204 
@@ -23,29 +23,17 @@ master #42083 合否の項目 3672 / 一致 1224 / 不一致 2448 (データ 204
    参考 行数 カテゴリが空の行あり 一致 0 / 40 
    参考 行数 カテゴリが空の行なし 一致 164 / 164 
 終了コード 1
-fix #42083 合否の項目 3672 / 一致 3192 / 不一致 480 (データ 204 組のうち 40 組で不一致)
-   不一致 cohenf 40 / 204 
-   不一致 eta2 40 / 204 
-   不一致 MSB 40 / 204 
-   不一致 omega2 40 / 204 
-   不一致 peta2 40 / 204 
-   不一致 ratioB 40 / 204 
-   不一致 ratioW 40 / 204 
-   不一致 SSB 40 / 204 
-   不一致 SST 40 / 204 
-   不一致 検出力指定 ratioB 40 / 204 
-   不一致 検出力指定 SSB 40 / 204 
-   不一致 検出力指定 SST 40 / 204 
+fix #42083 合否の項目 3672 / 一致 3672 / 不一致 0 (データ 204 組のうち 0 組で不一致)
    参考 alt_omega2_AnL 一致 0 / 204 
    参考 alt_omega2_kirk 一致 2 / 204 
    参考 alt_omega2_welchdf 一致 0 / 204 
-   参考 検出力 カテゴリが空の行あり 一致 0 / 40 
+   参考 検出力 カテゴリが空の行あり 一致 40 / 40 
    参考 検出力 カテゴリが空の行なし 一致 164 / 164 
-   参考 等分散オンの Eta2乗 カテゴリが空の行あり 一致 0 / 40 
+   参考 等分散オンの Eta2乗 カテゴリが空の行あり 一致 40 / 40 
    参考 等分散オンの Eta2乗 カテゴリが空の行なし 一致 164 / 164 
-   参考 行数 カテゴリが空の行あり 一致 0 / 40 
+   参考 行数 カテゴリが空の行あり 一致 40 / 40 
    参考 行数 カテゴリが空の行なし 一致 164 / 164 
-終了コード 1
+終了コード 0
 master #42084 合否の項目 4407 / 一致 1477 / 不一致 2930 (データ 205 組のうち 203 組で不一致)
    不一致 bonferroni P 206 / 255 
    不一致 hochberg P 236 / 236 
@@ -188,4 +176,85 @@ master #42092 合否の項目 240 / 一致 36 / 不一致 204 (データ 40 組�
    不一致 確率 目的変数なし 34 / 40 
 終了コード 1
 fix #42092 合否の項目 240 / 一致 240 / 不一致 0 (データ 40 組のうち 0 組で不一致)
+終了コード 0
+There were 50 or more warnings (use warnings() to see the first 50)
+参考 条件が空の行でエラーになった組: 30 / 30 
+master 分散分析(2 要因・共変量・繰り返し): データ 220 組のうち一致 80 組
+                    kind ok.cat ok.multi ok.none ok.partial ok.y
+                     cov    0/7      0/7     7/7       <NA>  0/7
+                  covint    0/7      0/7     7/7       <NA>  0/7
+ rm1(条件が空の行を除く)  20/20     <NA>    <NA>       <NA> 0/10
+                     rm2   0/10     <NA>   10/10       0/10 0/10
+               rm2(横長)   0/10     <NA>   10/10       <NA> <NA>
+                     two    0/8      0/8     8/8       <NA>  0/8
+                  twoint    0/8      0/8     8/8       <NA>  0/8
+                     rm1   <NA>     <NA>   10/10       <NA> <NA>
+不一致の項目:
+                           
+                            cohenf eta2 omega2 ss
+  cov cat                       14   14     14  7
+  cov multi                     14   14     14  7
+  cov y                         14   14     14  7
+  covint cat                    21   21     21  7
+  covint multi                  21   21     21  7
+  covint y                      21   21     21  7
+  rm1(条件が空の行を除く) y     10   10     10  0
+  rm2 cat                       30   30     30  0
+  rm2 partial                   30   30     30  0
+  rm2 y                         30   30     30  0
+  rm2(横長) cat                 30   30     30  0
+  two cat                       16   16     16  8
+  two multi                     16   16     16  8
+  two y                         16   16     16  8
+  twoint cat                    24   24     24  8
+  twoint multi                  24   24     24  8
+  twoint y                      24   24     24  8
+参考 使えない行を先に除いた結果と同じ:
+   kind         type  same
+    cov data_summary  0/14
+ covint data_summary  0/14
+    rm2 data_summary  0/10
+    two data_summary  0/16
+ twoint data_summary  0/16
+    cov      emmeans 14/14
+ covint      emmeans 14/14
+    rm2      emmeans 10/10
+    two      emmeans 16/16
+ twoint      emmeans 16/16
+    cov        pairs 14/14
+ covint        pairs 14/14
+    rm2        pairs 10/10
+    two        pairs 16/16
+ twoint        pairs 16/16
+終了コード 1
+参考 条件が空の行でエラーになった組: 30 / 30 
+fix 分散分析(2 要因・共変量・繰り返し): データ 220 組のうち一致 220 組
+                    kind ok.cat ok.multi ok.none ok.partial  ok.y
+                     cov    7/7      7/7     7/7       <NA>   7/7
+                  covint    7/7      7/7     7/7       <NA>   7/7
+ rm1(条件が空の行を除く)  20/20     <NA>    <NA>       <NA> 10/10
+                     rm2  10/10     <NA>   10/10      10/10 10/10
+               rm2(横長)  10/10     <NA>   10/10       <NA>  <NA>
+                     two    8/8      8/8     8/8       <NA>   8/8
+                  twoint    8/8      8/8     8/8       <NA>   8/8
+                     rm1   <NA>     <NA>   10/10       <NA>  <NA>
+参考 使えない行を先に除いた結果と同じ:
+   kind         type  same
+    cov data_summary 14/14
+ covint data_summary 14/14
+    rm2 data_summary 10/10
+    two data_summary 16/16
+ twoint data_summary 16/16
+    cov      emmeans 14/14
+ covint      emmeans 14/14
+    rm2      emmeans 10/10
+    two      emmeans 16/16
+ twoint      emmeans 16/16
+    cov        pairs 14/14
+ covint        pairs 14/14
+    rm2        pairs 10/10
+    two        pairs 16/16
+ twoint        pairs 16/16
+終了コード 0
+空の行が無いデータ: 値のある表 466 枚のうち、直す前と完全に同じ 466 枚。その分析に無い表 84 枚はどちらも同じエラー 84 枚
 終了コード 0
