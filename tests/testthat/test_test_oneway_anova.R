@@ -316,3 +316,31 @@ test_that("One-way ANOVA with unequal variances is not affected by an empty leve
   expect_equal(ret.model$DF[2], unname(ow$parameter[2]), tolerance = 1e-8)
   expect_false(any(is.na(ret.model$`Sum of Squares`[1:3])))
 })
+
+test_that("One-way ANOVA with unequal variances reports unweighted sum of squares and effect sizes (tam#42083)", {
+  set.seed(3)
+  # Unbalanced groups with different variances.
+  data <- data.frame(y = c(rnorm(8, 5, 1), rnorm(20, 7, 4), rnorm(35, 6, 2)), g = rep(c("a", "b", "c"), c(8, 20, 35)))
+
+  check <- function(data) {
+    ret <- data %>% exp_anova(y, g, var.equal = FALSE) %>% tidy_rowwise(model, type = "model")
+    aov_summary <- summary(aov(y ~ g, data = data))[[1]]
+    ss <- aov_summary$`Sum Sq`
+    ms_error <- aov_summary$`Mean Sq`[2]
+    expect_equal(ret$`Sum of Squares`, c(ss, sum(ss)), tolerance = 1e-8)
+    expect_equal(ret$`SS Ratio`, c(ss, sum(ss)) / sum(ss), tolerance = 1e-8)
+    expect_equal(ret$`Mean Square`[1], aov_summary$`Mean Sq`[1], tolerance = 1e-8)
+    expect_equal(ret$`Eta Squared`[1], ss[1] / sum(ss), tolerance = 1e-8)
+    expect_equal(ret$`Partial Eta Squared`[1], ss[1] / sum(ss), tolerance = 1e-8)
+    expect_equal(ret$`Cohen's F`[1], sqrt(ss[1] / ss[2]), tolerance = 1e-8)
+    expect_equal(ret$`Omega Squared`[1], (ss[1] - aov_summary$Df[1] * ms_error) / (sum(ss) + ms_error), tolerance = 1e-8)
+    # The test itself stays Welch's.
+    ow <- oneway.test(y ~ g, data = data, var.equal = FALSE)
+    expect_equal(ret$`F Value`[1], unname(ow$statistic), tolerance = 1e-8)
+    expect_equal(ret$DF[1:2], unname(ow$parameter), tolerance = 1e-8)
+    expect_equal(ret$`P Value`[1], ow$p.value, tolerance = 1e-8)
+  }
+  check(data)
+  check(data %>% dplyr::mutate(y = y / 100)) # Effect sizes do not depend on the unit.
+  check(data %>% dplyr::filter(g != "c")) # 2 groups.
+})

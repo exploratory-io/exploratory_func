@@ -2089,11 +2089,10 @@ exp_anova <- function(df, var1, var2, covariates = NULL, func2 = NULL, covariate
                                                   var = var(x), 
                                                   n = length(x)))
           
-          # Welch's modified calculations
-          weights <- 1 / (group_stats$x[,"var"] / group_stats$x[,"n"])
-          grand_mean <- sum(group_stats$x[,"mean"] * weights) / sum(weights)
-          
-          ss_groups <- sum(weights * (group_stats$x[,"mean"] - grand_mean)^2)
+          # Use the unweighted sum of squares. The inverse-variance weights of Welch's method are
+          # only for the F value, and make this unitless, unlike ss_residuals. (tam#42083)
+          grand_mean <- mean(df[[var1_col]])
+          ss_groups <- sum(group_stats$x[,"n"] * (group_stats$x[,"mean"] - grand_mean)^2)
           ss_residuals <- sum((group_stats$x[,"n"] - 1) * group_stats$x[,"var"])
           
           ms_groups <- ss_groups / df_groups
@@ -2475,7 +2474,8 @@ tidy.anova_exploratory <- function(x, type="model", conf_level=0.95, pairs_adjus
         total <- sum(ret$sumsq)
         total_df <- sum(ret$df)
         error_sumsq <- (ret %>% filter(term=="Residuals"))$sumsq
-        error_meansq <- (ret %>% filter(term=="Residuals"))$meansq
+        # Not the Mean Square in the table, which is based on Welch's DF when equal variances are not assumed. (tam#42083)
+        error_meansq <- error_sumsq / (tot_n_rows - k)
         ret <- ret %>% dplyr::mutate(`Eta Squared`=sumsq/!!total)
         ret <- ret %>% dplyr::mutate(`Partial Eta Squared`=sumsq/(sumsq+error_sumsq))
         ret <- ret %>% dplyr::mutate(`Cohen's F`=ifelse(`Eta Squared`<1, sqrt(`Eta Squared`/(1-`Eta Squared`)), NA_real_))
