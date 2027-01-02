@@ -1,0 +1,26 @@
+---
+title: "ﬂ°°35¶ß42087 直す前: 予測できない行が消える"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: Breaks SameRowsSameOrder
+    lg1: Path to the SameRowsSameOrder bug
+  }
+  class lg0 breaks
+  class lg1 bugPath
+  s0: 予測するデータがある
+  s1: 予測できない行を外した
+  s2: 予測値を計算した
+  s3: 全部の行が結果にある
+  s4: 結果から行が消えた
+  [*] --> s0
+  s0 --> s1: 空の値#12539;知らないカテゴリの行を外す
+  s1 --> s2: 残った行の予測値を計算する
+  s2 --> s3: 結果を返す
+  s2 --> s4: 結果を返す
+  classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
+  class s0 bugPath
+  class s1 bugPath
+  class s2 bugPath
+  class s4 breaks
+  class s4 bugPath

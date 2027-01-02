@@ -1,0 +1,401 @@
+case	item	want	got	ok	gate
+Asia/Tokyo 列 Asia/Tokyo 2027-01-02	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2027-01-02	today 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2027-01-02	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2027-01-02	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2027-01-02	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2027-01-02	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2027-01-02	last_3_months 列の時間帯の日付で数えた行	171 行、ずれ 0	163 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2027-01-02	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2027-01-02	last_6_months 列の時間帯の日付で数えた行	225 行、ずれ 0	217 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2027-01-02	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2027-01-02	last_12_months 列の時間帯の日付で数えた行	243 行、ずれ 0	235 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2027-01-02	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-03-08	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-03-08	today 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-03-08	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-03-08	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-03-08	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-03-08	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-03-08	last_3_months 列の時間帯の日付で数えた行	153 行、ずれ 0	145 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-03-08	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-03-08	last_6_months 列の時間帯の日付で数えた行	198 行、ずれ 0	190 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-03-08	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-03-08	last_12_months 列の時間帯の日付で数えた行	243 行、ずれ 0	235 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-03-08	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-11-01	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-11-01	today 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-11-01	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-11-01	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-11-01	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-11-01	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-11-01	last_3_months 列の時間帯の日付で数えた行	171 行、ずれ 0	163 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-11-01	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-11-01	last_6_months 列の時間帯の日付で数えた行	225 行、ずれ 0	217 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-11-01	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-11-01	last_12_months 列の時間帯の日付で数えた行	243 行、ずれ 0	235 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-11-01	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2028-02-29	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2028-02-29	today 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2028-02-29	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2028-02-29	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2028-02-29	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2028-02-29	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2028-02-29	last_3_months 列の時間帯の日付で数えた行	171 行、ずれ 0	163 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2028-02-29	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2028-02-29	last_6_months 列の時間帯の日付で数えた行	225 行、ずれ 0	217 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2028-02-29	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2028-02-29	last_12_months 列の時間帯の日付で数えた行	252 行、ずれ 0	244 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2028-02-29	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-03-31	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-03-31	today 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-03-31	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-03-31	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-03-31	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-03-31	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-03-31	last_3_months 列の時間帯の日付で数えた行	153 行、ずれ 0	145 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-03-31	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-03-31	last_6_months 列の時間帯の日付で数えた行	207 行、ずれ 0	199 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-03-31	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-03-31	last_12_months 列の時間帯の日付で数えた行	243 行、ずれ 0	235 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-03-31	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-05-31	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-05-31	today 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-05-31	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-05-31	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-05-31	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-05-31	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-05-31	last_3_months 列の時間帯の日付で数えた行	171 行、ずれ 0	163 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-05-31	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-05-31	last_6_months 列の時間帯の日付で数えた行	207 行、ずれ 0	199 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-05-31	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-05-31	last_12_months 列の時間帯の日付で数えた行	243 行、ずれ 0	235 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 Asia/Tokyo 2026-05-31	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2027-01-02	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2027-01-02	today 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2027-01-02	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2027-01-02	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2027-01-02	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2027-01-02	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2027-01-02	last_3_months 列の時間帯の日付で数えた行	171 行、ずれ 0	163 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2027-01-02	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2027-01-02	last_6_months 列の時間帯の日付で数えた行	225 行、ずれ 0	217 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2027-01-02	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2027-01-02	last_12_months 列の時間帯の日付で数えた行	243 行、ずれ 0	235 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2027-01-02	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-03-08	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-03-08	today 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-03-08	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-03-08	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-03-08	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-03-08	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-03-08	last_3_months 列の時間帯の日付で数えた行	153 行、ずれ 0	145 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-03-08	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-03-08	last_6_months 列の時間帯の日付で数えた行	198 行、ずれ 0	190 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-03-08	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-03-08	last_12_months 列の時間帯の日付で数えた行	243 行、ずれ 0	235 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-03-08	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-11-01	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-11-01	today 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-11-01	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-11-01	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-11-01	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-11-01	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-11-01	last_3_months 列の時間帯の日付で数えた行	171 行、ずれ 0	163 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-11-01	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-11-01	last_6_months 列の時間帯の日付で数えた行	225 行、ずれ 0	217 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-11-01	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-11-01	last_12_months 列の時間帯の日付で数えた行	243 行、ずれ 0	235 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-11-01	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2028-02-29	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2028-02-29	today 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2028-02-29	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2028-02-29	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2028-02-29	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2028-02-29	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2028-02-29	last_3_months 列の時間帯の日付で数えた行	171 行、ずれ 0	163 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2028-02-29	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2028-02-29	last_6_months 列の時間帯の日付で数えた行	225 行、ずれ 0	217 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2028-02-29	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2028-02-29	last_12_months 列の時間帯の日付で数えた行	252 行、ずれ 0	244 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2028-02-29	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-03-31	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-03-31	today 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-03-31	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-03-31	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-03-31	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-03-31	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-03-31	last_3_months 列の時間帯の日付で数えた行	153 行、ずれ 0	145 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-03-31	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-03-31	last_6_months 列の時間帯の日付で数えた行	207 行、ずれ 0	199 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-03-31	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-03-31	last_12_months 列の時間帯の日付で数えた行	243 行、ずれ 0	235 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-03-31	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-05-31	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-05-31	today 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-05-31	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-05-31	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-05-31	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-05-31	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-05-31	last_3_months 列の時間帯の日付で数えた行	171 行、ずれ 0	163 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-05-31	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-05-31	last_6_months 列の時間帯の日付で数えた行	207 行、ずれ 0	199 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-05-31	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-05-31	last_12_months 列の時間帯の日付で数えた行	243 行、ずれ 0	235 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 America/Los_Angeles 2026-05-31	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2027-01-02	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2027-01-02	today 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2027-01-02	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2027-01-02	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2027-01-02	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2027-01-02	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2027-01-02	last_3_months 列の時間帯の日付で数えた行	171 行、ずれ 0	163 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2027-01-02	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2027-01-02	last_6_months 列の時間帯の日付で数えた行	225 行、ずれ 0	217 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2027-01-02	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2027-01-02	last_12_months 列の時間帯の日付で数えた行	243 行、ずれ 0	235 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2027-01-02	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2026-03-08	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2026-03-08	today 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2026-03-08	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2026-03-08	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2026-03-08	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2026-03-08	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2026-03-08	last_3_months 列の時間帯の日付で数えた行	153 行、ずれ 0	145 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2026-03-08	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2026-03-08	last_6_months 列の時間帯の日付で数えた行	198 行、ずれ 0	190 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2026-03-08	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2026-03-08	last_12_months 列の時間帯の日付で数えた行	243 行、ずれ 0	235 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2026-03-08	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2026-11-01	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2026-11-01	today 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2026-11-01	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2026-11-01	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2026-11-01	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2026-11-01	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2026-11-01	last_3_months 列の時間帯の日付で数えた行	171 行、ずれ 0	163 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2026-11-01	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2026-11-01	last_6_months 列の時間帯の日付で数えた行	225 行、ずれ 0	217 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2026-11-01	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2026-11-01	last_12_months 列の時間帯の日付で数えた行	243 行、ずれ 0	235 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2026-11-01	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2028-02-29	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2028-02-29	today 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2028-02-29	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2028-02-29	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2028-02-29	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2028-02-29	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2028-02-29	last_3_months 列の時間帯の日付で数えた行	171 行、ずれ 0	163 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2028-02-29	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2028-02-29	last_6_months 列の時間帯の日付で数えた行	225 行、ずれ 0	217 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2028-02-29	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2028-02-29	last_12_months 列の時間帯の日付で数えた行	252 行、ずれ 0	244 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2028-02-29	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2026-03-31	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2026-03-31	today 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2026-03-31	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2026-03-31	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2026-03-31	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2026-03-31	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2026-03-31	last_3_months 列の時間帯の日付で数えた行	153 行、ずれ 0	145 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2026-03-31	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2026-03-31	last_6_months 列の時間帯の日付で数えた行	207 行、ずれ 0	199 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2026-03-31	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2026-03-31	last_12_months 列の時間帯の日付で数えた行	243 行、ずれ 0	235 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2026-03-31	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2026-05-31	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2026-05-31	today 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2026-05-31	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2026-05-31	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2026-05-31	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2026-05-31	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2026-05-31	last_3_months 列の時間帯の日付で数えた行	171 行、ずれ 0	163 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2026-05-31	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2026-05-31	last_6_months 列の時間帯の日付で数えた行	207 行、ずれ 0	199 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2026-05-31	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+UTC 列 UTC 2026-05-31	last_12_months 列の時間帯の日付で数えた行	243 行、ずれ 0	235 行、ずれ 8	FALSE	TRUE
+UTC 列 UTC 2026-05-31	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2027-01-02	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2027-01-02	today 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2027-01-02	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2027-01-02	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2027-01-02	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2027-01-02	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2027-01-02	last_3_months 列の時間帯の日付で数えた行	171 行、ずれ 0	163 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2027-01-02	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2027-01-02	last_6_months 列の時間帯の日付で数えた行	225 行、ずれ 0	217 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2027-01-02	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2027-01-02	last_12_months 列の時間帯の日付で数えた行	243 行、ずれ 0	235 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2027-01-02	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-03-08	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-03-08	today 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-03-08	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-03-08	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-03-08	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-03-08	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-03-08	last_3_months 列の時間帯の日付で数えた行	153 行、ずれ 0	145 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-03-08	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-03-08	last_6_months 列の時間帯の日付で数えた行	198 行、ずれ 0	190 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-03-08	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-03-08	last_12_months 列の時間帯の日付で数えた行	243 行、ずれ 0	235 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-03-08	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-11-01	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-11-01	today 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-11-01	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-11-01	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-11-01	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-11-01	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-11-01	last_3_months 列の時間帯の日付で数えた行	171 行、ずれ 0	163 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-11-01	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-11-01	last_6_months 列の時間帯の日付で数えた行	225 行、ずれ 0	217 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-11-01	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-11-01	last_12_months 列の時間帯の日付で数えた行	243 行、ずれ 0	235 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-11-01	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2028-02-29	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2028-02-29	today 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2028-02-29	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2028-02-29	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2028-02-29	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2028-02-29	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2028-02-29	last_3_months 列の時間帯の日付で数えた行	171 行、ずれ 0	163 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2028-02-29	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2028-02-29	last_6_months 列の時間帯の日付で数えた行	225 行、ずれ 0	217 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2028-02-29	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2028-02-29	last_12_months 列の時間帯の日付で数えた行	252 行、ずれ 0	244 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2028-02-29	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-03-31	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-03-31	today 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-03-31	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-03-31	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-03-31	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-03-31	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-03-31	last_3_months 列の時間帯の日付で数えた行	153 行、ずれ 0	145 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-03-31	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-03-31	last_6_months 列の時間帯の日付で数えた行	207 行、ずれ 0	199 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-03-31	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-03-31	last_12_months 列の時間帯の日付で数えた行	243 行、ずれ 0	235 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-03-31	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-05-31	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-05-31	today 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-05-31	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-05-31	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-05-31	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-05-31	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-05-31	last_3_months 列の時間帯の日付で数えた行	171 行、ずれ 0	163 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-05-31	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-05-31	last_6_months 列の時間帯の日付で数えた行	207 行、ずれ 0	199 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-05-31	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-05-31	last_12_months 列の時間帯の日付で数えた行	243 行、ずれ 0	235 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 UTC 2026-05-31	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2027-01-02	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2027-01-02	today 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2027-01-02	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2027-01-02	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2027-01-02	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2027-01-02	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2027-01-02	last_3_months 列の時間帯の日付で数えた行	171 行、ずれ 0	163 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2027-01-02	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2027-01-02	last_6_months 列の時間帯の日付で数えた行	225 行、ずれ 0	217 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2027-01-02	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2027-01-02	last_12_months 列の時間帯の日付で数えた行	243 行、ずれ 0	235 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2027-01-02	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-03-08	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-03-08	today 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-03-08	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-03-08	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-03-08	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-03-08	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-03-08	last_3_months 列の時間帯の日付で数えた行	153 行、ずれ 0	145 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-03-08	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-03-08	last_6_months 列の時間帯の日付で数えた行	198 行、ずれ 0	190 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-03-08	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-03-08	last_12_months 列の時間帯の日付で数えた行	243 行、ずれ 0	235 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-03-08	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-11-01	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-11-01	today 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-11-01	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-11-01	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-11-01	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-11-01	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-11-01	last_3_months 列の時間帯の日付で数えた行	171 行、ずれ 0	163 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-11-01	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-11-01	last_6_months 列の時間帯の日付で数えた行	225 行、ずれ 0	217 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-11-01	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-11-01	last_12_months 列の時間帯の日付で数えた行	243 行、ずれ 0	235 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-11-01	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2028-02-29	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2028-02-29	today 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2028-02-29	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2028-02-29	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2028-02-29	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2028-02-29	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2028-02-29	last_3_months 列の時間帯の日付で数えた行	171 行、ずれ 0	163 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2028-02-29	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2028-02-29	last_6_months 列の時間帯の日付で数えた行	225 行、ずれ 0	217 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2028-02-29	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2028-02-29	last_12_months 列の時間帯の日付で数えた行	252 行、ずれ 0	244 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2028-02-29	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-03-31	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-03-31	today 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-03-31	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-03-31	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-03-31	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-03-31	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-03-31	last_3_months 列の時間帯の日付で数えた行	153 行、ずれ 0	145 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-03-31	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-03-31	last_6_months 列の時間帯の日付で数えた行	207 行、ずれ 0	199 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-03-31	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-03-31	last_12_months 列の時間帯の日付で数えた行	243 行、ずれ 0	235 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-03-31	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-05-31	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-05-31	today 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-05-31	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-05-31	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-05-31	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-05-31	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-05-31	last_3_months 列の時間帯の日付で数えた行	171 行、ずれ 0	163 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-05-31	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-05-31	last_6_months 列の時間帯の日付で数えた行	207 行、ずれ 0	199 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-05-31	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-05-31	last_12_months 列の時間帯の日付で数えた行	243 行、ずれ 0	235 行、ずれ 8	FALSE	TRUE
+America/Los_Angeles 列 UTC 2026-05-31	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2027-01-02	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2027-01-02	today 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2027-01-02	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2027-01-02	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2027-01-02	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2027-01-02	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2027-01-02	last_3_months 列の時間帯の日付で数えた行	171 行、ずれ 0	163 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2027-01-02	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2027-01-02	last_6_months 列の時間帯の日付で数えた行	225 行、ずれ 0	217 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2027-01-02	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2027-01-02	last_12_months 列の時間帯の日付で数えた行	243 行、ずれ 0	235 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2027-01-02	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2026-03-08	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2026-03-08	today 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2026-03-08	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2026-03-08	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2026-03-08	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2026-03-08	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2026-03-08	last_3_months 列の時間帯の日付で数えた行	153 行、ずれ 0	145 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2026-03-08	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2026-03-08	last_6_months 列の時間帯の日付で数えた行	198 行、ずれ 0	190 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2026-03-08	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2026-03-08	last_12_months 列の時間帯の日付で数えた行	243 行、ずれ 0	235 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2026-03-08	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2026-11-01	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2026-11-01	today 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2026-11-01	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2026-11-01	last_7_days 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2026-11-01	last_4_weeks 列の時間帯の日付で数えた行	108 行、ずれ 0	100 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2026-11-01	last_4_weeks 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2026-11-01	last_3_months 列の時間帯の日付で数えた行	171 行、ずれ 0	163 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2026-11-01	last_3_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2026-11-01	last_6_months 列の時間帯の日付で数えた行	225 行、ずれ 0	217 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2026-11-01	last_6_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2026-11-01	last_12_months 列の時間帯の日付で数えた行	243 行、ずれ 0	235 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2026-11-01	last_12_months 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2028-02-29	today 列の時間帯の日付で数えた行	9 行、ずれ 0	1 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2028-02-29	today 日付の列と同じ	0	8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2028-02-29	last_7_days 列の時間帯の日付で数えた行	63 行、ずれ 0	55 行、ずれ 8	FALSE	TRUE
+Asia/Tokyo 列 America/Los_Angeles 2028-02-29	last_7_days 日付の列と同じ	0	8	FALSE	TRUE

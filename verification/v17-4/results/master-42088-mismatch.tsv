@@ -1,0 +1,21 @@
+case	item	want	got	ok	gate
+12-3	any	12-3	-	FALSE	TRUE
+電話 03-1234-5678 😀	any	電話 03-1234-5678 	電話 -- 	FALSE	TRUE
+#1 *重要*	any	#1 *重要*	 重要	FALSE	TRUE
+満足度5👍	any	満足度5	満足度	FALSE	TRUE
+👨‍👩‍👧家族3人	any	家族3人	家族人	FALSE	TRUE
+2026/12/31 🎉🎉 10%*2	any	2026/12/31  10%*2	//  %	FALSE	TRUE
+😀123	start	123		FALSE	TRUE
+123😀	start	123😀		FALSE	TRUE
+満足度5👍	end	満足度5	満足度	FALSE	TRUE
+👍5	end	👍5		FALSE	TRUE
+123	start	123		FALSE	TRUE
+123	end	123		FALSE	TRUE
+絵文字 fully-qualified (ICU が知っている版まで)	消えた数 / 3612	3612	3609	FALSE	TRUE
+絵文字でない文字 1 字ずつ	消えた数 / 126162	0	12	FALSE	TRUE
+絵文字 fully-qualified (ICU が知っている版まで)	残る例(元の符号 -> 残り)		1F3F4 E0067 E0062 E0065 E006E E0067 E007F -> E0067 E0062 E0065 E006E E0067 E007F; 1F3F4 E0067 E0062 E0073 E0063 E0074 E007F -> E0067 E0062 E0073 E0063 E0074 E007F; 1F3F4 E0067 E0062 E0077 E006C E0073 E007F -> E0067 E0062 E0077 E006C E0073 E007F	FALSE	FALSE
+絵文字 fully-qualified (ICU より新しい版)	新しい絵文字の消えた数 / 339	339	216	FALSE	FALSE
+絵文字 fully-qualified (ICU より新しい版)	残る例(元の符号 -> 残り)		1FAEB -> 1FAEB; 1FAE8 -> 1FAE8; 1FAE9 -> 1FAE9; 1FAEA -> 1FAEA; 1FA77 -> 1FA77; 1FA75 -> 1FA75; 1FA76 -> 1FA76; 1FAEF -> 1FAEF	FALSE	FALSE
+キーキャップ	結果の例(1️⃣)		20E3	FALSE	FALSE
+絵文字でない文字 1 字ずつ	消えた文字		0023 002A 0030 0031 0032 0033 0034 0035 0036 0037 0038 0039	FALSE	FALSE
+絵文字 1 字ずつ	消えた数 / 2861	2861	1392	FALSE	FALSE

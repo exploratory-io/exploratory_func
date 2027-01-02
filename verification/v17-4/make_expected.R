@@ -56,9 +56,9 @@ one <- function(issue) { switch(issue,
   save_tsv(do.call(rbind, rows), "42087.tsv")
 }, "42088" = {
   d <- readLines(gzfile(file.path(here, "unicode/emoji-test.txt.gz")), encoding = "UTF-8"); d <- d[grepl("^[0-9A-F]", d)]
-  code <- trimws(sub(";.*", "", d)); status <- trimws(sub("#.*", "", sub("^[^;]*;", "", d)))
+  code <- trimws(sub(";.*", "", d)); status <- trimws(sub("#.*", "", sub("^[^;]*;", "", d))); version <- sub(".* E([0-9.]+) .*", "\\1", d)
   # 絵文字 1 つだけの文字列は空になる。キーキャップ(1️⃣ など)は Issue が「残ってよい」としたので別扱い
-  save_tsv(data.frame(code = code, status = status, want = ifelse(grepl("20E3$", code), "keycap", "empty")), "42088.tsv"); tally[["42088 絵文字の並び(Unicode emoji-test)"]] <<- length(code)
+  save_tsv(data.frame(code = code, status = status, version = version, want = ifelse(grepl("20E3$", code), "keycap", "empty")), "42088.tsv"); tally[["42088 絵文字の並び(Unicode emoji-test)"]] <<- length(code)
 }, "42089" = {
   rows <- lapply(seq_len(nrow(PATTERNS_42089)), function(i) do.call(rbind, lapply(c("any", "start", "end"), function(pos) {
     p <- PATTERNS_42089$base[i]; u <- grepl("^\\(\\*UCP\\)", p); q <- sub("^\\(\\*UCP\\)", "", p)

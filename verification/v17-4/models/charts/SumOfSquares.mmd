@@ -1,0 +1,29 @@
+---
+title: "effect_size_in_range - lemmas"
+---
+flowchart TD
+  n0("Eta2#20055; (#32676;#38291; / #20840;#20307;) #12399; 0 #20197;#19978; 1 #20197;#19979;#12391;#12289;2#20055;#21644;#12398;#20998;#35299;#12418;#25104;#12426;#31435;#12388;<br/>effect_size_in_range")
+  n1["#32676;#38291; + #32676;#20869; = #20840;#20307;<br/>between_add_within"]
+  n2["#32676;#38291;#12398; 2#20055;#21644;#12399; 0 #20197;#19978;<br/>between_nonneg"]
+  n3["#34892;#12398;#25968;#12399; 0 #20197;#19978;<br/>count_nonneg"]
+  n4["#24046;#12398; 2#20055;#12398;#21512;#35336;#12399; 0 #20197;#19978;<br/>sq_nonneg"]
+  n5["#22522;#28310;#12434; m #12363;#12425; g #12395;#26367;#12360;#12383;#12392;#12365;#12398;#24046;#12398; 2#20055;#12398;#21512;#35336;<br/>sq_shift"]
+  n6["2#20055;#12375;#12383;#20516;#12399; 0 #20197;#19978;<br/>square_nonneg"]
+  n7["#32676;#20869;#12398; 2#20055;#21644;#12399; 0 #20197;#19978;<br/>within_nonneg"]
+  n0 --> n1
+  n0 --> n2
+  n0 --> n7
+  n1 --> n5
+  n2 --> n3
+  n2 --> n6
+  n4 --> n6
+  n7 --> n4
+  subgraph lg ["Legend"]
+    lg0["Theorem"]
+    lg1["Arrows mean uses"]
+  end
+  classDef target fill:#e8f2ff,stroke:#1680f3,stroke-width:2.5px,color:#0d4ea6
+  classDef note fill:#fafafa,stroke:#d4d4d8,stroke-width:1px,color:#52525b
+  class n0 target
+  class lg0 target
+  class lg1 note

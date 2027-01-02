@@ -1,0 +1,205 @@
+case	item	want	got	ok	gate
+満足 度 / 説明変数 plain	確率 目的変数あり	差 1e-5 以内	object '満足 度' not found	FALSE	TRUE
+満足 度 / 説明変数 plain	カテゴリ 目的変数あり	0	object '満足 度' not found	FALSE	TRUE
+満足 度 / 説明変数 plain	確率 目的変数なし	差 1e-5 以内	object '満足 度' not found	FALSE	TRUE
+満足 度 / 説明変数 plain	カテゴリ 目的変数なし	0	object '満足 度' not found	FALSE	TRUE
+満足 度 / 説明変数 plain	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+満足 度 / 説明変数 plain	augment の確率	差 1e-5 以内	object '満足 度' not found	FALSE	TRUE
+満足度(5段階) / 説明変数 plain	確率 目的変数あり	差 1e-5 以内	object '満足度(5段階)' not found	FALSE	TRUE
+満足度(5段階) / 説明変数 plain	カテゴリ 目的変数あり	0	object '満足度(5段階)' not found	FALSE	TRUE
+満足度(5段階) / 説明変数 plain	確率 目的変数なし	差 1e-5 以内	object '満足度(5段階)' not found	FALSE	TRUE
+満足度(5段階) / 説明変数 plain	カテゴリ 目的変数なし	0	object '満足度(5段階)' not found	FALSE	TRUE
+満足度(5段階) / 説明変数 plain	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+満足度(5段階) / 説明変数 plain	augment の確率	差 1e-5 以内	object '満足度(5段階)' not found	FALSE	TRUE
+満足度 (5段階) / 説明変数 plain	確率 目的変数あり	差 1e-5 以内	object '満足度 (5段階)' not found	FALSE	TRUE
+満足度 (5段階) / 説明変数 plain	カテゴリ 目的変数あり	0	object '満足度 (5段階)' not found	FALSE	TRUE
+満足度 (5段階) / 説明変数 plain	確率 目的変数なし	差 1e-5 以内	object '満足度 (5段階)' not found	FALSE	TRUE
+満足度 (5段階) / 説明変数 plain	カテゴリ 目的変数なし	0	object '満足度 (5段階)' not found	FALSE	TRUE
+満足度 (5段階) / 説明変数 plain	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+満足度 (5段階) / 説明変数 plain	augment の確率	差 1e-5 以内	object '満足度 (5段階)' not found	FALSE	TRUE
+満足度% / 説明変数 plain	確率 目的変数あり	差 1e-5 以内	object '満足度%' not found	FALSE	TRUE
+満足度% / 説明変数 plain	カテゴリ 目的変数あり	0	object '満足度%' not found	FALSE	TRUE
+満足度% / 説明変数 plain	確率 目的変数なし	差 1e-5 以内	object '満足度%' not found	FALSE	TRUE
+満足度% / 説明変数 plain	カテゴリ 目的変数なし	0	object '満足度%' not found	FALSE	TRUE
+満足度% / 説明変数 plain	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+満足度% / 説明変数 plain	augment の確率	差 1e-5 以内	object '満足度%' not found	FALSE	TRUE
+satisfaction score / 説明変数 plain	確率 目的変数あり	差 1e-5 以内	object 'satisfaction score' not found	FALSE	TRUE
+satisfaction score / 説明変数 plain	カテゴリ 目的変数あり	0	object 'satisfaction score' not found	FALSE	TRUE
+satisfaction score / 説明変数 plain	確率 目的変数なし	差 1e-5 以内	object 'satisfaction score' not found	FALSE	TRUE
+satisfaction score / 説明変数 plain	カテゴリ 目的変数なし	0	object 'satisfaction score' not found	FALSE	TRUE
+satisfaction score / 説明変数 plain	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+satisfaction score / 説明変数 plain	augment の確率	差 1e-5 以内	object 'satisfaction score' not found	FALSE	TRUE
+1st choice / 説明変数 plain	確率 目的変数あり	差 1e-5 以内	object '1st choice' not found	FALSE	TRUE
+1st choice / 説明変数 plain	カテゴリ 目的変数あり	0	object '1st choice' not found	FALSE	TRUE
+1st choice / 説明変数 plain	確率 目的変数なし	差 1e-5 以内	object '1st choice' not found	FALSE	TRUE
+1st choice / 説明変数 plain	カテゴリ 目的変数なし	0	object '1st choice' not found	FALSE	TRUE
+1st choice / 説明変数 plain	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+1st choice / 説明変数 plain	augment の確率	差 1e-5 以内	object '1st choice' not found	FALSE	TRUE
+a-b / 説明変数 plain	確率 目的変数あり	差 1e-5 以内	object 'a-b' not found	FALSE	TRUE
+a-b / 説明変数 plain	カテゴリ 目的変数あり	0	object 'a-b' not found	FALSE	TRUE
+a-b / 説明変数 plain	確率 目的変数なし	差 1e-5 以内	object 'a-b' not found	FALSE	TRUE
+a-b / 説明変数 plain	カテゴリ 目的変数なし	0	object 'a-b' not found	FALSE	TRUE
+a-b / 説明変数 plain	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+a-b / 説明変数 plain	augment の確率	差 1e-5 以内	object 'a-b' not found	FALSE	TRUE
+Q1. どう? / 説明変数 plain	確率 目的変数あり	差 1e-5 以内	object 'Q1. どう?' not found	FALSE	TRUE
+Q1. どう? / 説明変数 plain	カテゴリ 目的変数あり	0	object 'Q1. どう?' not found	FALSE	TRUE
+Q1. どう? / 説明変数 plain	確率 目的変数なし	差 1e-5 以内	object 'Q1. どう?' not found	FALSE	TRUE
+Q1. どう? / 説明変数 plain	カテゴリ 目的変数なし	0	object 'Q1. どう?' not found	FALSE	TRUE
+Q1. どう? / 説明変数 plain	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+Q1. どう? / 説明変数 plain	augment の確率	差 1e-5 以内	object 'Q1. どう?' not found	FALSE	TRUE
+a"b / 説明変数 plain	確率 目的変数あり	差 1e-5 以内	object 'a"b' not found	FALSE	TRUE
+a"b / 説明変数 plain	カテゴリ 目的変数あり	0	object 'a"b' not found	FALSE	TRUE
+a"b / 説明変数 plain	確率 目的変数なし	差 1e-5 以内	object 'a"b' not found	FALSE	TRUE
+a"b / 説明変数 plain	カテゴリ 目的変数なし	0	object 'a"b' not found	FALSE	TRUE
+a"b / 説明変数 plain	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+a"b / 説明変数 plain	augment の確率	差 1e-5 以内	object 'a"b' not found	FALSE	TRUE
+a'b / 説明変数 plain	確率 目的変数あり	差 1e-5 以内	object 'a'b' not found	FALSE	TRUE
+a'b / 説明変数 plain	カテゴリ 目的変数あり	0	object 'a'b' not found	FALSE	TRUE
+a'b / 説明変数 plain	確率 目的変数なし	差 1e-5 以内	object 'a'b' not found	FALSE	TRUE
+a'b / 説明変数 plain	カテゴリ 目的変数なし	0	object 'a'b' not found	FALSE	TRUE
+a'b / 説明変数 plain	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+a'b / 説明変数 plain	augment の確率	差 1e-5 以内	object 'a'b' not found	FALSE	TRUE
+if / 説明変数 plain	確率 目的変数あり	差 1e-5 以内	invalid type (special) for variable 'if'	FALSE	TRUE
+if / 説明変数 plain	カテゴリ 目的変数あり	0	invalid type (special) for variable 'if'	FALSE	TRUE
+if / 説明変数 plain	確率 目的変数なし	差 1e-5 以内	invalid type (special) for variable 'if'	FALSE	TRUE
+if / 説明変数 plain	カテゴリ 目的変数なし	0	invalid type (special) for variable 'if'	FALSE	TRUE
+if / 説明変数 plain	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+if / 説明変数 plain	augment の確率	差 1e-5 以内	invalid type (special) for variable 'if'	FALSE	TRUE
+x:y / 説明変数 plain	確率 目的変数あり	差 1e-5 以内	object 'x:y' not found	FALSE	TRUE
+x:y / 説明変数 plain	カテゴリ 目的変数あり	0	object 'x:y' not found	FALSE	TRUE
+x:y / 説明変数 plain	確率 目的変数なし	差 1e-5 以内	object 'x:y' not found	FALSE	TRUE
+x:y / 説明変数 plain	カテゴリ 目的変数なし	0	object 'x:y' not found	FALSE	TRUE
+x:y / 説明変数 plain	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+x:y / 説明変数 plain	augment の確率	差 1e-5 以内	object 'x:y' not found	FALSE	TRUE
+満足度(全角) / 説明変数 plain	確率 目的変数あり	差 1e-5 以内	object '満足度(全角)' not found	FALSE	TRUE
+満足度(全角) / 説明変数 plain	カテゴリ 目的変数あり	0	object '満足度(全角)' not found	FALSE	TRUE
+満足度(全角) / 説明変数 plain	確率 目的変数なし	差 1e-5 以内	object '満足度(全角)' not found	FALSE	TRUE
+満足度(全角) / 説明変数 plain	カテゴリ 目的変数なし	0	object '満足度(全角)' not found	FALSE	TRUE
+満足度(全角) / 説明変数 plain	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+満足度(全角) / 説明変数 plain	augment の確率	差 1e-5 以内	object '満足度(全角)' not found	FALSE	TRUE
+a$b / 説明変数 plain	確率 目的変数あり	差 1e-5 以内	object 'a$b' not found	FALSE	TRUE
+a$b / 説明変数 plain	カテゴリ 目的変数あり	0	object 'a$b' not found	FALSE	TRUE
+a$b / 説明変数 plain	確率 目的変数なし	差 1e-5 以内	object 'a$b' not found	FALSE	TRUE
+a$b / 説明変数 plain	カテゴリ 目的変数なし	0	object 'a$b' not found	FALSE	TRUE
+a$b / 説明変数 plain	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+a$b / 説明変数 plain	augment の確率	差 1e-5 以内	object 'a$b' not found	FALSE	TRUE
+#1 / 説明変数 plain	確率 目的変数あり	差 1e-5 以内	object '#1' not found	FALSE	TRUE
+#1 / 説明変数 plain	カテゴリ 目的変数あり	0	object '#1' not found	FALSE	TRUE
+#1 / 説明変数 plain	確率 目的変数なし	差 1e-5 以内	object '#1' not found	FALSE	TRUE
+#1 / 説明変数 plain	カテゴリ 目的変数なし	0	object '#1' not found	FALSE	TRUE
+#1 / 説明変数 plain	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+#1 / 説明変数 plain	augment の確率	差 1e-5 以内	object '#1' not found	FALSE	TRUE
+a+b / 説明変数 plain	確率 目的変数あり	差 1e-5 以内	object 'a+b' not found	FALSE	TRUE
+a+b / 説明変数 plain	カテゴリ 目的変数あり	0	object 'a+b' not found	FALSE	TRUE
+a+b / 説明変数 plain	確率 目的変数なし	差 1e-5 以内	object 'a+b' not found	FALSE	TRUE
+a+b / 説明変数 plain	カテゴリ 目的変数なし	0	object 'a+b' not found	FALSE	TRUE
+a+b / 説明変数 plain	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+a+b / 説明変数 plain	augment の確率	差 1e-5 以内	object 'a+b' not found	FALSE	TRUE
+log(x) / 説明変数 plain	確率 目的変数あり	差 1e-5 以内	object 'log(x)' not found	FALSE	TRUE
+log(x) / 説明変数 plain	カテゴリ 目的変数あり	0	object 'log(x)' not found	FALSE	TRUE
+log(x) / 説明変数 plain	確率 目的変数なし	差 1e-5 以内	object 'log(x)' not found	FALSE	TRUE
+log(x) / 説明変数 plain	カテゴリ 目的変数なし	0	object 'log(x)' not found	FALSE	TRUE
+log(x) / 説明変数 plain	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+log(x) / 説明変数 plain	augment の確率	差 1e-5 以内	object 'log(x)' not found	FALSE	TRUE
+満足 度 / 説明変数 symbol	確率 目的変数あり	差 1e-5 以内	object '満足 度' not found	FALSE	TRUE
+満足 度 / 説明変数 symbol	カテゴリ 目的変数あり	0	object '満足 度' not found	FALSE	TRUE
+満足 度 / 説明変数 symbol	確率 目的変数なし	差 1e-5 以内	object '満足 度' not found	FALSE	TRUE
+満足 度 / 説明変数 symbol	カテゴリ 目的変数なし	0	object '満足 度' not found	FALSE	TRUE
+満足 度 / 説明変数 symbol	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+満足 度 / 説明変数 symbol	augment の確率	差 1e-5 以内	object '満足 度' not found	FALSE	TRUE
+満足度(5段階) / 説明変数 symbol	確率 目的変数あり	差 1e-5 以内	object '満足度(5段階)' not found	FALSE	TRUE
+満足度(5段階) / 説明変数 symbol	カテゴリ 目的変数あり	0	object '満足度(5段階)' not found	FALSE	TRUE
+満足度(5段階) / 説明変数 symbol	確率 目的変数なし	差 1e-5 以内	object '満足度(5段階)' not found	FALSE	TRUE
+満足度(5段階) / 説明変数 symbol	カテゴリ 目的変数なし	0	object '満足度(5段階)' not found	FALSE	TRUE
+満足度(5段階) / 説明変数 symbol	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+満足度(5段階) / 説明変数 symbol	augment の確率	差 1e-5 以内	object '満足度(5段階)' not found	FALSE	TRUE
+満足度 (5段階) / 説明変数 symbol	確率 目的変数あり	差 1e-5 以内	object '満足度 (5段階)' not found	FALSE	TRUE
+満足度 (5段階) / 説明変数 symbol	カテゴリ 目的変数あり	0	object '満足度 (5段階)' not found	FALSE	TRUE
+満足度 (5段階) / 説明変数 symbol	確率 目的変数なし	差 1e-5 以内	object '満足度 (5段階)' not found	FALSE	TRUE
+満足度 (5段階) / 説明変数 symbol	カテゴリ 目的変数なし	0	object '満足度 (5段階)' not found	FALSE	TRUE
+満足度 (5段階) / 説明変数 symbol	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+満足度 (5段階) / 説明変数 symbol	augment の確率	差 1e-5 以内	object '満足度 (5段階)' not found	FALSE	TRUE
+満足度% / 説明変数 symbol	確率 目的変数あり	差 1e-5 以内	object '満足度%' not found	FALSE	TRUE
+満足度% / 説明変数 symbol	カテゴリ 目的変数あり	0	object '満足度%' not found	FALSE	TRUE
+満足度% / 説明変数 symbol	確率 目的変数なし	差 1e-5 以内	object '満足度%' not found	FALSE	TRUE
+満足度% / 説明変数 symbol	カテゴリ 目的変数なし	0	object '満足度%' not found	FALSE	TRUE
+満足度% / 説明変数 symbol	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+満足度% / 説明変数 symbol	augment の確率	差 1e-5 以内	object '満足度%' not found	FALSE	TRUE
+satisfaction score / 説明変数 symbol	確率 目的変数あり	差 1e-5 以内	object 'satisfaction score' not found	FALSE	TRUE
+satisfaction score / 説明変数 symbol	カテゴリ 目的変数あり	0	object 'satisfaction score' not found	FALSE	TRUE
+satisfaction score / 説明変数 symbol	確率 目的変数なし	差 1e-5 以内	object 'satisfaction score' not found	FALSE	TRUE
+satisfaction score / 説明変数 symbol	カテゴリ 目的変数なし	0	object 'satisfaction score' not found	FALSE	TRUE
+satisfaction score / 説明変数 symbol	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+satisfaction score / 説明変数 symbol	augment の確率	差 1e-5 以内	object 'satisfaction score' not found	FALSE	TRUE
+1st choice / 説明変数 symbol	確率 目的変数あり	差 1e-5 以内	object '1st choice' not found	FALSE	TRUE
+1st choice / 説明変数 symbol	カテゴリ 目的変数あり	0	object '1st choice' not found	FALSE	TRUE
+1st choice / 説明変数 symbol	確率 目的変数なし	差 1e-5 以内	object '1st choice' not found	FALSE	TRUE
+1st choice / 説明変数 symbol	カテゴリ 目的変数なし	0	object '1st choice' not found	FALSE	TRUE
+1st choice / 説明変数 symbol	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+1st choice / 説明変数 symbol	augment の確率	差 1e-5 以内	object '1st choice' not found	FALSE	TRUE
+a-b / 説明変数 symbol	確率 目的変数あり	差 1e-5 以内	object 'a-b' not found	FALSE	TRUE
+a-b / 説明変数 symbol	カテゴリ 目的変数あり	0	object 'a-b' not found	FALSE	TRUE
+a-b / 説明変数 symbol	確率 目的変数なし	差 1e-5 以内	object 'a-b' not found	FALSE	TRUE
+a-b / 説明変数 symbol	カテゴリ 目的変数なし	0	object 'a-b' not found	FALSE	TRUE
+a-b / 説明変数 symbol	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+a-b / 説明変数 symbol	augment の確率	差 1e-5 以内	object 'a-b' not found	FALSE	TRUE
+Q1. どう? / 説明変数 symbol	確率 目的変数あり	差 1e-5 以内	object 'Q1. どう?' not found	FALSE	TRUE
+Q1. どう? / 説明変数 symbol	カテゴリ 目的変数あり	0	object 'Q1. どう?' not found	FALSE	TRUE
+Q1. どう? / 説明変数 symbol	確率 目的変数なし	差 1e-5 以内	object 'Q1. どう?' not found	FALSE	TRUE
+Q1. どう? / 説明変数 symbol	カテゴリ 目的変数なし	0	object 'Q1. どう?' not found	FALSE	TRUE
+Q1. どう? / 説明変数 symbol	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+Q1. どう? / 説明変数 symbol	augment の確率	差 1e-5 以内	object 'Q1. どう?' not found	FALSE	TRUE
+a"b / 説明変数 symbol	確率 目的変数あり	差 1e-5 以内	object 'a"b' not found	FALSE	TRUE
+a"b / 説明変数 symbol	カテゴリ 目的変数あり	0	object 'a"b' not found	FALSE	TRUE
+a"b / 説明変数 symbol	確率 目的変数なし	差 1e-5 以内	object 'a"b' not found	FALSE	TRUE
+a"b / 説明変数 symbol	カテゴリ 目的変数なし	0	object 'a"b' not found	FALSE	TRUE
+a"b / 説明変数 symbol	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+a"b / 説明変数 symbol	augment の確率	差 1e-5 以内	object 'a"b' not found	FALSE	TRUE
+a'b / 説明変数 symbol	確率 目的変数あり	差 1e-5 以内	object 'a'b' not found	FALSE	TRUE
+a'b / 説明変数 symbol	カテゴリ 目的変数あり	0	object 'a'b' not found	FALSE	TRUE
+a'b / 説明変数 symbol	確率 目的変数なし	差 1e-5 以内	object 'a'b' not found	FALSE	TRUE
+a'b / 説明変数 symbol	カテゴリ 目的変数なし	0	object 'a'b' not found	FALSE	TRUE
+a'b / 説明変数 symbol	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+a'b / 説明変数 symbol	augment の確率	差 1e-5 以内	object 'a'b' not found	FALSE	TRUE
+if / 説明変数 symbol	確率 目的変数あり	差 1e-5 以内	invalid type (special) for variable 'if'	FALSE	TRUE
+if / 説明変数 symbol	カテゴリ 目的変数あり	0	invalid type (special) for variable 'if'	FALSE	TRUE
+if / 説明変数 symbol	確率 目的変数なし	差 1e-5 以内	invalid type (special) for variable 'if'	FALSE	TRUE
+if / 説明変数 symbol	カテゴリ 目的変数なし	0	invalid type (special) for variable 'if'	FALSE	TRUE
+if / 説明変数 symbol	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+if / 説明変数 symbol	augment の確率	差 1e-5 以内	invalid type (special) for variable 'if'	FALSE	TRUE
+x:y / 説明変数 symbol	確率 目的変数あり	差 1e-5 以内	object 'x:y' not found	FALSE	TRUE
+x:y / 説明変数 symbol	カテゴリ 目的変数あり	0	object 'x:y' not found	FALSE	TRUE
+x:y / 説明変数 symbol	確率 目的変数なし	差 1e-5 以内	object 'x:y' not found	FALSE	TRUE
+x:y / 説明変数 symbol	カテゴリ 目的変数なし	0	object 'x:y' not found	FALSE	TRUE
+x:y / 説明変数 symbol	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+x:y / 説明変数 symbol	augment の確率	差 1e-5 以内	object 'x:y' not found	FALSE	TRUE
+満足度(全角) / 説明変数 symbol	確率 目的変数あり	差 1e-5 以内	object '満足度(全角)' not found	FALSE	TRUE
+満足度(全角) / 説明変数 symbol	カテゴリ 目的変数あり	0	object '満足度(全角)' not found	FALSE	TRUE
+満足度(全角) / 説明変数 symbol	確率 目的変数なし	差 1e-5 以内	object '満足度(全角)' not found	FALSE	TRUE
+満足度(全角) / 説明変数 symbol	カテゴリ 目的変数なし	0	object '満足度(全角)' not found	FALSE	TRUE
+満足度(全角) / 説明変数 symbol	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+満足度(全角) / 説明変数 symbol	augment の確率	差 1e-5 以内	object '満足度(全角)' not found	FALSE	TRUE
+a$b / 説明変数 symbol	確率 目的変数あり	差 1e-5 以内	object 'a$b' not found	FALSE	TRUE
+a$b / 説明変数 symbol	カテゴリ 目的変数あり	0	object 'a$b' not found	FALSE	TRUE
+a$b / 説明変数 symbol	確率 目的変数なし	差 1e-5 以内	object 'a$b' not found	FALSE	TRUE
+a$b / 説明変数 symbol	カテゴリ 目的変数なし	0	object 'a$b' not found	FALSE	TRUE
+a$b / 説明変数 symbol	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+a$b / 説明変数 symbol	augment の確率	差 1e-5 以内	object 'a$b' not found	FALSE	TRUE
+#1 / 説明変数 symbol	確率 目的変数あり	差 1e-5 以内	object '#1' not found	FALSE	TRUE
+#1 / 説明変数 symbol	カテゴリ 目的変数あり	0	object '#1' not found	FALSE	TRUE
+#1 / 説明変数 symbol	確率 目的変数なし	差 1e-5 以内	object '#1' not found	FALSE	TRUE
+#1 / 説明変数 symbol	カテゴリ 目的変数なし	0	object '#1' not found	FALSE	TRUE
+#1 / 説明変数 symbol	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+#1 / 説明変数 symbol	augment の確率	差 1e-5 以内	object '#1' not found	FALSE	TRUE
+a+b / 説明変数 symbol	確率 目的変数あり	差 1e-5 以内	object 'a+b' not found	FALSE	TRUE
+a+b / 説明変数 symbol	カテゴリ 目的変数あり	0	object 'a+b' not found	FALSE	TRUE
+a+b / 説明変数 symbol	確率 目的変数なし	差 1e-5 以内	object 'a+b' not found	FALSE	TRUE
+a+b / 説明変数 symbol	カテゴリ 目的変数なし	0	object 'a+b' not found	FALSE	TRUE
+a+b / 説明変数 symbol	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+a+b / 説明変数 symbol	augment の確率	差 1e-5 以内	object 'a+b' not found	FALSE	TRUE
+log(x) / 説明変数 symbol	確率 目的変数あり	差 1e-5 以内	object 'log(x)' not found	FALSE	TRUE
+log(x) / 説明変数 symbol	カテゴリ 目的変数あり	0	object 'log(x)' not found	FALSE	TRUE
+log(x) / 説明変数 symbol	確率 目的変数なし	差 1e-5 以内	object 'log(x)' not found	FALSE	TRUE
+log(x) / 説明変数 symbol	カテゴリ 目的変数なし	0	object 'log(x)' not found	FALSE	TRUE
+log(x) / 説明変数 symbol	新しいデータなしのカテゴリ	0	304	FALSE	TRUE
+log(x) / 説明変数 symbol	augment の確率	差 1e-5 以内	object 'log(x)' not found	FALSE	TRUE

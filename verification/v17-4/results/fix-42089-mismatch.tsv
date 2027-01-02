@@ -1,0 +1,4 @@
+case	item	want	got	ok	gate
+URL	画面の式 paste(str_extract_url(列), collapse = ' ')	http://a.jp	http://a.jp NA character(0)	FALSE	FALSE
+URL	画面の式 paste(str_extract_url(列), collapse = ' ')	NA	http://a.jp NA character(0)	FALSE	FALSE
+URL	画面の式 paste(str_extract_url(列), collapse = ' ')		http://a.jp NA character(0)	FALSE	FALSE

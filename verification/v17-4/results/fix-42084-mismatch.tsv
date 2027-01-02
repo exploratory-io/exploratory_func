@@ -1,0 +1,160 @@
+case	item	want	got	ok	gate
+issue_1to30	holm P(教科書の単調な値)	0.0110852	0.00554258	FALSE	FALSE
+issue_1to30	hochberg P(教科書の単調な値)	0.00554258	0.0110852	FALSE	FALSE
+negative	holm 実行(2 グループ)	できる	incorrect number of dimensions	FALSE	FALSE
+negative	hochberg 実行(2 グループ)	できる	incorrect number of dimensions	FALSE	FALSE
+dash_names	holm P(教科書の単調な値)	0.0110852	0.00554258	FALSE	FALSE
+dash_names	hochberg P(教科書の単調な値)	0.00554258	0.0110852	FALSE	FALSE
+int_group	holm P(教科書の単調な値)	0.566241	0.384312	FALSE	FALSE
+int_group	holm P(教科書の単調な値)	0.566241	0.556298	FALSE	FALSE
+int_group	hochberg P(教科書の単調な値)	0.384312	0.566241	FALSE	FALSE
+int_group	hochberg P(教科書の単調な値)	0.384312	0.556298	FALSE	FALSE
+rnd001	holm 実行(2 グループ)	できる	incorrect number of dimensions	FALSE	FALSE
+rnd001	hochberg 実行(2 グループ)	できる	incorrect number of dimensions	FALSE	FALSE
+rnd005_gNA	holm P(教科書の単調な値)	0.401742	0.319712	FALSE	FALSE
+rnd005_gNA	hochberg P(教科書の単調な値)	0.319712	0.401742	FALSE	FALSE
+rnd009	holm 実行(2 グループ)	できる	incorrect number of dimensions	FALSE	FALSE
+rnd009	hochberg 実行(2 グループ)	できる	incorrect number of dimensions	FALSE	FALSE
+rnd017	holm 実行(2 グループ)	できる	incorrect number of dimensions	FALSE	FALSE
+rnd017	hochberg 実行(2 グループ)	できる	incorrect number of dimensions	FALSE	FALSE
+rnd021	holm 実行(2 グループ)	できる	incorrect number of dimensions	FALSE	FALSE
+rnd021	hochberg 実行(2 グループ)	できる	incorrect number of dimensions	FALSE	FALSE
+rnd025_gNA	holm 実行(2 グループ)	できる	incorrect number of dimensions	FALSE	FALSE
+rnd025_gNA	hochberg 実行(2 グループ)	できる	incorrect number of dimensions	FALSE	FALSE
+rnd029	holm P(教科書の単調な値)	0.768101	0.443086	FALSE	FALSE
+rnd029	holm P(教科書の単調な値)	0.645616	0.624476	FALSE	FALSE
+rnd029	holm P(教科書の単調な値)	0.394845	0.329843	FALSE	FALSE
+rnd029	hochberg P(教科書の単調な値)	0.443086	0.624476	FALSE	FALSE
+rnd029	hochberg P(教科書の単調な値)	0.443086	0.768101	FALSE	FALSE
+rnd029	hochberg P(教科書の単調な値)	0.443086	0.645616	FALSE	FALSE
+rnd029	hochberg P(教科書の単調な値)	0.329843	0.394845	FALSE	FALSE
+rnd041	holm P(教科書の単調な値)	0.926295	0.488629	FALSE	FALSE
+rnd041	holm P(教科書の単調な値)	0.926295	0.651357	FALSE	FALSE
+rnd041	hochberg P(教科書の単調な値)	0.488629	0.926295	FALSE	FALSE
+rnd041	hochberg P(教科書の単調な値)	0.488629	0.651357	FALSE	FALSE
+rnd049	holm P(教科書の単調な値)	0.568179	0.47955	FALSE	FALSE
+rnd049	holm P(教科書の単調な値)	0.568179	0.397554	FALSE	FALSE
+rnd049	holm P(教科書の単調な値)	0.695574	0.389561	FALSE	FALSE
+rnd049	holm P(教科書の単調な値)	0.568179	0.535722	FALSE	FALSE
+rnd049	hochberg P(教科書の単調な値)	0.389561	0.47955	FALSE	FALSE
+rnd049	hochberg P(教科書の単調な値)	0.389561	0.397554	FALSE	FALSE
+rnd049	hochberg P(教科書の単調な値)	0.389561	0.695574	FALSE	FALSE
+rnd049	hochberg P(教科書の単調な値)	0.389561	0.568179	FALSE	FALSE
+rnd049	hochberg P(教科書の単調な値)	0.389561	0.535722	FALSE	FALSE
+rnd061	holm 実行(2 グループ)	できる	incorrect number of dimensions	FALSE	FALSE
+rnd061	hochberg 実行(2 グループ)	できる	incorrect number of dimensions	FALSE	FALSE
+rnd065_gNA	holm P(教科書の単調な値)	0.530493	0.516083	FALSE	FALSE
+rnd065_gNA	holm P(教科書の単調な値)	0.530493	0.447198	FALSE	FALSE
+rnd065_gNA	holm P(教科書の単調な値)	0.530493	0.345382	FALSE	FALSE
+rnd065_gNA	hochberg P(教科書の単調な値)	0.345382	0.516083	FALSE	FALSE
+rnd065_gNA	hochberg P(教科書の単調な値)	0.345382	0.530493	FALSE	FALSE
+rnd065_gNA	hochberg P(教科書の単調な値)	0.345382	0.447198	FALSE	FALSE
+rnd069	holm P(教科書の単調な値)	0.226658	0.207046	FALSE	FALSE
+rnd069	hochberg P(教科書の単調な値)	0.207046	0.226658	FALSE	FALSE
+rnd073	holm P(教科書の単調な値)	0.653047	0.448199	FALSE	FALSE
+rnd073	holm P(教科書の単調な値)	0.653047	0.484724	FALSE	FALSE
+rnd073	holm P(教科書の単調な値)	0.0940487	0.0791461	FALSE	FALSE
+rnd073	hochberg P(教科書の単調な値)	0.448199	0.653047	FALSE	FALSE
+rnd073	hochberg P(教科書の単調な値)	0.448199	0.506379	FALSE	FALSE
+rnd073	hochberg P(教科書の単調な値)	0.0791461	0.0940487	FALSE	FALSE
+rnd077	holm P(教科書の単調な値)	0.917374	0.414359	FALSE	FALSE
+rnd077	holm P(教科書の単調な値)	0.917374	0.726142	FALSE	FALSE
+rnd077	holm P(教科書の単調な値)	0.0372873	0.0333334	FALSE	FALSE
+rnd077	hochberg P(教科書の単調な値)	0.414359	0.726142	FALSE	FALSE
+rnd077	hochberg P(教科書の単調な値)	0.0333334	0.0372873	FALSE	FALSE
+rnd077	hochberg P(教科書の単調な値)	0.414359	0.917374	FALSE	FALSE
+rnd081	holm P(教科書の単調な値)	0.191457	0.162777	FALSE	FALSE
+rnd081	hochberg P(教科書の単調な値)	0.162777	0.191457	FALSE	FALSE
+rnd085_gNA	holm P(教科書の単調な値)	0.272725	0.184215	FALSE	FALSE
+rnd085_gNA	holm P(教科書の単調な値)	0.146446	0.136048	FALSE	FALSE
+rnd085_gNA	hochberg P(教科書の単調な値)	0.184215	0.272725	FALSE	FALSE
+rnd085_gNA	hochberg P(教科書の単調な値)	0.136048	0.146446	FALSE	FALSE
+rnd089	holm P(教科書の単調な値)	0.0652597	0.0599417	FALSE	FALSE
+rnd089	hochberg P(教科書の単調な値)	0.0599417	0.0652597	FALSE	FALSE
+rnd093	holm P(教科書の単調な値)	0.92209	0.841324	FALSE	FALSE
+rnd093	holm P(教科書の単調な値)	0.92209	0.917846	FALSE	FALSE
+rnd093	holm P(教科書の単調な値)	0.92209	0.855172	FALSE	FALSE
+rnd093	holm P(教科書の単調な値)	0.92209	0.486688	FALSE	FALSE
+rnd093	holm P(教科書の単調な値)	0.92209	0.711025	FALSE	FALSE
+rnd093	hochberg P(教科書の単調な値)	0.486688	0.841324	FALSE	FALSE
+rnd093	hochberg P(教科書の単調な値)	0.486688	0.917846	FALSE	FALSE
+rnd093	hochberg P(教科書の単調な値)	0.486688	0.855172	FALSE	FALSE
+rnd093	hochberg P(教科書の単調な値)	0.486688	0.92209	FALSE	FALSE
+rnd093	hochberg P(教科書の単調な値)	0.486688	0.711025	FALSE	FALSE
+rnd097	holm P(教科書の単調な値)	1	0.742385	FALSE	FALSE
+rnd097	holm P(教科書の単調な値)	0.412685	0.352344	FALSE	FALSE
+rnd097	holm P(教科書の単調な値)	1	0.463794	FALSE	FALSE
+rnd097	holm P(教科書の単調な値)	0.412685	0.38535	FALSE	FALSE
+rnd097	hochberg P(教科書の単調な値)	0.463794	0.742385	FALSE	FALSE
+rnd097	hochberg P(教科書の単調な値)	0.352344	0.412685	FALSE	FALSE
+rnd097	hochberg P(教科書の単調な値)	0.463794	1	FALSE	FALSE
+rnd105_gNA	holm P(教科書の単調な値)	0.646134	0.278357	FALSE	FALSE
+rnd105_gNA	holm P(教科書の単調な値)	0.646134	0.536676	FALSE	FALSE
+rnd105_gNA	hochberg P(教科書の単調な値)	0.278357	0.39127	FALSE	FALSE
+rnd105_gNA	hochberg P(教科書の単調な値)	0.278357	0.332981	FALSE	FALSE
+rnd105_gNA	hochberg P(教科書の単調な値)	0.278357	0.646134	FALSE	FALSE
+rnd105_gNA	hochberg P(教科書の単調な値)	0.278357	0.479271	FALSE	FALSE
+rnd105_gNA	hochberg P(教科書の単調な値)	0.278357	0.536676	FALSE	FALSE
+rnd109	holm P(教科書の単調な値)	0.515312	0.29706	FALSE	FALSE
+rnd109	hochberg P(教科書の単調な値)	0.29706	0.515312	FALSE	FALSE
+rnd121	holm P(教科書の単調な値)	0.506357	0.475338	FALSE	FALSE
+rnd121	hochberg P(教科書の単調な値)	0.475338	0.506357	FALSE	FALSE
+rnd125_gNA	holm 実行(2 グループ)	できる	incorrect number of dimensions	FALSE	FALSE
+rnd125_gNA	hochberg 実行(2 グループ)	できる	incorrect number of dimensions	FALSE	FALSE
+rnd129	holm 実行(2 グループ)	できる	incorrect number of dimensions	FALSE	FALSE
+rnd129	hochberg 実行(2 グループ)	できる	incorrect number of dimensions	FALSE	FALSE
+rnd133	holm P(教科書の単調な値)	0.0479316	0.039806	FALSE	FALSE
+rnd133	hochberg P(教科書の単調な値)	0.039806	0.0479316	FALSE	FALSE
+rnd141	holm P(教科書の単調な値)	0.586119	0.461779	FALSE	FALSE
+rnd141	holm P(教科書の単調な値)	0.586119	0.394161	FALSE	FALSE
+rnd141	holm P(教科書の単調な値)	0.586119	0.3104	FALSE	FALSE
+rnd141	hochberg P(教科書の単調な値)	0.3104	0.515453	FALSE	FALSE
+rnd141	hochberg P(教科書の単調な値)	0.3104	0.586119	FALSE	FALSE
+rnd141	hochberg P(教科書の単調な値)	0.3104	0.461779	FALSE	FALSE
+rnd141	hochberg P(教科書の単調な値)	0.3104	0.394161	FALSE	FALSE
+rnd141	hochberg P(教科書の単調な値)	0.3104	0.546806	FALSE	FALSE
+rnd145_gNA	holm P(教科書の単調な値)	0.3875	0.34462	FALSE	FALSE
+rnd145_gNA	holm P(教科書の単調な値)	0.3875	0.351121	FALSE	FALSE
+rnd145_gNA	hochberg P(教科書の単調な値)	0.34462	0.3875	FALSE	FALSE
+rnd145_gNA	hochberg P(教科書の単調な値)	0.34462	0.351121	FALSE	FALSE
+rnd149	holm 実行(2 グループ)	できる	incorrect number of dimensions	FALSE	FALSE
+rnd149	hochberg 実行(2 グループ)	できる	incorrect number of dimensions	FALSE	FALSE
+rnd153	holm P(教科書の単調な値)	0.27475	0.172683	FALSE	FALSE
+rnd153	hochberg P(教科書の単調な値)	0.172683	0.27475	FALSE	FALSE
+rnd157	holm 実行(2 グループ)	できる	incorrect number of dimensions	FALSE	FALSE
+rnd157	hochberg 実行(2 グループ)	できる	incorrect number of dimensions	FALSE	FALSE
+rnd161	holm P(教科書の単調な値)	0.308466	0.158609	FALSE	FALSE
+rnd161	hochberg P(教科書の単調な値)	0.158609	0.308466	FALSE	FALSE
+rnd161	hochberg P(教科書の単調な値)	0.158609	0.1816	FALSE	FALSE
+rnd165_gNA	holm P(教科書の単調な値)	0.978606	0.367867	FALSE	FALSE
+rnd165_gNA	holm P(教科書の単調な値)	0.978606	0.817599	FALSE	FALSE
+rnd165_gNA	holm P(教科書の単調な値)	0.978606	0.705099	FALSE	FALSE
+rnd165_gNA	hochberg P(教科書の単調な値)	0.367867	0.978606	FALSE	FALSE
+rnd165_gNA	hochberg P(教科書の単調な値)	0.367867	0.817599	FALSE	FALSE
+rnd165_gNA	hochberg P(教科書の単調な値)	0.367867	0.705099	FALSE	FALSE
+rnd165_gNA	hochberg P(教科書の単調な値)	0.367867	0.856325	FALSE	FALSE
+rnd165_gNA	hochberg P(教科書の単調な値)	0.367867	0.594767	FALSE	FALSE
+rnd173	holm P(教科書の単調な値)	0.459837	0.233742	FALSE	FALSE
+rnd173	holm P(教科書の単調な値)	0.00452611	0.00426695	FALSE	FALSE
+rnd173	holm P(教科書の単調な値)	0.0139953	0.0119606	FALSE	FALSE
+rnd173	hochberg P(教科書の単調な値)	0.0119606	0.0139953	FALSE	FALSE
+rnd173	hochberg P(教科書の単調な値)	0.233742	0.459837	FALSE	FALSE
+rnd173	hochberg P(教科書の単調な値)	0.00426695	0.00452611	FALSE	FALSE
+rnd177	holm P(教科書の単調な値)	0.827096	0.451023	FALSE	FALSE
+rnd177	holm P(教科書の単調な値)	0.827096	0.661218	FALSE	FALSE
+rnd177	hochberg P(教科書の単調な値)	0.451023	0.661218	FALSE	FALSE
+rnd177	hochberg P(教科書の単調な値)	0.451023	0.827096	FALSE	FALSE
+rnd181	holm P(教科書の単調な値)	1	0.82029	FALSE	FALSE
+rnd181	holm P(教科書の単調な値)	1	0.477068	FALSE	FALSE
+rnd181	holm P(教科書の単調な値)	1	0.982601	FALSE	FALSE
+rnd181	holm P(教科書の単調な値)	1	0.869505	FALSE	FALSE
+rnd181	holm P(教科書の単調な値)	1	0.632037	FALSE	FALSE
+rnd181	hochberg P(教科書の単調な値)	0.477068	0.82029	FALSE	FALSE
+rnd181	hochberg P(教科書の単調な値)	0.477068	0.982601	FALSE	FALSE
+rnd181	hochberg P(教科書の単調な値)	0.477068	0.869505	FALSE	FALSE
+rnd181	hochberg P(教科書の単調な値)	0.477068	0.632037	FALSE	FALSE
+rnd181	hochberg P(教科書の単調な値)	0.477068	1	FALSE	FALSE
+rnd189	holm 実行(2 グループ)	できる	incorrect number of dimensions	FALSE	FALSE
+rnd189	hochberg 実行(2 グループ)	できる	incorrect number of dimensions	FALSE	FALSE
+rnd197	holm 実行(2 グループ)	できる	incorrect number of dimensions	FALSE	FALSE
+rnd197	hochberg 実行(2 グループ)	できる	incorrect number of dimensions	FALSE	FALSE
