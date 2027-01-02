@@ -2989,7 +2989,9 @@ exp_kruskal <- function(df, var1, var2, func2 = NULL, test_sig_level = 0.05, pai
       }
 
       # Run dunn.test.
-      res.dunn <- dunn.test::dunn.test(df.dunn[[var1_col]],df.dunn[[var2_col]], method=pairs_adjust, alpha=test_sig_level)
+      # altp = TRUE is for two-sided P values, which can be compared with the significance level as they are.
+      # By default, dunn.test returns one-sided ones, which are to be compared with the half of it.
+      res.dunn <- dunn.test::dunn.test(df.dunn[[var1_col]],df.dunn[[var2_col]], method=pairs_adjust, alpha=test_sig_level, altp=TRUE)
 
       # Separate comparisons values like "Cat 1 - Cat 2" into "Cat 1" and "Cat 2".
       res.dunn <- tibble::as.tibble(res.dunn) %>%
@@ -3058,10 +3060,12 @@ tidy.kruskal_exploratory <- function(x, type="model", conf_level=0.95) {
   }
   else if (type == "pairs") {
     ret <- tibble::as_tibble(x$dunn.test)
-    ret <- ret %>% dplyr::select(-chi2, -P)
+    # P and P.adjusted are for the models saved before we started using altp = TRUE.
+    ret <- ret %>% dplyr::select(-any_of(c("chi2", "altP", "P")))
     ret <- ret %>% dplyr::select(`Group 1`, `Group 2`, everything())
-    ret <- ret %>% dplyr::rename(`Z Value`=Z,
-                                 `P Value`=P.adjusted)
+    ret <- ret %>% dplyr::rename(any_of(c(`Z Value`="Z",
+                                          `P Value`="altP.adjusted",
+                                          `P Value`="P.adjusted")))
     method <- switch(x$pairs_adjust,
       "none" = "Dunn's Test with No Adjustment",
       "bonferroni" = "Dunn's Test with Bonferroni Correction",
