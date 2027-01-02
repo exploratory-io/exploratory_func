@@ -830,3 +830,45 @@ test_that("add_prediction keeps the rows that cannot be predicted (tam#42087)", 
     expect_true(all(is.na(ret$standard_error)))
   }
 })
+
+test_that("add_prediction returns the same columns with and without the rows that cannot be predicted (tam#42087)", {
+  set.seed(1)
+  train <- tibble::tibble(`売上 X` = rnorm(60, 100, 10), `広告 X` = rnorm(60, 10, 2), `店 X` = rep(c("a", "b", "c"), 20),
+                          `購入 X` = rep(c(TRUE, FALSE, FALSE, TRUE, FALSE), 12))
+  complete <- tibble::tibble(id = 1:5, `広告 X` = c(10, 8, 11, 12, 9), `店 X` = c("a", "b", "a", "c", "b"))
+  with_na <- complete
+  with_na$`広告 X`[2] <- NA
+  with_na$`店 X`[3] <- "new"
+  predictable <- c(1, 4, 5)
+  lm_df <- train %>% build_lm.fast(`売上 X`, `広告 X`, `店 X`, seed = 1)
+  glm_df <- train %>% build_lm.fast(`購入 X`, `広告 X`, `店 X`, model_type = "glm", seed = 1)
+  base_model <- lm(`売上 X` ~ `広告 X` + `店 X`, data = train)
+
+  check <- function(predict_func, newdata, newdata_with_na) {
+    expected <- predict_func(newdata)
+    ret <- predict_func(newdata_with_na)
+    expect_equal(colnames(ret), colnames(expected))
+    expect_equal(as.data.frame(ret[predictable, ]), as.data.frame(expected[predictable, ]))
+    added <- setdiff(colnames(ret), colnames(newdata))
+    expect_true(all(is.na(ret[c(2, 3), added])))
+    expect_equal(colnames(predict_func(newdata_with_na[c(2, 3), ])), colnames(predict_func(newdata[c(2, 3), ]))) # No row can be predicted.
+    ret
+  }
+  check(function(df) add_prediction(df, lm_df), complete, with_na)
+  check(function(df) add_prediction(df, glm_df), complete, with_na)
+  for (interval in c("confidence", "prediction")) {
+    # add_prediction() evaluates the arguments for augment by name. Embed the value.
+    predict_func <- function(df) eval(substitute(add_prediction(df, lm_df, interval = i), list(i = interval)))
+    ret <- check(predict_func, complete, with_na)
+    expect_equal(unname(as.matrix(ret[predictable, c("predicted_value", ".lower", ".upper")])),
+                 unname(predict(base_model, complete[predictable, ], interval = interval)))
+  }
+  # Columns of the new data are not touched unless augment overwrites them.
+  typed <- with_na %>% dplyr::mutate(label = structure(id / 10, label = "Label"), time = as.POSIXct("2026-01-01", tz = "Asia/Tokyo") + id,
+                                     list = list(1, 2:3, NULL, "a", NA), factor = factor(letters[id]))
+  expect_equal(as.list(add_prediction(typed, lm_df))[names(typed)], as.list(typed))
+  check(function(df) add_prediction(df, lm_df), as.data.frame(complete), as.data.frame(with_na))
+  ret <- with_na %>% dplyr::mutate(.resid = id / 10, .fitted = 9) %>% broom::augment(lm_df$model[[1]], newdata = .)
+  expect_equal(ret$.resid, 1:5 / 10)
+  expect_equal(which(is.na(ret$.fitted)), c(2, 3))
+})

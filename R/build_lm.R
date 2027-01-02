@@ -2276,21 +2276,24 @@ lm_partial_dependence <- function(df, ...) { # TODO: write test for this.
   res
 }
 
-# Puts back the rows excluded from prediction to where they were, with NA as their prediction. (tam#42087)
+# Puts back the rows excluded from prediction to where they were, with NA in the columns added by augment. (tam#42087)
 # ret - Result of augment on the rest of the rows.
 # data - Data with all the rows, whose categories are aligned to the model.
 # orig_data - Same as data, but before the alignment. Used to keep the categories unknown to the model.
 restore_unpredicted_rows <- function(ret, data, orig_data, na_row_numbers, categorical_cols) {
+  predicted_row_numbers <- setdiff(seq_len(nrow(data)), na_row_numbers)
+  # Start from ret, so that all the columns are kept in the same order whichever columns augment added.
+  restored <- ret[match(seq_len(nrow(data)), predicted_row_numbers), ] # NA for the excluded rows.
+  predicted_data <- data[predicted_row_numbers, ]
+  for (col in intersect(names(ret), names(data))) {
+    if (identical(ret[[col]], predicted_data[[col]])) { # Skip if augment overwrote the column.
+      restored[[col]] <- data[[col]]
+    }
+  }
   for (col in categorical_cols) {
-    data[[col]] <- dplyr::coalesce(as.character(data[[col]]), as.character(orig_data[[col]]))
+    restored[[col]] <- dplyr::coalesce(as.character(restored[[col]]), as.character(orig_data[[col]]))
   }
-  data <- broom:::as_augment_tibble(data)
-  row_numbers <- seq_len(nrow(data))
-  ret_row_numbers <- match(row_numbers, setdiff(row_numbers, na_row_numbers)) # NA for the excluded rows.
-  for (col in intersect(names(ret), c(".fitted", ".se.fit"))) {
-    data[[col]] <- ret[[col]][ret_row_numbers]
-  }
-  data
+  restored
 }
 
 #' @export
@@ -2315,7 +2318,7 @@ augment.lm_exploratory <- function(x, data = NULL, newdata = NULL, data_type = "
 
     # Align factor levels including Others and (Missing) to the model. TODO: factor level order can be different from the model training data. Is this ok?
     orig_data <- cleaned_data
-    all_data <- align_predictor_factor_levels(cleaned_data, x$xlevels, predictor_variables)
+    all_data <- broom:::as_augment_tibble(align_predictor_factor_levels(cleaned_data, x$xlevels, predictor_variables))
     cleaned_data <- all_data
 
     na_row_numbers <- ranger.find_na(predictor_variables, cleaned_data)
@@ -2368,7 +2371,7 @@ augment.glm_exploratory <- function(x, data = NULL, newdata = NULL, data_type = 
 
     # Align factor levels including Others and (Missing) to the model. TODO: factor level order can be different from the model training data. Is this ok?
     orig_data <- cleaned_data
-    all_data <- align_predictor_factor_levels(cleaned_data, x$xlevels, predictor_variables)
+    all_data <- broom:::as_augment_tibble(align_predictor_factor_levels(cleaned_data, x$xlevels, predictor_variables))
     cleaned_data <- all_data
 
     na_row_numbers <- ranger.find_na(predictor_variables, cleaned_data)
