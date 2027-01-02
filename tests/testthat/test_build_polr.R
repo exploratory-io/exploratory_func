@@ -976,3 +976,31 @@ test_that("glance reports fitted row count for weighted models", {
   expect_equal(glanced$nobs, nrow(model$model))
   expect_equal(glanced$df.residual, nrow(model$model) - model$edf)
 })
+
+test_that("prediction works with a non-syntactic target column name (tam#42092)", {
+  df <- make_ordinal_test_df()
+  fit_and_predict <- function(target) {
+    # .response is also the name clm_predict() uses internally for the target.
+    data <- df %>% dplyr::rename(!!rlang::sym(target) := `満足度`, .response = weight)
+    model_df <- data %>% build_polr(!!rlang::sym(target), `年齢`, `部署 名!#`, .response)
+    model <- model_df$model[[1]]
+    augmented <- as.data.frame(broom::augment(model, newdata = data))
+    list(prob = unname(as.matrix(augmented[grepl("^predicted_probability_", colnames(augmented))])),
+         class = as.character(augmented$.fitted),
+         chart = as.data.frame(polr_report_multiclass_probabilities(model_df)),
+         model = model, data = data)
+  }
+  expected <- fit_and_predict("満足度")
+  # Compare with the definition of the cumulative logit model.
+  x <- model.matrix(~ `年齢` + `部署 名!#` + .response, expected$data)[, -1]
+  cumulative <- cbind(0, plogis(outer(-drop(x %*% expected$model$beta), expected$model$alpha, "+")), 1)
+  expect_equal(expected$prob, unname(cumulative[, -1] - cumulative[, -4]), tolerance = 1e-8)
+
+  for (target in c("満足 度", "満足度 (5段階)", "満足度%")) {
+    actual <- fit_and_predict(target)
+    expect_equal(actual$prob, expected$prob, info = target)
+    expect_equal(actual$class, expected$class, info = target)
+    expect_gt(nrow(actual$chart), 0)
+    expect_equal(actual$chart, expected$chart, info = target)
+  }
+})
