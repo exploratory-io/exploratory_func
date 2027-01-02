@@ -1964,6 +1964,12 @@ exp_anova <- function(df, var1, var2, covariates = NULL, func2 = NULL, covariate
         df$.is.outlier <- NULL
       }
 
+      if (!with_repeated_measures) {
+        # oneway.test() and lm() do not use the rows with NA in a category or a covariate. Remove them so that the sum
+        # of squares, effect sizes, number of rows and power are from the same rows as the test. (tam#42083)
+        df <- df %>% tidyr::drop_na(dplyr::all_of(unname(c(var2_col, covariates))))
+      }
+
       # Re-check regardless of grouping -- see tam#38168 (same fix applied to
       # exp_ttest for this hand-copied block, "TODO: duplicated code with
       # exp_ttest" above). The top-level check can pass even when outlier
@@ -1985,9 +1991,6 @@ exp_anova <- function(df, var1, var2, covariates = NULL, func2 = NULL, covariate
       # estimable with an unbalanced design containing a singleton cell.
       # tam#38168.
       if (is.null(covariates) && length(var2_col) == 1 && !with_repeated_measures) {
-        # oneway.test() does not use the rows whose category is NA. Remove them so that the sum of squares,
-        # effect sizes, number of rows and power are from the same rows as the test. (tam#42083)
-        df <- df %>% dplyr::filter(!is.na(!!rlang::sym(var2_col)))
         # tam#39339: The factor levels were fixed before the NA / outlier filtering above, so a level can have no
         # rows left here. nlevels() and tapply() below (var.equal = TRUE) would count it, giving wrong DF and NA SS / MS.
         # Drop such levels. Two-way ANOVA has the same exposure, but it is not handled here.
@@ -2004,6 +2007,8 @@ exp_anova <- function(df, var1, var2, covariates = NULL, func2 = NULL, covariate
       }
       if (with_repeated_measures) {
         model <- afex::aov_car(formula, data = df, type = "III")
+        # aov_car() does not use the subjects with missing data. Same as the above, remove their rows. (tam#42083)
+        df <- df %>% dplyr::filter(subject_id %in% model$data$long$subject_id)
       }
       else if (!is.null(covariates) || length(var2_col) > 1) {
         # For ANCOVA/2-way ANOVA, use lm() rather than aov(), since we need F statistic and P value as a lm in our summary later.

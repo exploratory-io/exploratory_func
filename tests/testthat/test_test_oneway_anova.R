@@ -374,3 +374,37 @@ test_that("One-way ANOVA does not use the rows whose category is NA (tam#42083)"
     }
   }
 })
+
+test_that("2-way ANOVA and ANCOVA do not use the rows with NA in a category or a covariate (tam#42083)", {
+  set.seed(1)
+  data <- datasets::ToothGrowth %>% dplyr::mutate(dose = as.character(dose), supp = as.character(supp),
+                                                  cov1 = rnorm(60), cov2 = rnorm(60) + len / 10)
+  rows <- c(1, 5, 22, 30, 41, 60)
+  expect_same_as_complete <- function(na_cols, var2, covariates = NULL, with_interaction = FALSE) {
+    na_data <- data
+    for (i in seq_along(na_cols)) { # Different rows for each column.
+      na_data[[na_cols[i]]][rows + i - 1 - (rows == 60) * (i - 1) * 2] <- NA
+    }
+    complete <- na_data[stats::complete.cases(na_data), ]
+    na_data$len[!stats::complete.cases(na_data)] <- 200 # Noticeable if they are used.
+    run <- function(df, type) {
+      as.data.frame(df %>% exp_anova("len", c(var2), covariates = covariates, with_interaction = with_interaction) %>%
+                      tidy_rowwise(model, type = type))
+    }
+    for (type in c("model", "emmeans", "pairs", "levene", "shapiro", "data_summary", "data")) {
+      expect_equal(run(na_data, type), run(complete, type), info = paste(c(na_cols, type), collapse = " "))
+    }
+    ret <- run(na_data, "model")
+    fml <- as.formula(paste("len ~", paste(c(var2, covariates), collapse = if (with_interaction) "*" else "+")))
+    contrasts <- stats::setNames(rep(list("contr.helmert"), length(var2)), var2)
+    ss3 <- car::Anova(lm(fml, data = complete, contrasts = contrasts), type = "III")$`Sum Sq`[-1]
+    total <- sum((complete$len - mean(complete$len))^2)
+    expect_equal(ret$`Sum of Squares`, c(ss3, total), tolerance = 1e-8)
+    expect_equal(head(ret$`Eta Squared`, -2), head(ss3, -1) / total, tolerance = 1e-8)
+  }
+  expect_same_as_complete("dose", c("dose", "supp"))
+  expect_same_as_complete(c("dose", "supp"), c("dose", "supp"), with_interaction = TRUE)
+  expect_same_as_complete("dose", "dose", covariates = "cov1")
+  expect_same_as_complete("cov1", "dose", covariates = "cov1", with_interaction = TRUE)
+  expect_same_as_complete(c("dose", "cov1", "cov2"), "dose", covariates = c("cov1", "cov2"))
+})
