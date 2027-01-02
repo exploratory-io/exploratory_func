@@ -1799,3 +1799,24 @@ test_that("Snowflake key-pair cleanup evicts the same key getDBConnection pools 
                                  authMethod = "key-pair", secretKeyFile = "/ui/key.p8")
   expect_false(exists(key, envir = pool, inherits = FALSE))
 })
+
+test_that("within_date_range includes the rows of today for POSIXct (tam#42085)", {
+  today <- lubridate::today()
+  days <- today - 0:400
+  operators <- c("today", "last_7_days", "last_4_weeks", "last_3_months", "last_6_months", "last_12_months",
+                 "month_to_date", "quarter_to_date", "year_to_date", "all")
+  for (tz in c(Sys.timezone(), "UTC", "America/New_York")) {
+    for (time in c("00:00:00", "10:00:00", "23:59:59")) {
+      date_times <- as.POSIXct(paste(days, time), tz = tz)
+      for (operator in operators) {
+        # Same rows as Date column should be selected.
+        expect_equal(exploratory::within_date_range(date_times, operator),
+                     exploratory::within_date_range(days, operator), info = paste(tz, time, operator))
+      }
+    }
+  }
+  # Yesterday and tomorrow are not today.
+  others <- as.POSIXct(c(paste(today - 1, "23:59:59"), paste(today + 1, "00:00:00"), NA), tz = Sys.timezone())
+  expect_equal(exploratory::within_date_range(others, "today"), c(FALSE, FALSE, NA))
+  expect_equal(exploratory::within_date_range(others, "last_7_days"), c(TRUE, FALSE, NA))
+})
