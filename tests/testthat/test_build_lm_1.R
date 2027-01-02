@@ -797,3 +797,36 @@ test_that("Group Logistic Regression with test_rate with weight", {
     res <- ret %>% glance_rowwise(model, pretty.name=TRUE)
    })
 })
+
+test_that("add_prediction keeps the rows that cannot be predicted (tam#42087)", {
+  set.seed(1)
+  train <- tibble::tibble(`売上 X` = rnorm(60, 100, 10), `広告 X` = rnorm(60, 10, 2), `店 X` = rep(c("a", "b", "c"), 20),
+                          `購入 X` = rep(c(TRUE, FALSE, FALSE, TRUE, FALSE), 12))
+  newdata <- tibble::tibble(id = 1:7, `広告 X` = c(10, NA, 11, 12, 9, 10, Inf), `店 X` = c("a", "b", "new", "c", NA, "b", "a"))
+  predictable <- c(1, 4, 6)
+  not_predictable <- c(2, 3, 5, 7)
+
+  lm_df <- train %>% build_lm.fast(`売上 X`, `広告 X`, `店 X`, seed = 1)
+  ret <- newdata %>% add_prediction(lm_df)
+  expect_equal(as.data.frame(ret[colnames(newdata)]), as.data.frame(newdata)) # Original values, including the unknown category, are kept.
+  base_model <- lm(`売上 X` ~ `広告 X` + `店 X`, data = train)
+  expect_equal(ret$predicted_value[predictable], unname(predict(base_model, newdata[predictable,])))
+  expect_true(all(is.na(ret[not_predictable, c("predicted_value", "standard_error", "conf_low", "conf_high")])))
+
+  glm_df <- train %>% build_lm.fast(`購入 X`, `広告 X`, `店 X`, model_type = "glm", seed = 1)
+  ret <- newdata %>% add_prediction(glm_df)
+  expect_equal(as.data.frame(ret[colnames(newdata)]), as.data.frame(newdata))
+  base_model <- glm(`購入 X` ~ `広告 X` + `店 X`, data = train, family = binomial)
+  expect_equal(ret$predicted_probability[predictable], unname(predict(base_model, newdata[predictable,], type = "response")))
+  expect_true(all(is.na(ret[not_predictable, c("predicted_probability", "linear_predictor", "standard_error", "predicted_label")])))
+
+  for (model_df in list(lm_df, glm_df)) {
+    # The predictions of the other rows and the columns are the same as without the unpredictable rows.
+    expect_equal(newdata %>% add_prediction(model_df) %>% dplyr::slice(predictable),
+                 newdata[predictable,] %>% add_prediction(model_df))
+    # No row can be predicted.
+    ret <- newdata[not_predictable,] %>% add_prediction(model_df)
+    expect_equal(ret$id, not_predictable)
+    expect_true(all(is.na(ret$standard_error)))
+  }
+})

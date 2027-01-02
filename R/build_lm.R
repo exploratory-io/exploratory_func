@@ -2276,6 +2276,23 @@ lm_partial_dependence <- function(df, ...) { # TODO: write test for this.
   res
 }
 
+# Puts back the rows excluded from prediction to where they were, with NA as their prediction. (tam#42087)
+# ret - Result of augment on the rest of the rows.
+# data - Data with all the rows, whose categories are aligned to the model.
+# orig_data - Same as data, but before the alignment. Used to keep the categories unknown to the model.
+restore_unpredicted_rows <- function(ret, data, orig_data, na_row_numbers, categorical_cols) {
+  for (col in categorical_cols) {
+    data[[col]] <- dplyr::coalesce(as.character(data[[col]]), as.character(orig_data[[col]]))
+  }
+  data <- broom:::as_augment_tibble(data)
+  row_numbers <- seq_len(nrow(data))
+  ret_row_numbers <- match(row_numbers, setdiff(row_numbers, na_row_numbers)) # NA for the excluded rows.
+  for (col in intersect(names(ret), c(".fitted", ".se.fit"))) {
+    data[[col]] <- ret[[col]][ret_row_numbers]
+  }
+  data
+}
+
 #' @export
 augment.lm_exploratory <- function(x, data = NULL, newdata = NULL, data_type = "training", ...) {
   if ("error" %in% class(x)) {
@@ -2297,14 +2314,18 @@ augment.lm_exploratory <- function(x, data = NULL, newdata = NULL, data_type = "
     cleaned_data <- newdata %>% dplyr::rename(predictor_variables_orig)
 
     # Align factor levels including Others and (Missing) to the model. TODO: factor level order can be different from the model training data. Is this ok?
-    cleaned_data <- align_predictor_factor_levels(cleaned_data, x$xlevels, predictor_variables)
+    orig_data <- cleaned_data
+    all_data <- align_predictor_factor_levels(cleaned_data, x$xlevels, predictor_variables)
+    cleaned_data <- all_data
 
     na_row_numbers <- ranger.find_na(predictor_variables, cleaned_data)
     if (length(na_row_numbers) > 0) {
       cleaned_data <- cleaned_data[-na_row_numbers,]
     }
     ret <- broom:::augment.lm(x, data = NULL, newdata = cleaned_data, se = TRUE, ...)
-    # TODO: Restore removed rows.
+    if (length(na_row_numbers) > 0) {
+      ret <- restore_unpredicted_rows(ret, all_data, orig_data, na_row_numbers, names(x$xlevels))
+    }
   } else if (!is.null(data)) {
     data <- data %>% dplyr::relocate(!!rlang::sym(x$target_col), .after = last_col()) # Bring the target column to the last so that it is next to the predicted value in the output.
     ret <- switch(data_type,
@@ -2346,7 +2367,9 @@ augment.glm_exploratory <- function(x, data = NULL, newdata = NULL, data_type = 
     cleaned_data <- newdata %>% dplyr::rename(predictor_variables_orig)
 
     # Align factor levels including Others and (Missing) to the model. TODO: factor level order can be different from the model training data. Is this ok?
-    cleaned_data <- align_predictor_factor_levels(cleaned_data, x$xlevels, predictor_variables)
+    orig_data <- cleaned_data
+    all_data <- align_predictor_factor_levels(cleaned_data, x$xlevels, predictor_variables)
+    cleaned_data <- all_data
 
     na_row_numbers <- ranger.find_na(predictor_variables, cleaned_data)
     if (length(na_row_numbers) > 0) {
@@ -2361,6 +2384,9 @@ augment.glm_exploratory <- function(x, data = NULL, newdata = NULL, data_type = 
       # Try recovering from it by running with se=FALSE.
       broom:::augment.glm(x, data = NULL, newdata = cleaned_data, se = FALSE, ...)
     })
+    if (length(na_row_numbers) > 0) {
+      ret <- restore_unpredicted_rows(ret, all_data, orig_data, na_row_numbers, names(x$xlevels))
+    }
   } else if (!is.null(data)) {
     # Bring the target column to the last so that it is next to the predicted value in the output.
     # Note that source.data of lm/glm model df has mapped column names, unlike that of ranger.
