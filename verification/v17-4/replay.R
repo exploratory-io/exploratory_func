@@ -7,7 +7,7 @@ quiet <- function(e) { capture.output(o <- suppressMessages(suppressWarnings(e))
 traces <- function(m) { l <- readLines(file.path(a[1], m, "out.txt")); i <- grep("^State 1:", l); lapply(i, function(k) { b <- l[(k + 1):(k + 12)]; b <- b[seq_len(which(b == "")[1] - 1)]
   v <- sub("^/\\\\ [a-zA-Z]+ = ", "", b); names(v) <- sub("^/\\\\ ([a-zA-Z]+) = .*", "\\1", b); v }) }
 ints <- function(s) as.integer(regmatches(s, gregexpr("-?[0-9]+", s))[[1]])
-say <- function(m, n, broke) { ok <- if (a[3] == "before") broke == n else broke == 0; cat(sprintf("%s: 反例 %d 本を %s に流した。誤りが出た %d 本 -> %s\n", m, n, if (a[3] == "before") "直す前" else "直した後", broke, if (ok) "想定どおり" else "想定と違う")); ok }
+say <- function(m, n, broke) { ok <- n > 0 && (if (a[3] == "before") broke == n else broke == 0); cat(sprintf("%s: 反例 %d 本を %s に流した。誤りが出た %d 本 -> %s\n", m, n, if (a[3] == "before") "直す前" else "直した後", broke, if (ok) "想定どおり" else "想定と違う")); ok }
 ns <- asNamespace("lubridate"); mock <- function(d) { unlockBinding("today", ns); assign("today", function(tzone = "") d, ns) }
 zone <- function(o) if (o == 0) "Etc/GMT" else sprintf("Etc/GMT%+d", -6L * o)
 at <- function(t) as.POSIXct("2026-12-23", tz = "UTC") + t * 6 * 3600                 # 目盛り 40 が 2027-01-02 0:00 UTC

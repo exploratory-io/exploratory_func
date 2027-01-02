@@ -3,6 +3,8 @@ DateRange-before: 想定どおり 状態 704 違反 24 TodayRowsStay=24
 DateRange-tz: 想定どおり 状態 1408 違反 32 UsersToday=32 
 DunnRank-after: 想定どおり 状態 437400 違反 0 
 DunnRank-before: 想定どおり 状態 1944 違反 504 Direction=288 RankedAsNumbers=216 
+PAdjust-after: 想定どおり 状態 46160 違反 0 
+PAdjust-stepraw: 想定どおり 状態 2160 違反 176 KeepsOrderOfZ=176 
 RowRestore-after: 想定どおり 状態 2040 違反 0 
 RowRestore-before: 想定どおり 状態 56 違反 11 SameRowsSameOrder=11 
 RowRestore-shifted: 想定どおり 状態 56 違反 5 OnlyBadRowsAreEmpty=5 

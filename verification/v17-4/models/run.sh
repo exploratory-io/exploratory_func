@@ -2,9 +2,9 @@
 # モデルをすべて流す。使い方: JAVA=<java> TLA2TOOLS=<tla2tools.jar> LEAN=<lean 4.34.1> ./models/run.sh [作業フォルダー]
 # 「守る」モデルは違反 0、「わざと間違えた」モデルは違反ありが正しい結果。合わなければ終了コード 1
 cd "$(dirname "$0")"; W=${1:-$(mktemp -d)}; mkdir -p "$W" ../results; S=$W/summary.txt; : > "$S"
-for c in DateRange-after RowRestore-after DunnRank-after DateRange-before DateRange-tz RowRestore-before RowRestore-shifted DunnRank-before; do
+for c in DateRange-after RowRestore-after DunnRank-after PAdjust-after DateRange-before DateRange-tz RowRestore-before RowRestore-shifted DunnRank-before PAdjust-stepraw; do
   ( m=${c%%-*}; d=$W/$c; mkdir -p "$d"; cp $m.tla $c.cfg "$d/"; cd "$d" || exit
-    "$JAVA" -XX:+UseSerialGC -cp "$TLA2TOOLS" tlc2.TLC -workers 1 -continue -config $c.cfg $m.tla > out.txt 2>&1
+    mkdir -p tmp; "$JAVA" -Djava.io.tmpdir="$PWD/tmp" -XX:+UseSerialGC -cp "$TLA2TOOLS" tlc2.TLC -workers 1 -continue -config $c.cfg $m.tla > out.txt 2>&1
     n=$(sed -n 's/.*generated, \([0-9]*\) distinct.*/\1/p' out.txt | tail -1); v=$(grep -c 'is violated' out.txt)
     case $c in *-after) [ -n "$n" ] && [ "$v" = 0 ] && r=想定どおり || r=想定と違う;; *) [ -n "$n" ] && [ "$v" -gt 0 ] && r=想定どおり || r=想定と違う;; esac
     echo "$c: $r 状態 ${n:-動かず} 違反 $v $(sed -n 's/.*Invariant \(.*\) is violated.*/\1/p' out.txt | sort | uniq -c | awk '{printf "%s=%s ", $2, $1}')" > line.txt ) &

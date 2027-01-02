@@ -131,7 +131,7 @@ names(TEXT_42088) <- c("x", "position", "want")
 
 ## ---- #42089 抽出と欠損値 ----
 TEXT_42089 <- c("a12b3", NA, "なし", "", "NA", "12", "NA 7", " ", "x@y.jp と z9@w.com", "(東京)と(大阪)", "()", "a1", "1a", "NANA3", "Ünï3", "nan", "0")
-# 画面の「抽出する」が作る正規表現(CommandGeneratorBase.js)。base は同じ意味を base R の正規表現で書いたもの
+# 「抽出する」で使う正規表現。base は同じ意味を base R の正規表現で書いたもの
 PATTERNS_42089 <- data.frame(stringsAsFactors = FALSE, matrix(byrow = TRUE, ncol = 3, c(
   "alphabets", "[a-zA-Z]+", "[a-zA-Z]+",  "characters", "[:alpha:]+", "(*UCP)[[:alpha:]]+",  "numbers", "[:digit:]+", "(*UCP)[[:digit:]]+",
   "alphanumeric", "[a-zA-Z0-9]+", "[a-zA-Z0-9]+",  "charactersAndNumbers", "[:alnum:]+", "(*UCP)[[:alnum:]]+",

@@ -44,20 +44,16 @@ run <- list(
     if (failed(u)) put(nm, "検出力指定の表", "できる", u$msg) else for (k in c("SSB", "SSW", "SST", "ratioB")) { p <- strsplit(M[[k]], "\\|")[[1]]; put(nm, paste0("検出力指定 ", k), w[[k]], as.numeric(u[[p[1]]][as.integer(p[2])])) } }
 },
 "42084" = function() {
-  E <- rd("42084.tsv"); cs <- cases_42084()
+  E <- rd("42084.tsv"); E2 <- rd("42084-two-sided.tsv"); cs <- cases_42084()   # Z は 42084.tsv、P 値は両側の 42084-two-sided.tsv
   for (nm in names(cs)) for (m in METHODS_42084) { d <- tibble::as_tibble(cs[[nm]]); e <- E[E$case == nm, ]
     if (m != "none" && grepl("^rnd", nm) && as.integer(substr(nm, 4, 6)) %% 4 != 1) next
     t <- try_msg(d %>% exp_kruskal(y, g, pairs_adjust = m) %>% tidy_rowwise(model, type = "pairs"))
-    # 2 グループで Holm・Hochberg を選ぶと dunn.test 1.4.1 自身が落ちる。直す前も同じで Issue の範囲外なので参考にする
-    if (failed(t)) { lib_bug <- nrow(e) == 1 && m %in% c("holm", "hochberg"); put(nm, paste(m, if (lib_bug) "実行(2 グループ)" else "実行"), "できる", t$msg, gate = !lib_bug); next }
+    if (failed(t)) { put(nm, paste(m, "実行"), "できる", t$msg); next }
     k1 <- match(paste(e$g1, e$g2, sep = "|"), paste(t$`Group 1`, t$`Group 2`, sep = "|")); k2 <- match(paste(e$g1, e$g2, sep = "|"), paste(t$`Group 2`, t$`Group 1`, sep = "|"))
     put(nm, paste(m, "ペアの数"), nrow(e), nrow(t)); i <- ifelse(is.na(k1), k2, k1); s <- ifelse(is.na(k1), -1, 1)
     put(nm, paste(m, "ペアの名前"), TRUE, !anyNA(i)); if (anyNA(i)) next
     if (m == "none") put(nm, paste("Z", e$g1, e$g2), nn(e$z), s * t$`Z Value`[i])
-    tie <- anyDuplicated(signif(nn(e$none), 9)) > 0
-    if (m %in% c("holm", "hochberg") && tie) put(nm, paste(m, "P(同じ P があるので並べて比較)"), sort(nn(e[[m]])), sort(t$`P Value`), tol = 1e-6)
-    else put(nm, paste(m, "P"), nn(e[[m]]), t$`P Value`[i], tol = 1e-6)
-    if (m %in% c("holm", "hochberg")) put(nm, paste(m, "P(教科書の単調な値)"), nn(e[[paste0(m, "_mono")]]), t$`P Value`[i], gate = FALSE, tol = 1e-6)
+    e2 <- E2[E2$case == nm, ]; stopifnot(identical(e2$g1, e$g1), identical(e2$g2, e$g2)); put(nm, paste(m, "P(両側)"), nn(e2[[m]]), t$`P Value`[i], tol = 1e-6)
     if (m == "none") { cc <- cs[[nm]][complete.cases(cs[[nm]]), ]; k <- kruskal.test(cc$y, factor(cc$g)); h <- quiet(d %>% exp_kruskal(y, g) %>% tidy_rowwise(model, type = "model"))
       put(nm, "検定の H・自由度・P", as.numeric(c(k$statistic, k$parameter, k$p.value)), as.numeric(c(h$`H Value`, h$DF, h$`P Value`))) } }
 },
@@ -134,7 +130,7 @@ run <- list(
     for (f in names(forms)) { g <- try_msg(forms[[f]](p)$n); put(paste(t, pos), paste("書き方", f), w, if (failed(g)) rep(paste("エラー", g$msg), length(w)) else g) } }
   w <- c("東京, 大阪", NA, ""); y <- c("(東京)と(大阪)", NA, "なし")
   g <- try_msg(tibble::tibble(x = y) %>% mutate(n = list_to_text(str_extract_inside(x, "(", ")", all = TRUE, include_special_chars = FALSE)))); put("かっこの中", "str_extract_inside", w, if (failed(g)) rep(g$msg, 3) else g$n)
-  g <- try_msg(tibble::tibble(x = c("http://a.jp", NA, "b")) %>% mutate(n = paste(str_extract_url(x), collapse = " "))); put("URL", "画面の式 paste(str_extract_url(列), collapse = ' ')", c("http://a.jp", NA, ""), if (failed(g)) rep(g$msg, 3) else g$n, gate = FALSE)
+  g <- try_msg(tibble::tibble(x = c("http://a.jp", NA, "b")) %>% mutate(n = paste(str_extract_url(x), collapse = " "))); put("URL", "式 paste(str_extract_url(列), collapse = ' ')", c("http://a.jp", NA, ""), if (failed(g)) rep(g$msg, 3) else g$n, gate = FALSE)
   f <- tibble::tibble(x = factor(c("a1", NA))) %>% mutate(n = list_to_text(str_extract_all(x, "[:digit:]+"))); put("因子の列", "mutate", c("1", NA), f$n)
   # 「文字列型に変換」は今の結果のまま。欠損値は "NA" の文字になる(定義: 要素を ", " でつなぐ)
   L <- tibble::tibble(l = unname(LISTS_42089)); w <- vapply(LISTS_42089, function(v) paste(ifelse(is.na(v), "NA", as.character(v)), collapse = ", "), "", USE.NAMES = FALSE)
